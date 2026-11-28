@@ -11,6 +11,7 @@ on:
         options:
           - full-regression
           - worker-details
+          - data-integrity-details
 
 permissions:
   contents: read
@@ -231,9 +232,10 @@ jobs:
           retention-days: 30
 
   worker-details:
-    if: github.ref == 'refs/heads/main' && inputs.scope == 'worker-details'
+    if: github.ref == 'refs/heads/main' && (inputs.scope == 'worker-details' || inputs.scope == 'data-integrity-details')
+    name: ${{ inputs.scope }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
@@ -245,7 +247,9 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci
-      - name: Capture only bounded structured worker failure details
+      - name: Capture only bounded structured test failure details
+        env:
+          DIAGNOSTIC_SCOPE: ${{ inputs.scope }}
         shell: bash
         run: |
           cat > "$RUNNER_TEMP/worker-failure-reporter.mjs" <<'JS'
@@ -286,9 +290,35 @@ jobs:
               'tests/phase3_worker.test.js',
               'tests/phase3_codec_atomic_bundle.test.js',
           ]
+          scope = os.environ['DIAGNOSTIC_SCOPE']
+          if scope == 'data-integrity-details':
+              files = [
+                  'tests/audit_reconciliation_index_contract.test.js',
+                  'tests/backdated_vice_score_recovery.test.js',
+                  'tests/faster_mode_reopen_persistence_contract.test.js',
+                  'tests/gold_ledger_integrity.test.js',
+                  'tests/habit_ledger_matchup_impact_attestation.test.js',
+                  'tests/habit_ledger_matchup_impact_canonical.test.js',
+                  'tests/habit_ledger_matchup_impact_guard.test.js',
+                  'tests/habit_ledger_matchup_legacy_safety.test.js',
+                  'tests/habit_ledger_matchup_restore.test.js',
+                  'tests/home_indexeddb_first_boot_contract.test.js',
+                  'tests/home_matchup_export_regression.test.js',
+                  'tests/home_yesterday_result_consistency.test.js',
+                  'tests/import_reliability_contract.test.js',
+                  'tests/indexeddb_requalification_readonly_start_contract.test.js',
+                  'tests/june_2026_lifetime_history_repair.test.js',
+                  'tests/keep_faster_mode_on_contract.test.js',
+                  'tests/notes_cache_authority_contract.test.js',
+                  'tests/step3h_upset_reconcile_quiet.test.js',
+                  'tests/storage_compression.test.js',
+              ]
+          elif scope != 'worker-details':
+              raise SystemExit('Unexpected diagnostic scope')
           temp = Path(os.environ['RUNNER_TEMP'])
           reporter = temp / 'worker-failure-reporter.mjs'
-          target = temp / 'worker-failure-details.json'
+          artifact_name = 'data-integrity-failure-details' if scope == 'data-integrity-details' else 'worker-failure-details'
+          target = temp / (artifact_name + '.json')
           fields = {'test_name', 'error_type', 'error_code', 'message',
                     'message_truncated', 'line', 'line_kind'}
           limit = 64
@@ -363,7 +393,7 @@ jobs:
               report.append(run_file(name))
               target.write_text(json.dumps(report, ensure_ascii=True, separators=(',', ':')) + '\n', encoding='utf-8')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
-              summary.write('## Targeted worker failure details\n\n')
+              summary.write('## Targeted ' + scope + ' failure details\n\n')
               summary.write('The artifact contains bounded individual failure events, excluding duplicate failed-parent events. Event counts are not necessarily the TAP aggregate. No raw test output is included.\n\n')
               summary.write('| File | Seconds | Failure events | Exit | Timeout | Details complete |\n')
               summary.write('|---|---:|---:|---:|---|---|\n')
@@ -372,11 +402,11 @@ jobs:
                       'filename', 'duration_seconds', 'reported_failure_events',
                       'exit_code', 'timed_out', 'details_complete')) + ' |\n')
           PY
-      - name: Upload only compact worker failure details
+      - name: Upload only compact targeted failure details
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: worker-failure-details
-          path: ${{ runner.temp }}/worker-failure-details.json
+          name: ${{ inputs.scope == 'data-integrity-details' && 'data-integrity-failure-details' || 'worker-failure-details' }}
+          path: ${{ runner.temp }}/${{ inputs.scope == 'data-integrity-details' && 'data-integrity-failure-details.json' || 'worker-failure-details.json' }}
           if-no-files-found: error
           retention-days: 30
