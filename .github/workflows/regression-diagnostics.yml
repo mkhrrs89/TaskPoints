@@ -2,13 +2,22 @@ name: TaskPoints Regression Diagnostics (Temporary)
 
 on:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Diagnostic scope
+        required: true
+        type: choice
+        default: full-regression
+        options:
+          - full-regression
+          - worker-details
 
 permissions:
   contents: read
 
 jobs:
   discover:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.scope == 'full-regression'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -218,5 +227,156 @@ jobs:
         with:
           name: regression-diagnostics
           path: ${{ runner.temp }}/regression-diagnostics.csv
+          if-no-files-found: error
+          retention-days: 30
+
+  worker-details:
+    if: github.ref == 'refs/heads/main' && inputs.scope == 'worker-details'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Capture only bounded structured worker failure details
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/worker-failure-reporter.mjs" <<'JS'
+          const clean = (value, limit) => String(value ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, limit);
+          export default async function* (source) {
+            for await (const event of source) {
+              if (event.type !== 'test:fail') continue;
+              const d = event.data ?? {};
+              const outer = d.details?.error;
+              // Parent failures caused solely by failed children duplicate the
+              // underlying failures. Preserve the individual failing cases.
+              if (outer?.failureType === 'subtestsFailed') continue;
+              const error = outer?.cause ?? outer;
+              const raw = typeof error?.message === 'string' ? error.message : String(error ?? 'Unknown failure');
+              const file = clean(d.file, 240).split(/[\\/]/).pop();
+              const frames = String(error?.stack ?? '').split('\n');
+              const frame = frames.find(line => file && line.includes(file + ':'));
+              const location = frame?.match(/:(\d+):(\d+)\)?\s*$/);
+              yield JSON.stringify({
+                test_name: clean(d.name, 200),
+                error_type: clean(error?.name ?? outer?.name ?? 'Error', 80),
+                error_code: clean(error?.code ?? outer?.code, 80) || null,
+                message: clean(raw, 320),
+                message_truncated: raw.length > 320,
+                line: location ? Number(location[1]) : (d.line ?? null),
+                line_kind: location ? 'failure_frame' : (d.line ? 'test_declaration' : 'unknown')
+              }) + '\n';
+            }
+          }
+          JS
+          python3 - <<'PY'
+          import json, os, signal, subprocess, tempfile, time
+          from pathlib import Path
+
+          files = [
+              'tests/phase4_worker_contract.test.js',
+              'tests/phase3_navigation_worker.test.js',
+              'tests/phase3_worker.test.js',
+              'tests/phase3_codec_atomic_bundle.test.js',
+          ]
+          temp = Path(os.environ['RUNNER_TEMP'])
+          reporter = temp / 'worker-failure-reporter.mjs'
+          target = temp / 'worker-failure-details.json'
+          fields = {'test_name', 'error_type', 'error_code', 'message',
+                    'message_truncated', 'line', 'line_kind'}
+          limit = 64
+
+          def stop_group(proc):
+              try:
+                  os.killpg(proc.pid, signal.SIGKILL)
+              except ProcessLookupError:
+                  pass
+
+          def run_file(name):
+              start = time.monotonic()
+              timed_out = False
+              exit_code = 125
+              count = 0
+              parse_errors = 0
+              details = []
+              with tempfile.TemporaryFile(mode='w+b') as captured:
+                  try:
+                      proc = subprocess.Popen(
+                          ['node', '--test', '--test-reporter=' + str(reporter), './' + name],
+                          stdout=captured, stderr=subprocess.DEVNULL,
+                          start_new_session=True,
+                      )
+                  except OSError:
+                      proc = None
+                  if proc is not None:
+                      try:
+                          rc = proc.wait(timeout=max(0, 60 - (time.monotonic() - start)))
+                          exit_code = rc if rc >= 0 else 128 - rc
+                      except subprocess.TimeoutExpired:
+                          timed_out = True
+                          exit_code = 124
+                          stop_group(proc)
+                          proc.wait()
+                      finally:
+                          stop_group(proc)
+                  duration = round(time.monotonic() - start, 3)
+                  captured.seek(0)
+                  for line in captured:
+                      if len(line) > 4096:
+                          parse_errors += 1
+                          continue
+                      try:
+                          record = json.loads(line)
+                          if not isinstance(record, dict) or set(record) != fields:
+                              raise ValueError('unexpected reporter record')
+                      except (ValueError, UnicodeError):
+                          parse_errors += 1
+                          continue
+                      count += 1
+                      if len(details) < limit:
+                          details.append(record)
+              return {
+                  'filename': name,
+                  'duration_seconds': duration,
+                  'exit_code': exit_code,
+                  'timed_out': timed_out,
+                  'reported_failure_events': count,
+                  'details_truncated': count > limit,
+                  'reporter_parse_errors': parse_errors,
+                  'details_complete': (
+                      not timed_out and exit_code in (0, 1) and
+                      parse_errors == 0 and count <= limit and
+                      ((exit_code == 0 and count == 0) or (exit_code == 1 and count > 0))
+                  ),
+                  'failures': details,
+              }
+
+          report = []
+          for name in files:
+              report.append(run_file(name))
+              target.write_text(json.dumps(report, ensure_ascii=True, separators=(',', ':')) + '\n', encoding='utf-8')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              summary.write('## Targeted worker failure details\n\n')
+              summary.write('The artifact contains bounded individual failure events, excluding duplicate failed-parent events. Event counts are not necessarily the TAP aggregate. No raw test output is included.\n\n')
+              summary.write('| File | Seconds | Failure events | Exit | Timeout | Details complete |\n')
+              summary.write('|---|---:|---:|---:|---|---|\n')
+              for row in report:
+                  summary.write('| ' + ' | '.join(str(row[k]) for k in (
+                      'filename', 'duration_seconds', 'reported_failure_events',
+                      'exit_code', 'timed_out', 'details_complete')) + ' |\n')
+          PY
+      - name: Upload only compact worker failure details
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: worker-failure-details
+          path: ${{ runner.temp }}/worker-failure-details.json
           if-no-files-found: error
           retention-days: 30
