@@ -13,7 +13,7 @@ function dayOf(row) {
   return row.dayKey || String(row.completedAtISO || '').slice(0, 10);
 }
 
-function loadCanonicalGuard() {
+function loadCanonicalGuard({ includeStaleGuard = true } = {}) {
   let applyCalls = 0;
   let batchCalls = 0;
   const planner = {
@@ -56,7 +56,9 @@ function loadCanonicalGuard() {
     TaskPointsHabitLedgerRepair: planner
   };
   context.globalThis = context;
-  [preludeSource, impactSource, canonicalSource, staleSource].forEach((source) => {
+  const sources = [preludeSource, impactSource, canonicalSource];
+  if (includeStaleGuard) sources.push(staleSource);
+  sources.forEach((source) => {
     vm.runInNewContext(source, context);
   });
   return {
@@ -225,11 +227,47 @@ test('canonical preview rejects a changed score calculation after preview', () =
     scoreB: 0.5
   });
 
+  const beforeApply = JSON.stringify(changed);
+  assert.throws(
+    () => planner.applyHabitLedgerRepairPlan(changed, preview),
+    /The stored matchup state changed after the preview\. Run the preview again\. No habit rows were changed\./
+  );
+  assert.equal(getApplyCalls(), 0);
+  assert.equal(JSON.stringify(changed), beforeApply);
+});
+
+test('canonical layer independently rejects a changed matchup before downstream guards', () => {
+  const { planner, getApplyCalls } = loadCanonicalGuard({ includeStaleGuard: false });
+  const state = {
+    players: [{ id: 'opp', name: 'Reynolds' }],
+    completions: [{ id: 'a', dayKey: '2026-07-29', points: 4 }],
+    matchups: [],
+    plan: {
+      sourceUpdates: [],
+      failedDateRemovals: [{ completionIndex: 0, completionId: 'a', dayKey: '2026-07-29', points: 4 }],
+      duplicateRemovals: [],
+      manualReview: [],
+      pointsRemoved: 4
+    }
+  };
+  const preview = planner.buildHabitLedgerRepairPlan(state);
+  const changed = structuredClone(state);
+  changed.matchups.push({
+    id: 'later',
+    dateKey: '2026-07-30',
+    playerAId: 'YOU',
+    playerBId: 'opp',
+    scoreA: 1,
+    scoreB: 0.5
+  });
+
+  const beforeApply = JSON.stringify(changed);
   assert.throws(
     () => planner.applyHabitLedgerRepairPlan(changed, preview),
     /canonical score or matchup state changed after preview/
   );
   assert.equal(getApplyCalls(), 0);
+  assert.equal(JSON.stringify(changed), beforeApply);
 });
 
 test('worker loads the canonical scorer between impact UI and stale guard', () => {
