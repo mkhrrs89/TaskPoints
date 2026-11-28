@@ -115,6 +115,17 @@ function createFakeIndexedDb() {
   };
 }
 
+// The mock clock advances only when the test says so. A polling callback
+// can enqueue itself forever at a fixed time; bound every full queue drain.
+function drainTimers(timers, runNextTimer, limit = 500) {
+  let count = 0;
+  while (timers.length && count < limit) {
+    count += 1;
+    runNextTimer();
+  }
+  assert.equal(timers.length, 0, 'simulated timers did not drain; check clock and maintenance eligibility');
+}
+
 function createHarness() {
   let clock = 100;
   const timers = [];
@@ -157,6 +168,7 @@ function createHarness() {
     indexedDB,
     Storage: FakeStorage,
     document,
+    location: { pathname: '/index.html' },
     performance: { now: () => clock },
     structuredClone,
     queueMicrotask,
@@ -210,6 +222,16 @@ test('Phase 5C waits through page startup and a navigation intent before opening
   h.setClock(7000);
   h.runNextTimer();
   await h.settle();
+  assert.equal(h.indexedDB.openCalls(), 0, 'the Home heavy-maintenance quiet window must still defer verification');
+
+  h.setClock(22999); // 19,999 ms since the navigation interaction at 3000
+  h.runNextTimer();
+  await h.settle();
+  assert.equal(h.indexedDB.openCalls(), 0, 'verification must not begin before 20 seconds of quiet');
+
+  h.setClock(23000);
+  h.runNextTimer();
+  await h.settle();
   assert.ok(h.indexedDB.openCalls() > 0, 'verification may begin only after startup/navigation and interaction quiet windows clear');
   await h.core.flushPhase5CVerifiedSecondaryWrites();
   assert.equal(h.indexedDB.read(DB_NAME, 'latest').raw, nextRaw);
@@ -240,7 +262,11 @@ test('rewriting an already verified identical state does not reopen the verified
 
   h.localStorage.setItem(STORAGE_KEY, raw);
   assert.equal(h.core.getPhase5CVerifiedSecondaryStatus().pendingWrite, false);
-  while (h.timers.length) h.runNextTimer();
+  // Allow any stale background callbacks to reach their eligibility boundary.
+  // An identical rewrite must still not reopen the database.
+  h.document.readyState = 'complete';
+  h.setClock(20100);
+  drainTimers(h.timers, () => h.runNextTimer());
   await h.settle(10);
   assert.equal(h.indexedDB.openCalls(), opensAfterVerification, 'identical verified rewrites should not trigger another IndexedDB verification');
 });
@@ -258,6 +284,7 @@ test('shared maintenance gate treats hidden/leaving pages as busy and keeps expl
   const core = {};
   const context = {
     TaskPointsCore: core, document,
+    location: { pathname: '/index.html' },
     performance: { now: () => clock },
     setTimeout(fn) { timers.push(fn); return timers.length; },
     addEventListener(name, fn) { windowListeners.set(name, fn); },
@@ -276,7 +303,15 @@ test('shared maintenance gate treats hidden/leaving pages as busy and keeps expl
   document.visibilityState = 'visible';
   windowListeners.get('pageshow')?.();
   clock += 5000;
-  while (timers.length) timers.shift()();
+  // Run only the callbacks currently queued: a still-deferred poll is
+  // expected to schedule another callback, not drain at this frozen time.
+  const queuedAtFiveSeconds = timers.length;
+  for (let i = 0; i < queuedAtFiveSeconds; i += 1) timers.shift()?.();
+  await Promise.resolve();
+  assert.equal(runs, 0, 'five seconds of quiet must not release heavy Home maintenance');
+
+  clock += 15000; // 20 seconds since pageshow marked the interaction
+  drainTimers(timers, () => timers.shift()?.());
   await delayed;
   assert.equal(runs, 1);
 
