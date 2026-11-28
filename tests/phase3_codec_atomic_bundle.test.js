@@ -3,9 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { loadProductionWorker } = require('./worker_vm_loader.cjs');
 
-const WORKER_SOURCE = fs.readFileSync(path.join(__dirname, '..', '_worker.js'), 'utf8')
-  .replace(/^export default/, 'module.exports =');
 const CODEC_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'phase3_session_codec.js'), 'utf8');
 const SESSION_KEY = 'taskpoints_phase3_verified_session_cache_v1';
 const MARKERS = [
@@ -16,22 +15,12 @@ const MARKERS = [
 const TRACKED = ['getItem', 'setItem', 'removeItem', ...MARKERS];
 
 function loadWorker() {
-  const module = { exports: {} };
   class MockHTMLRewriter {
     on() { return this; }
     transform(response) { return response; }
   }
-  vm.runInNewContext(WORKER_SOURCE, {
-    module,
-    exports: module.exports,
-    URL,
-    Request,
-    Response,
-    Headers,
-    Promise,
-    HTMLRewriter: MockHTMLRewriter
-  }, { filename: '_worker.js' });
-  return module.exports;
+  const worker = loadProductionWorker(MockHTMLRewriter);
+  return worker;
 }
 
 function createEnv() {

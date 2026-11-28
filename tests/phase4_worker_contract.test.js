@@ -3,12 +3,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { loadProductionWorker } = require('./worker_vm_loader.cjs');
 
 function loadWorker() {
   const appended = [];
-  const source = fs.readFileSync(path.join(__dirname, '..', '_worker.js'), 'utf8')
-    .replace(/^export default/, 'module.exports =');
-  const module = { exports: {} };
   class MockHTMLRewriter {
     constructor() {
       this.handlers = [];
@@ -24,17 +22,8 @@ function loadWorker() {
       return response;
     }
   }
-  vm.runInNewContext(source, {
-    module,
-    exports: module.exports,
-    URL,
-    Request,
-    Response,
-    Headers,
-    Promise,
-    HTMLRewriter: MockHTMLRewriter
-  }, { filename: '_worker.js' });
-  return { worker: module.exports, appended };
+  const worker = loadProductionWorker(MockHTMLRewriter);
+  return { worker, appended };
 }
 
 function unreadableResponse() {
