@@ -48,9 +48,11 @@ test('Home habit rows receive completion adjacency classes within their containe
   assert.match(indexHtml, /classList\.add\('habitRow--week-complete-after'\)/);
   assert.match(indexHtml, /classList\.add\('habitRow--week-complete-before'\)/);
   assert.match(indexHtml, /classList\.add\('habitRow--week-complete-(?:start|middle|end|single)'\)/);
-  assert.match(indexHtml, /const groupedRows = entry\.habits\.map/);
-assert.match(indexHtml, /previousEntry\?\.type === 'single'/);
-assert.match(indexHtml, /nextEntry\?\.type === 'single'/);
+  assert.match(indexHtml, /const sectionRows = section\.habits\.map/);
+  assert.match(indexHtml, /const appendSectionRow = createHabitWeekCompleteAppender\(body\)/);
+  assert.match(indexHtml, /previousIsWeeklyComplete: sectionRows\[index - 1\]\?\.isWeeklyComplete === true/);
+  assert.match(indexHtml, /nextIsWeeklyComplete: sectionRows\[index \+ 1\]\?\.isWeeklyComplete === true/);
+  assert.match(indexHtml, /appendRow: appendSectionRow/);
   assert.match(indexHtml, /const renderedViceRows = habits\.map/);
 });
 

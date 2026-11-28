@@ -60,7 +60,10 @@ test('Home toolbar maintenance is postponed through the shared idle queue', () =
     'function scheduleTaskPointsToolbarMaintenance()',
     'function initToolbarNow()'
   );
-  assert.match(scheduler, /if \(!isMainPagePathname\(window\.location\.pathname\)\) \{\s*run\(\);/);
+  assert.match(scheduler, /if \(!isMainPagePathname\(window\.location\.pathname\)\) \{\s*const gate = window\.TaskPointsCore\?\.whenStorageMaintenanceQuiet;/);
+  assert.match(scheduler, /Promise\.resolve\(gate\(run, \{ reason: 'toolbar_background_maintenance' \}\)\)\s*\.catch\(\(\) => window\.setTimeout\(run, 5000\)\);/);
+  assert.match(scheduler, /else \{\s*\/\/[^\n]*\n\s*window\.setTimeout\(run, 5000\);/);
+  assert.match(scheduler, /if \(isInboxPagePathname\(window\.location\.pathname\)\) \{\s*\/\/[^\n]*\n\s*scheduleTaskPointsInboxAuditAfterStartup\(\);\s*return;/);
   assert.match(scheduler, /TaskPointsHomeIdleQueue\?\.enqueue/);
   assert.match(scheduler, /home-toolbar-maintenance/);
   assert.match(scheduler, /delayMs: 22000/);

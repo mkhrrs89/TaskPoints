@@ -40,7 +40,7 @@ test('normal completion follows the last character and skip jumps every strip to
   assert.match(early, /visualDurationMs = charDurationMs \+ \(\(word\.length - 1\) \* charIntervalMs\)/);
   assert.match(early, /#matrixTitle\.tp-matrix-skip \.tp-matrix-char-strip/);
   assert.match(early, /translate3d\(0, -6\.9em, 0\) !important/);
-  assert.match(early, /completeBootView\(\{ skipped: true \}\)/);
+  assert.match(early, /const requestSkip = \(\) => \{[\s\S]*?titleEl\.classList\.add\("tp-matrix-skip"\);[\s\S]*?settleMatrixTitle\(\);\s*finish\(\);[\s\S]*?window\.__tpCompleteBootView\?\.\(\{ skipped: true \}\);/);
 });
 
 
