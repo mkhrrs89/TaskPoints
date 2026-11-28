@@ -801,7 +801,10 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
 
   function serializeTaskPointsStoredState(nextState, options = {}) {
     if (typeof buildOptimizedTaskPointsStorageRaw === 'function') {
-      const built = buildOptimizedTaskPointsStorageRaw(nextState, options);
+      // Save options are not a prepared packed snapshot. Pack the actual
+      // protected state here; only callers that supply packedState and
+      // packedRawJson may use the builder's prepared-data fast path.
+      const built = buildOptimizedTaskPointsStorageRaw(nextState);
       return typeof built === 'string' ? built : (built.chosenRaw || built.raw || JSON.stringify(nextState || {}));
     }
     return JSON.stringify(packTaskPointsStorageState ? packTaskPointsStorageState(nextState) : (nextState || {}));
