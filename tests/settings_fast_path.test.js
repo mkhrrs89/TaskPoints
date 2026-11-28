@@ -13,7 +13,7 @@ test('Settings route uses the deferred runtime transform', () => {
 
 test('Settings receives two paint opportunities before heavy runtime replay', () => {
   assert.match(source, /nextFrame\(\)\.then\(nextFrame\)\.then\(starter\)/);
-  assert.match(source, /data-tp-boot-deferred=\\"runtime\\"/);
+  assert.match(source, /data-tp-boot-deferred="runtime"/);
 });
 
 test('collapsed Settings panels initialize only when opened', () => {
@@ -28,7 +28,7 @@ test('collapsed Settings panels initialize only when opened', () => {
   ]) {
     assert.match(source, new RegExp(`lazySection\\(\\"${id}\\"`));
   }
-  assert.match(source, /section\.addEventListener\(\\"toggle\\"/);
+  assert.match(source, /section\.addEventListener\("toggle", \(\) => \{\s*if \(!section\.open \|\| initialized\) return;\s*requestAnimationFrame\(\(\) => run\(\)\);/);
 });
 
 test('repeat actions remain available after first lazy initialization', () => {
@@ -37,7 +37,7 @@ test('repeat actions remain available after first lazy initialization', () => {
 });
 
 test('Home prefetches Settings for faster navigation', () => {
-  assert.match(source, /rel=\\"prefetch\\" href=\\"\/settings\.html\\"/);
+  assert.match(source, /rel="prefetch" href="\/settings\.html"/);
 });
 
 test('transformed Home and Settings HTML cannot reuse a stale inline runtime shell', () => {

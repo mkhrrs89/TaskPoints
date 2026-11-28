@@ -124,7 +124,10 @@ test('calendar offers month navigation, day buttons and immediate save',()=>{
  assert.match(source,/data-task-reschedule-date/);
  assert.match(source,/applyTaskRescheduleDate\(chosen\)/);
  assert.match(source,/aria-modal="true"/);
- assert.match(html,/styles\.css\?v=20261104-task-swipe-feedback-2/);
+ const versions = [...html.matchAll(/href="styles\.css\?v=([^"]+)"/g)].map(match => match[1]);
+ assert.equal(versions.length, 3);
+ assert.equal(new Set(versions).size, 1);
+ assert.ok(versions.every(version => /^20\d{6}-.+/.test(version) && version.slice(0, 8) >= '20261104'), 'Home stylesheet must include the task-swipe feedback update');
  assert.match(source,/id="taskRescheduleFeedback"/);
  assert.match(source,/setTaskRescheduleFeedback\(newDateKey, 'saved'\)/);
  assert.match(source,/queueTaskRescheduleAfterPaint/);
