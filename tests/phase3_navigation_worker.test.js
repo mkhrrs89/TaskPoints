@@ -26,7 +26,12 @@ function createEnv(options = {}) {
     '/phase3_read_path.js': 'P3',
     '/phase3_session_codec.js': 'CODEC',
     '/phase3_navigation_cache.js': 'NAV',
-    '/phase3_status_cache_guard.js': 'GUARD'
+    '/phase3_status_cache_guard.js': 'GUARD',
+    '/phase4_storage_coordinator.js': 'P4WRITE',
+    '/phase4_primary_read_path.js': 'P4READ',
+    '/indexeddb_requalification_guard.js': 'P4REQUAL',
+    '/phase4_cache_guard.js': 'P4CACHE',
+    '/phase4_diagnostics.js': 'P4DIAG'
   };
   return {
     ASSETS: {
@@ -42,7 +47,8 @@ function createEnv(options = {}) {
         if (options.failGuard && pathname === '/phase3_status_cache_guard.js') return new Response('missing', { status: 404 });
         if (options.unreadableGuard && pathname === '/phase3_status_cache_guard.js') return unreadableResponse();
         if (options.failPhase3 && pathname === '/phase3_read_path.js') return new Response('missing', { status: 404 });
-        return new Response(bodies[pathname] || 'OTHER', { status: 200 });
+        if (!Object.hasOwn(bodies, pathname)) return new Response('missing', { status: 404 });
+        return new Response(request.method === 'HEAD' ? null : bodies[pathname], { status: 200, headers: { etag: 'fixture-' + pathname } });
       }
     }
   };

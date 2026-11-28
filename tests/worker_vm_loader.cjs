@@ -53,7 +53,29 @@ function loadProductionWorker(HTMLRewriter) {
     ['baseWorker', 'isHomePagePath', 'transformHomeBoot'],
     [baseWorker, gate.isHomePagePath, gate.transformHomeBoot]);
   if (typeof worker?.fetch !== 'function') throw new Error('Worker test loader: missing real fetch handler');
-  return worker;
+  // Simulate the browser's same-origin versioned-core redirect without
+  // bypassing the real worker's routing, fingerprint or cache logic.
+  return {
+    async fetch(request, env, ctx) {
+      const originalUrl = new URL(request.url);
+      let response = await worker.fetch(request, env, ctx);
+      if (originalUrl.pathname !== '/scoring_core.js') return response;
+      if (request.redirect === 'manual') return response;
+      for (let count = 0; response.status === 307; count += 1) {
+        if (count >= 3) throw new Error('Core bundle redirect did not resolve');
+        const location = response.headers.get('location');
+        if (!location) throw new Error('Core bundle redirect has no location');
+        const target = new URL(location, request.url);
+        if (target.origin !== originalUrl.origin || target.pathname !== originalUrl.pathname ||
+            !target.searchParams.get('v')) {
+          throw new Error('Unexpected core bundle redirect: ' + target.href);
+        }
+        request = new Request(target.href, request);
+        response = await worker.fetch(request, env, ctx);
+      }
+      return response;
+    }
+  };
 }
 
 module.exports = { loadProductionWorker };

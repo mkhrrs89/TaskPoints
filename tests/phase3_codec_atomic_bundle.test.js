@@ -26,9 +26,9 @@ function loadWorker() {
 function createEnv() {
   const bodies = {
     '/scoring_core.js': 'globalThis.TaskPointsCore = {};',
-    '/phase2_dual_write.js': '',
-    '/phase2_reset_hook.js': '',
-    '/phase3_read_path.js': '',
+    '/phase2_dual_write.js': '/* phase2_dual_write fixture */',
+    '/phase2_reset_hook.js': '/* phase2_reset_hook fixture */',
+    '/phase3_read_path.js': '/* phase3_read_path fixture */',
     '/phase3_session_codec.js': CODEC_SOURCE,
     '/phase3_navigation_cache.js': 'globalThis.__phase3NavigationLoaded = true;',
     '/phase3_status_cache_guard.js': 'globalThis.__phase3StatusGuardLoaded = true;'
@@ -37,7 +37,8 @@ function createEnv() {
     ASSETS: {
       async fetch(request) {
         const pathname = new URL(request.url).pathname;
-        return new Response(bodies[pathname] ?? '', { status: 200 });
+        if (!Object.hasOwn(bodies, pathname)) return new Response('missing', { status: 404 });
+        return new Response(request.method === 'HEAD' ? null : bodies[pathname], { status: 200, headers: { etag: 'fixture-' + pathname } });
       }
     }
   };
@@ -63,7 +64,13 @@ async function assembledCoreSource() {
     createEnv()
   );
   assert.equal(response.status, 200);
-  return response.text();
+  const source = await response.text();
+  // Ensure the actual rollback code is present; an omitted codec would
+  // otherwise make the descriptor-restoration tests pass vacuously.
+  assert.match(source, /__taskPointsPhase3CodecOriginalGetItem/);
+  assert.match(source, /__phase3NavigationLoaded/);
+  assert.match(source, /__phase3StatusGuardLoaded/);
+  return source;
 }
 
 function baseContext(sessionStorage, Storage) {
