@@ -266,7 +266,7 @@ test('Home selects the live Season slate without saving during render', () => {
   assert.match(indexHtml, /todaySeasonMatchups\.concat\(filteredStoredMatchups\)/);
   assert.match(indexHtml, /function scheduleHomeSeasonMaterializationAfterFirstPaint/);
   assert.match(indexHtml, /save\('home-season-slate-idle-materialization'\)/);
-  assert.match(indexHtml, /scheduleRender\(renderAll\);\s*scheduleHomeSeasonMaterializationAfterFirstPaint\(\);/);
+  assert.match(indexHtml, /scheduleRender\(renderAll\);\s*startHomeWorkHoursWeekRollover\(\);\s*scheduleHomeSeasonMaterializationAfterFirstPaint\(\);/);
   assert.match(indexHtml, /TaskPointsCore\.chooseUserMatchupForDate\(state, todayKeyStr, 'YOU'\)/);
 
   const renderStart = indexHtml.indexOf('function renderTodaysMatchup(todayKeyStr, yourScore)');

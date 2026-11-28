@@ -247,7 +247,14 @@ test('habit toggles use interactive deferred compression and Storage Health dist
   const coreSource = fs.readFileSync(path.join(__dirname, '..', 'scoring_core.js'), 'utf8');
   assert.match(coreSource, /addEventListener\('pagehide', flushPendingInteractiveRecompresses\)/);
   assert.match(coreSource, /visibilityState === 'hidden'/);
-  assert.match(coreSource, /const criticalArrays = \['completions', 'matchups', 'gameHistory', 'seasonHistory', 'weightHistory', 'vo2MaxHistory', 'reminders', 'players', 'habits'\]/);
+  const criticalArrayList = coreSource.match(/const criticalArrays = \[([^\]]+)\]/)?.[1];
+  assert.ok(criticalArrayList, 'readback verification must define the protected arrays');
+  const criticalArrays = Array.from(criticalArrayList.matchAll(/'([^']+)'/g), (match) => match[1]);
+  for (const key of ['completions', 'matchups', 'gameHistory', 'seasonHistory', 'goldLedger', 'weightHistory', 'vo2MaxHistory', 'reminders', 'players', 'habits']) {
+    assert.ok(criticalArrays.includes(key), 'readback verification must protect ' + key);
+  }
+  assert.match(coreSource, /const failed = criticalArrays\.filter\(\(key\) => \(\s*Array\.isArray\(candidateWithSticky\[key\]\)\s*&& candidateWithSticky\[key\]\.length > 0\s*&& \(!Array\.isArray\(saved\[key\]\) \|\| saved\[key\]\.length < candidateWithSticky\[key\]\.length\)/);
+  assert.match(coreSource, /if \(failed\.length\) \{[\s\S]*?throw new Error\(`Save verification failed:/);
 });
 
 test('pending habit journals recover and compact the Work On Cal App fixture through shared loading', async () => {

@@ -36,7 +36,17 @@ test('Settings full import cannot report success after a blocked or skipped save
   const applyStart = settings.indexOf('async function applyImportedState(data)');
   const applyEnd = settings.indexOf('function isZipFile(file)', applyStart);
   const body = settings.slice(applyStart, applyEnd);
-  assert.ok(body.indexOf('await flushSettingsImportPersistence();') < body.indexOf('alert("Import complete!'));
+  assert.ok(applyStart >= 0 && applyEnd > applyStart, 'full-import implementation must exist');
+  const committedAt = body.indexOf('assertCommittedSettingsImport(importSaveResult);');
+  const flushAt = body.indexOf('await flushSettingsImportPersistence();');
+  const readbackAt = body.indexOf('const persistedImport = TaskPointsCore.readTaskPointsStoredState(SETTINGS_STORAGE_KEY, null);');
+  const compareAt = body.indexOf('recordSignature(persistedImport[key]) !== recordSignature(normalized[key])');
+  const successAt = body.indexOf('alert("Import verified!');
+  assert.ok(committedAt >= 0 && flushAt > committedAt && readbackAt > flushAt && compareAt > readbackAt && successAt > compareAt);
+  assert.match(body.slice(readbackAt, successAt), /throw new Error\("Import verification failed after save\."\)/);
+  assert.match(body.slice(compareAt, successAt), /throw new Error\(`Import verification failed:/);
+  assert.match(settings, /await core\.flushPhase4PrimaryWrites\(\);/);
+  assert.match(settings, /await core\.flushPhase5ANativeSnapshotWrites\(\);/);
 });
 
 test('Settings file imports and merge backup use explicit picker activation and verified persistence', () => {
