@@ -156,7 +156,9 @@ function makeHarness() {
 }
 
 test('a drained shared journal refreshes from authoritative storage instead of writing a stale tab snapshot', () => {
-  assert.match(homeSource, /if \(result\?\.flexFastPathDrained && result\?\.state\) \{[\s\S]*?state = result\.state;[\s\S]*?return;[\s\S]*?\}\s*\/\/ If any other core save was skipped/);
+  const drainedBlock = homeSource.match(/if \(result\?\.flexFastPathDrained && result\?\.state\) \{([^}]+)\}/)?.[1] || '';
+  assert.match(drainedBlock, /state = result\.state;\s*storageCache\.parsed = state;\s*storageCache\.raw = null;\s*return false;/);
+  assert.doesNotMatch(drainedBlock, /writeCachedStorageState|markHomeStateRevisionCurrent/);
   const h = makeHarness();
   h.context.logFlexCompletion('flex1');
   const own = h.state().completions[0];

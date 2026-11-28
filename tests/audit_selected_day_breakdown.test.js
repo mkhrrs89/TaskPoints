@@ -84,8 +84,9 @@ test('Empty history stays empty and does not generate spurious inertia', () => {
 test('Audit uses the selected-day optimization without removing existing checks', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'audit.html'), 'utf8');
   assert.match(source, /<script src="audit_selected_day_breakdown\.js"><\/script>/);
-  assert.match(source, /TaskPointsAuditSelectedDay\.buildSelectedDayBreakdown\(state, dateKey/);
-  assert.match(source, /typeof selectedDayBuilder === 'function'/);
+  assert.match(source, /const selectedDayBuilder = window\.TaskPointsAuditSelectedDay\?\.buildSelectedDayBreakdown;/);
+  assert.match(source, /typeof selectedDayBuilder === 'function'\s*\? selectedDayBuilder\(state, dateKey, \{\s*normalizedState: snapshot\.state,\s*dailyTotals: snapshot\.rollups\.dailyTotals\s*\}\)/);
+  assert.match(source, /:\s*\(TaskPointsCore\.buildDailyBreakdowns\(state\)\[dateKey\]/);
   assert.equal((source.match(/TaskPointsCore\.buildDailyBreakdowns\(state\)/g) || []).length, 1, 'legacy implementation kept only as fail-safe fallback');
   assert.match(source, /checks\.push\(\.\.\.buildSeasonChampionshipAuditChecks\(state, dateKey\)\)/);
   assert.match(source, /runNoOpPageVisitAudit\(state\)/);
