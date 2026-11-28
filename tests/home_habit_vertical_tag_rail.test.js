@@ -12,7 +12,8 @@ test('Home habits render tagged and untagged sections with a dedicated left rail
   assert.match(index, /habitGroup--untagged/);
   assert.match(index, /rail\.className = 'habitGroupRail'/);
   assert.match(index, /title\.className = 'habitGroupTitle'/);
-  assert.match(index, /section\.type === 'untagged'/);
+  assert.match(index, /if \(!section \|\| section\.type !== 'untagged'\) \{\s*section = \{ type: 'untagged', tag: '', habits: \[\] \};/);
+  assert.match(index, /const isTaggedGroup = section\.type === 'group'/);
   assert.match(index, /rail\.setAttribute\('aria-hidden', 'true'\)/);
 });
 
@@ -59,7 +60,7 @@ test('silver week-complete visual is layout-neutral inside Home habit rails', ()
 test('habit rail groups have no trailing bottom gap after their final habit', () => {
   assert.match(styles, /\.habitGroup--rail-layout \.habitGroupBody\{[\s\S]*?padding:8px 0;/);
   assert.match(styles, /\.habitGroup--rail-layout \.habitGroupBody > \.habitRow:last-child\{[\s\S]*?margin-bottom:0;/);
-  assert.match(styles, /\.habitGroup--rail-layout \.habitGroupBody > \.habitWeekCompleteStack:last-child > \.habitRow:last-child\{[\s\S]*?margin-bottom:0;/);
+  assert.match(styles, /\.habitGroup--rail-layout \.habitGroupBody:has\(> \.habitWeekCompleteStack:last-child\)\{[^}]*?padding-bottom:0;/);
 });
 
 
@@ -78,5 +79,5 @@ test('untagged habits start flush when they immediately follow a named tag group
 
 test('mobile Habit weekday labels align to the post-rail bubble columns', () => {
   assert.match(styles, /@media \(max-width:640px\)\{[\s\S]*?#habitWeekLabels\{[\s\S]*?box-sizing:border-box;[\s\S]*?width:100%;[\s\S]*?padding-left:26px;/);
-  assert.doesNotMatch(styles, /#viceWeekLabels\{[\s\S]*?padding-left:26px;/);
+  assert.doesNotMatch(styles, /#viceWeekLabels\s*\{[^}]*?padding-left:\s*26px\s*;/);
 });

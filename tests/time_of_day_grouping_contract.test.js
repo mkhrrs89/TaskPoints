@@ -7,7 +7,8 @@ const settings = fs.readFileSync(path.join(__dirname, '..', 'settings.html'), 'u
 
 test('both habit and vice editors expose independent Time of Day fields', () => {
   for (const id of ['habitTimeOfDay', 'viceTimeOfDay']) assert.ok(home.includes('id="' + id + '"'));
-  assert.equal((home.match(/data-field="time-of-day"/g) || []).length, 2);
+  assert.equal((home.match(/<input\b[^>]*data-field="time-of-day"[^>]*>/g) || []).length, 2);
+  assert.match(home, /row\.querySelector\('input\[data-field="time-of-day"\]'\)/);
   assert.match(home, /if \(timeOfDayInput\) h\.timeOfDay = timeOfDayInput\.value\.trim\(\)/);
   assert.match(home, /timeOfDay: typeof habit\.timeOfDay/);
 });
@@ -16,7 +17,8 @@ test('both lists support tag and time of day grouping without dropping custom or
   for (const id of ['habitsSortSelect', 'vicesSortSelect']) assert.ok(home.includes('id="' + id + '"'));
   assert.match(home, /function buildHabitRenderEntries\(habits, sortMode\)/);
   assert.match(home, /function getViceSortMode\(\)/);
-  assert.match(home, /timeOfDayColors\?\.\[section\.tag\]/);
+  assert.match(home, /const color = sortMode === 'timeOfDay' \? getTimeOfDayGroupColor\(section\.tag\) : getHabitTagColor\(section\.tag\)/);
+  assert.match(home, /function getTimeOfDayGroupColor\(label\) \{\s*const colors = state\.timeOfDayColors \|\| \{\};/);
 });
 
 test('settings manages Time of Day names and colors independently of tag colors', () => {

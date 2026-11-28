@@ -1324,7 +1324,14 @@ test('Create New Season shell supports 34 players and warns on non-34 player cou
   assert.equal(manualSmall.warnings.some((warning) => warning.code === 'non_34_player_pool'), true);
 
   const html = seasonUi.renderSeasonView(core.normalizeState({ seasonHistory: [core.createEmptySeasonDraft({ status: 'finalized', championSummary: { championName: 'Past Champ' } })], players: makeSeasonPlayers(10) }));
-  assert.match(html, /This format was designed for 34 players/);
+  assert.equal(manualSmall.warnings.find(warning => warning.code === 'non_34_player_pool').message, 'This format was designed for 34 players.');
+  // The archive form now defaults to Season 3, while manually selected
+  // legacy season dates continue to use the original 34-player checks.
+  assert.match(html, /data-create-season-name value="Season 3"/);
+  assert.match(html, /data-create-season-start value="2026-10-01"/);
+  assert.match(html, /Season 3 needs at least 60 active ranked players before the official bracket can be created/);
+  assert.match(html, /data-season-action="create-manual-season-preview"/);
+  assert.equal((html.match(/data-create-season-player value=/g) || []).length, 11);
 });
 
 test('saveStateSnapshot preserves protected Home histories from stale Matchups-style snapshots', () => {
