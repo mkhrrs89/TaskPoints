@@ -122,15 +122,20 @@ test('restoration UI uses the exact analyzed status rather than rounded score te
   assert.match(uiSource, /__latestHabitLedgerMatchupImpact/);
   assert.match(uiSource, /status === 'restores-stored-score'/);
   assert.doesNotMatch(uiSource, /Math\.abs\(stored - projected\)/);
-  assert.match(uiSource, /restores the finalized matchup score/);
+  assert.match(uiSource, /safely restore the finalized matchup score without changing the stored W\/L\/tie result/);
+  assert.match(uiSource, /other day\(s\) remain blocked/);
 });
 
 test('worker orders restoration transform before attestation and restoration apply before stale guard', () => {
   const worker = fs.readFileSync(path.join(__dirname, '..', '_worker.js'), 'utf8');
+  assert.ok(worker.includes('/habit_ledger_matchup_restore_transform.js?v=20260801-1'), 'required Audit script missing: /habit_ledger_matchup_restore_transform.js?v=20260801-1');
+  assert.ok(worker.includes('/habit_ledger_matchup_impact_attestation.js?v=20260801-1'), 'required Audit script missing: /habit_ledger_matchup_impact_attestation.js?v=20260801-1');
+  assert.ok(worker.includes('/habit_ledger_matchup_restore_apply.js?v=20260801-1'), 'required Audit script missing: /habit_ledger_matchup_restore_apply.js?v=20260801-1');
+  assert.ok(worker.includes('/habit_ledger_matchup_impact_stale_guard.js?v=20260803-3'), 'required Audit script missing: /habit_ledger_matchup_impact_stale_guard.js?v=20260803-3');
   const transformAt = worker.indexOf('/habit_ledger_matchup_restore_transform.js?v=20260801-1');
   const attestationAt = worker.indexOf('/habit_ledger_matchup_impact_attestation.js?v=20260801-1');
   const applyAt = worker.indexOf('/habit_ledger_matchup_restore_apply.js?v=20260801-1');
-  const staleAt = worker.indexOf('/habit_ledger_matchup_impact_stale_guard.js?v=20260801-1');
+  const staleAt = worker.indexOf('/habit_ledger_matchup_impact_stale_guard.js?v=20260803-3');
   assert.ok(transformAt > 0 && transformAt < attestationAt);
   assert.ok(applyAt > attestationAt && applyAt < staleAt);
 });

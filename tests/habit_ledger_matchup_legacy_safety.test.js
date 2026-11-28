@@ -111,6 +111,9 @@ test('empty score strings are never interpreted as numeric zero', () => {
 
 test('worker loads legacy score correction after canonical scoring and before stale guard', () => {
   const worker = fs.readFileSync(path.join(__dirname, '..', '_worker.js'), 'utf8');
+  assert.ok(worker.includes('/habit_ledger_matchup_impact_canonical.js?v=20260801-1'), 'required Audit script missing: /habit_ledger_matchup_impact_canonical.js?v=20260801-1');
+  assert.ok(worker.includes('/habit_ledger_matchup_impact_legacy_scores.js?v=20260801-1'), 'required Audit script missing: /habit_ledger_matchup_impact_legacy_scores.js?v=20260801-1');
+  assert.ok(worker.includes('/habit_ledger_matchup_impact_stale_guard.js?v=20260803-3'), 'required Audit script missing: /habit_ledger_matchup_impact_stale_guard.js?v=20260803-3');
   assert.match(worker, /habit_ledger_matchup_impact_legacy_scores\.js\?v=20260801-1/);
   assert.ok(
     worker.indexOf('/habit_ledger_matchup_impact_canonical.js?v=20260801-1')
@@ -118,6 +121,6 @@ test('worker loads legacy score correction after canonical scoring and before st
   );
   assert.ok(
     worker.indexOf('/habit_ledger_matchup_impact_legacy_scores.js?v=20260801-1')
-      < worker.indexOf('/habit_ledger_matchup_impact_stale_guard.js?v=20260801-1')
+      < worker.indexOf('/habit_ledger_matchup_impact_stale_guard.js?v=20260803-3')
   );
 });
