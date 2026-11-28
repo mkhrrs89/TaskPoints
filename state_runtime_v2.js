@@ -21262,12 +21262,22 @@
       if (r.type===OWNED_COLLECTION_RECOVERY) {
         if (!collection || !ledger) throw new Error('owned_collection_recovery_unverified');
         const intent=collectionRecoveryIntent(r.intent);
-        const effect=collectionRecoveryEffect(intent,expected,ledger,history.get(intent.source?.revision));
+        const effect=collectionRecoveryEffect(intent,expected,ledger,history.get(intent.source?.revision),{
+          deletions,ownedIds,held:new Set(collection.heldTasks.map(row=>row.id))});
         if (intent.generation!==generation || intent.expectedRevision!==r.revision-1
           || stableJson(r)!==stableJson(collectionRecoveryReceipt(intent,effect,r.committedAtISO)))
           throw new Error('owned_collection_recovery_unverified');
-        for (const {id,after} of effect.changes) {
-          if (after) expected.set(id,{...expected.get(id),value:after,revision:r.revision});
+        for (const {id,before,after,legacyIndex} of effect.changes) {
+          if (after) {
+            if (!before) ownedIds.add(id);
+            expected.set(id,{legacyIndex,...expected.get(id),value:after,revision:r.revision});
+            if (intent.handoff?.version===2 && before) {
+              if (after.status==='trashed' && core.normalizeTask(before).status!=='trashed')
+                deletions.set(id,{type:'sealed-v1-trash',id:r.id+':'+id,taskId:id,generation:r.nextGeneration,
+                  revision:r.revision,deletedAtISO:after.deletedAtISO});
+              else if (core.normalizeTask(before).status==='trashed') deletions.delete(id);
+            }
+          }
           else {
             expected.delete(id);
             deletions.delete(id);
@@ -21279,8 +21289,7 @@
           ledger.awardReservations.delete(row.id);
           setOwnedRewardRow(ledger,row.id,null);
         }
-        if (effect.restoredReward) {
-          const {value,calendar}=effect.restoredReward;
+        for (const {value,calendar} of restoredCollectionRewards(effect)) {
           setOwnedRewardRow(ledger,value.id,ownedRewardRow('isolated-score:'+value.id,value,r),calendar);
         }
         if (intent.handoff) detachedHandoff=intent.handoff;
@@ -22171,6 +22180,106 @@
   const ROLLBACK_HOLD = 'taskpoints_recovery_write_lock_v1';
   const DETACHED_COLLECTION_READMISSION = 'readmit-detached-collection';
   const RESTORABLE_TASK_FIELDS = ['title','importance','tags','points'];
+  const DETACHED_SCHEDULE_FIELDS = ['dueDateISO','originalDueDateISO','postponedDays'];
+  const DETACHED_STATUS_FIELDS = ['status','hidden','prevStatus','deletedAtISO','deletedAt','deletedFrom'];
+
+  function detachedTaskProjection(row) {
+    return {skills:[],skipDates:[],...core.normalizeTask(row)};
+  }
+
+  function detachedRepeatFields(recurrence) {
+    const {mode,customCount,customUnit}=recurrence || {};
+    return mode==='custom' ? {mode,customCount,customUnit} : {mode};
+  }
+
+  function validateDetachedTaskCreation(row) {
+    const {id,title,importance,dueDateISO,points,recurrence,tags,createdAtISO,updatedAtISO}=row;
+    const legacyWeekdays=recurrence?.mode==='weekdays';
+    const repeat=legacyWeekdays ? {mode:'everyWeekday'} : recurrence;
+    if (!core.isIsolatedCreatedTaskId('v2-task-'+id) || (legacyWeekdays && Object.keys(recurrence).length!==1)
+      || !Object.hasOwn(row,'dueDateISO') || !ownedEditorFields({operation:OWNED_REPEAT_EDIT,
+        fields:{title,importance,dueDateISO,points,recurrence:repeat,tags}}))
+      throw new Error('collection_handoff_task_creation_unverified');
+    completionInstant(createdAtISO);
+    const fields={title,importance,dueDateISO,points,recurrence,tags};
+    const home=ownedCreateRow({taskId:id,fields},createdAtISO);
+    const week={id,...fields,originalDueDateISO:dueDateISO,skipDates:[],hidden:false,completedAtISO:null,
+      createdAtISO,postponedDays:0};
+    if (updatedAtISO!==undefined) {
+      completionInstant(updatedAtISO);
+      if (updatedAtISO<createdAtISO || stableJson(row)!==stableJson({...home,updatedAtISO}))
+        throw new Error('collection_handoff_task_creation_unverified');
+    } else if (stableJson(row)!==stableJson(detachedTaskProjection(week))) {
+      throw new Error('collection_handoff_task_creation_unverified');
+    }
+  }
+
+  function detachedTaskChange(before, observed, deletion) {
+    const base=detachedTaskProjection(before);
+    const fields=Object.keys({...base,...observed}).filter(key=>stableJson(base[key])!==stableJson(observed[key]));
+    if (!fields.length) return null;
+    const {updatedAtISO:at,status}=observed;
+    if (fields.includes('skipDates') && fields.every(key=>['dueDateISO','skipDates'].includes(key))
+      && ownedTaskVisibleForAction(base,false) && supportsOwnedOccurrence(base)
+      && Number.isFinite(taskDueDateMillis(base.dueDateISO)) && Array.isArray(base.skipDates)
+      && !base.skipDates.includes(base.dueDateISO)
+      && stableJson(observed.skipDates)===stableJson([...base.skipDates,base.dueDateISO])
+      && observed.dueDateISO===nextOwnedOccurrence(base,base.dueDateISO,'UTC'))
+      return {...before,dueDateISO:observed.dueDateISO,skipDates:observed.skipDates};
+    if (fields.some(key=>!RESTORABLE_TASK_FIELDS.includes(key))) completionInstant(at);
+    const allowed=new Set([...RESTORABLE_TASK_FIELDS,...DETACHED_SCHEDULE_FIELDS,...DETACHED_STATUS_FIELDS,'recurrence','updatedAtISO']);
+    if (fields.some(key=>!allowed.has(key))) throw new Error('collection_handoff_task_edit_unverified');
+
+    if (base.status==='trashed' || status==='trashed') {
+      if (base.status==='trashed' && (!deletion || Date.parse(at)<Date.parse(deletion.deletedAtISO ?? deletion.committedAtISO)))
+        throw new Error('collection_handoff_trash_lineage_unverified');
+      const trash=base.status==='trashed'
+        ? {...base,status:base.prevStatus || 'active',prevStatus:null,deletedAtISO:null,deletedAt:null,deletedFrom:null,updatedAtISO:at}
+        : {...base,status:'trashed',prevStatus:base.prevStatus || base.status,deletedAtISO:at,deletedAt:at,
+          deletedFrom:observed.deletedFrom,updatedAtISO:at};
+      if (stableJson(trash)!==stableJson(observed) || (status==='trashed' && (base.deletedAtISO || base.deletedAt
+        || !['TasksScreen','WeekScreen'].includes(trash.deletedFrom) || !['active','done','hidden','wontdo'].includes(trash.prevStatus))))
+        throw new Error('collection_handoff_trash_lineage_unverified');
+    } else {
+      const edited=Object.fromEntries(RESTORABLE_TASK_FIELDS.filter(key=>fields.includes(key)).map(key=>[key,observed[key]]));
+      const repeat=fields.includes('recurrence') ? detachedRepeatFields(observed.recurrence) : {mode:'none'};
+      const scheduled=DETACHED_SCHEDULE_FIELDS.some(key=>fields.includes(key));
+      if (!ownedEditorFields({operation:OWNED_REPEAT_EDIT,fields:{...edited,recurrence:repeat,
+        ...(scheduled ? {dueDateISO:observed.dueDateISO} : {})}})
+        || (fields.includes('recurrence') && stableJson(observed.recurrence)!==stableJson(ownedEditorResult(base,{recurrence:repeat},at).recurrence)))
+        throw new Error('collection_handoff_task_edit_unverified');
+      if (scheduled) {
+        const due=observed.dueDateISO;
+        const shifted=shiftOwnedDueDate(base,due,at);
+        if (!['active','hidden'].includes(base.status) || base.completedAtISO || base.deletedAtISO || base.deletedAt
+          || base.dueDateISO===due || (base.dueDateISO && !Number.isFinite(taskDueDateMillis(base.dueDateISO)))
+          || !Number.isSafeInteger(base.postponedDays) || base.postponedDays<0
+          || !Number.isSafeInteger(observed.postponedDays)
+          || shifted.postponedDays!==observed.postponedDays || shifted.originalDueDateISO!==observed.originalDueDateISO)
+          throw new Error('collection_handoff_schedule_unverified');
+      }
+      if (DETACHED_STATUS_FIELDS.some(key=>fields.includes(key))) {
+        let visibility;
+        if (base.status==='active' && !base.hidden && status==='hidden' && observed.hidden===true)
+          visibility={...base,status:'hidden',hidden:true};
+        // V1 Archive can clear the flag while leaving an explicit hidden
+        // status behind. That inconsistent pair still needs review.
+        else if (base.status==='active' && base.hidden===true && status==='active' && observed.hidden===false)
+          visibility={...base,hidden:false};
+        else if (base.status==='active' && !base.hidden && status==='wontdo' && (observed.recurrence?.mode || 'none')==='none')
+          visibility={...base,status:'wontdo',deletedAtISO:null,deletedAt:null,prevStatus:null};
+        if (!visibility || base.completedAtISO || base.deletedAtISO || base.deletedAt
+          || DETACHED_STATUS_FIELDS.some(key=>stableJson(visibility[key])!==stableJson(observed[key])))
+          throw new Error('collection_handoff_status_unverified');
+      }
+    }
+    const after={...before};
+    for (const field of fields) {
+      if (Object.hasOwn(observed,field)) after[field]=observed[field];
+      else delete after[field];
+    }
+    return after;
+  }
 
   function handoffAuthorityMessage(checksum,destination) {
     return new global.TextEncoder().encode(JSON.stringify(['taskpoints-detached-readmission-v1',checksum,destination]));
@@ -22193,26 +22302,35 @@
   }
 
   function collectionRecoveryIntent(input) {
-    const {operation,actionId,generation,expectedRevision,source,rewardId,handoff}=input || {};
+    const {operation,actionId,generation,expectedRevision,source,rewardId,rewardIds,handoff}=input || {};
     const reward=operation==='restore-task-reward';
     const restore=operation==='restore-task-fields' || reward;
     const forward=operation===DETACHED_COLLECTION_READMISSION;
+    const validRewardSelection=rewardIds===undefined ? typeof rewardId==='string' && Boolean(rewardId)
+      : rewardId===undefined && Array.isArray(rewardIds) && rewardIds.length>=2
+        && rewardIds.every((id,index)=>typeof id==='string' && id && (index===0 || rewardIds[index-1]<id));
     if ((!restore && !forward && operation!=='reset-task-collection') || !core.isIsolatedCreatedTaskId('v2-task-'+actionId)
       || typeof generation!=='string' || !generation || !Number.isSafeInteger(expectedRevision) || expectedRevision<0
       || (restore ? typeof source?.generation!=='string' || !source.generation || !Number.isSafeInteger(source.revision)
         || source.revision<0 || source.revision>expectedRevision || !/^sha256:[0-9a-f]{64}:\d+$/.test(source.checksum)
         : source!==undefined)
-      || (reward ? typeof rewardId!=='string' || !rewardId : rewardId!==undefined)
+      || (reward ? !validRewardSelection : rewardId!==undefined || rewardIds!==undefined)
       || (forward ? !/^sha256:[0-9a-f]{64}:\d+$/.test(handoff?.checksum) || !core.isIsolatedCreatedTaskId('v2-task-'+handoff.destination)
+        || ![undefined,2].includes(handoff.version)
         || typeof handoff.restoreReceipt!=='string' || !Array.isArray(handoff.shadow?.tasks) || !Array.isArray(handoff.shadow?.completions)
         || ![handoff.legacyGeneration,handoff.tombstones].every(value=>value===null || typeof value==='string')
         : handoff!==undefined))
       throw new Error('owned_collection_recovery_intent_unverified');
     return {operation,actionId,generation,expectedRevision,...(restore ? {source:{generation:source.generation,
-      revision:source.revision,checksum:source.checksum}} : {}),...(reward ? {rewardId} : {}),...(forward ? {handoff} : {})};
+      revision:source.revision,checksum:source.checksum}} : {}),...(reward ? rewardIds ? {rewardIds} : {rewardId} : {}),
+      ...(forward ? {handoff} : {})};
   }
 
-  function collectionRecoveryEffect(intent, current, ledger, historical) {
+  function restoredCollectionRewards(effect) {
+    return effect.restoredRewards ?? (effect.restoredReward ? [effect.restoredReward] : []);
+  }
+
+  function collectionRecoveryEffect(intent, current, ledger, historical, taskLineage) {
     const ordered=[...current].sort(([a],[b])=>a.localeCompare(b));
     if (intent.operation===DETACHED_COLLECTION_READMISSION) {
       const shadow=new Map(intent.handoff.shadow.tasks.map(row=>[row.id,row]));
@@ -22220,6 +22338,11 @@
       for (const [id,{value:before}] of ordered) {
         const observed=shadow.get(id), after={...before};
         if (!observed) throw new Error('collection_handoff_task_lineage_conflict');
+        if (intent.handoff.version===2) {
+          const reconciled=detachedTaskChange(before,observed,taskLineage.deletions.get(id));
+          if (reconciled) changes.push({id,before,after:reconciled});
+          continue;
+        }
         for (const field of RESTORABLE_TASK_FIELDS) {
           if (Object.hasOwn(observed,field)) after[field]=observed[field];
           else delete after[field];
@@ -22231,6 +22354,16 @@
           fields:{recurrence:{mode:'none'},...changed}})) throw new Error('collection_handoff_task_edit_unverified');
         changes.push({id,before,after});
       }
+      const firstIndex=ordered.reduce((minimum,[,row])=>Math.min(minimum,row.legacyIndex),-(intent.expectedRevision+1))-shadow.size;
+      if (intent.handoff.version===2) for (const [index,after] of intent.handoff.shadow.tasks.entries()) {
+        if (current.has(after.id) || taskLineage.held.has(after.id)) continue;
+        if (taskLineage.ownedIds.has(after.id)) throw new Error('collection_handoff_task_lineage_conflict');
+        validateDetachedTaskCreation(after);
+        // V1 adds at the front. Reserve deterministic indexes before any
+        // prior creation so a replay retains this ordering on V2 reload.
+        const legacyIndex=firstIndex+index;
+        changes.push({id:after.id,before:null,after,legacyIndex});
+      }
       return {changes,removedRewards:[]};
     }
     if (intent.operation==='reset-task-collection') return {
@@ -22239,13 +22372,18 @@
     };
     if (!historical || historical.generation!==intent.source.generation) throw new Error('owned_collection_recovery_lineage_conflict');
     if (intent.operation==='restore-task-reward') {
-      const {rewardId}=intent;
-      const value=historical.rewards.find(row=>row.id===rewardId), calendar=historical.calendars.get(rewardId);
-      if (!value || !calendar || !current.has(value.taskId) || !ledger.origins.has(rewardId) || ledger.rows.has(rewardId)
-        || historical.reservations.has(rewardId) || ownedMetricFormula(value) || hasExplicitStoredMetric(value)
-        || ownedAwardConflicts(ledger,{taskId:value.taskId,day:calendar.day},calendar))
-        throw new Error('owned_collection_reward_restore_unverified');
-      return {changes:[],removedRewards:[],restoredReward:{value,calendar}};
+      const historyById=new Map(historical.rewards.map(row=>[row.id,row]));
+      const candidate={...ledger,rows:new Map(ledger.rows),calendars:new Map(ledger.calendars),days:new Map(ledger.days)};
+      const restoredRewards=(intent.rewardIds ?? [intent.rewardId]).map(id=>{
+        const value=historyById.get(id),calendar=historical.calendars.get(id);
+        if (!value || !calendar || !current.has(value.taskId) || !ledger.origins.has(id) || candidate.rows.has(id)
+          || historical.reservations.has(id) || ownedMetricFormula(value) || hasExplicitStoredMetric(value)
+          || ownedAwardConflicts(candidate,{taskId:value.taskId,day:calendar.day},calendar))
+          throw new Error('owned_collection_reward_restore_unverified');
+        setOwnedRewardRow(candidate,id,{value},calendar);
+        return {value,calendar};
+      });
+      return {changes:[],removedRewards:[],...(intent.rewardIds ? {restoredRewards} : {restoredReward:restoredRewards[0]})};
     }
     const changes=[];
     for (const [id,{value:before}] of ordered) {
@@ -22297,16 +22435,18 @@
         const last=current.journal.at(-1);
         if (last?.type===OWNED_COLLECTION_RECOVERY && last.intent.operation===operation
           && stableJson(last.intent.source)===stableJson(source)) return last.intent;
-        let rewardId;
+        let rewardId,rewardIds;
         if (operation==='restore-task-reward') {
           const missing=current.recoverySource?.rewards.filter(row=>!current.rewardRows.has(row.id));
-          if (missing?.length!==1) throw new Error('Exactly one missing, verified reward is required for this recovery.');
-          rewardId=missing[0].id;
+          if (!missing?.length) throw new Error('No missing verified reward was found in this backup.');
+          if (missing.length===1) rewardId=missing[0].id;
+          else rewardIds=missing.map(row=>row.id).sort();
         }
         const intent=collectionRecoveryIntent({operation,actionId:global.crypto.randomUUID(),generation:meta.generation,
-          expectedRevision:meta.revision,source,rewardId});
+          expectedRevision:meta.revision,source,rewardId,rewardIds});
         if (pending?.intent?.operation===operation && stableJson(pending.intent.source)===stableJson(source)
-          && pending.intent.rewardId===rewardId && pending.intent.generation===meta.generation && pending.intent.expectedRevision===meta.revision)
+          && pending.intent.rewardId===rewardId && stableJson(pending.intent.rewardIds)===stableJson(rewardIds)
+          && pending.intent.generation===meta.generation && pending.intent.expectedRevision===meta.revision)
           return collectionRecoveryIntent(pending.intent);
         store.put({id:OWNED_COLLECTION_RECOVERY_INTENT,intent});
         return intent;
@@ -22347,7 +22487,8 @@
         const byId=new Map(rows.map(row=>[row.id,row]));
         const effect=collectionRecoveryEffect(intent,byId,current.rewardLedger,current.recoverySource);
         store.delete(OWNED_COLLECTION_RECOVERY_INTENT);
-        if (!effect.changes.length && !effect.removedRewards.length && !effect.restoredReward) return {unchanged:true};
+        const restoredRewards=restoredCollectionRewards(effect);
+        if (!effect.changes.length && !effect.removedRewards.length && !restoredRewards.length) return {unchanged:true};
         const receipt=collectionRecoveryReceipt(intent,effect,nowIso());
         const changes=new Map(effect.changes.map(change=>[change.id,change.after]));
         for (const row of rows) {
@@ -22356,8 +22497,7 @@
             ...(changes.has(row.id) ? {value:changes.get(row.id),ownerRevision:receipt.revision} : {})});
         }
         for (const row of effect.removedRewards) tx.objectStore('completions').delete(current.rewardRows.get(row.id).id);
-        if (effect.restoredReward) {
-          const {value}=effect.restoredReward;
+        for (const {value} of restoredRewards) {
           tx.objectStore('completions').add(ownedRewardRow('isolated-score:'+value.id,value,receipt));
         }
         tx.objectStore('mutations').add(receipt);
@@ -22580,7 +22720,7 @@
     const databases = await captureRollbackDatabases();
     const keys=freeze && meta.collection && meta.mode==='owned'
       ? await global.crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']) : null;
-    const authority=keys ? {fixture,meta,rows,completionRows,actionId:global.crypto.randomUUID(),
+    const authority=keys ? {fixture,meta,rows,completionRows,actionId:global.crypto.randomUUID(),handoffVersion:2,
       publicKey:await global.crypto.subtle.exportKey('jwk',keys.publicKey)} : null;
     const signingKey=keys?.privateKey;
     const payload = rollbackJsonValue({format:freeze ? OWNED_COMPLETION_ROLLBACK : OWNED_COLLECTION_BACKUP,
@@ -22738,7 +22878,8 @@
     const destination=global.localStorage.getItem(OWNED_COLLECTION_DESTINATION);
     if (!proof.restorable || !authority || !await verifyHandoffAuthorization(checkpoint,destination,authorization))
       throw new Error('collection_handoff_source_unverified');
-    const {fixture,meta,rows,completionRows,actionId}=authority;
+    const {fixture,meta,rows,completionRows,actionId,handoffVersion}=authority;
+    if (![undefined,2].includes(handoffVersion)) throw new Error('collection_handoff_source_unverified');
     const original=verifyOwnedSnapshot(fixture,meta,rows,payload.receipts,completionRows);
     if (meta.mode!=='owned' || meta.revision!==payload.revision || meta.generation!==payload.generation
       || stableJson(original.completionRewards)!==stableJson(payload.completions)) throw new Error('collection_handoff_source_unverified');
@@ -22755,13 +22896,23 @@
       const admitted=new Set(rows.filter(row=>core.normalizeTask(row.value).status!=='trashed').map(row=>row.id));
       const preserve=row=>admitted.has(row.id) ? Object.fromEntries(Object.entries(row)
         .filter(([field])=>!RESTORABLE_TASK_FIELDS.includes(field) && field!=='updatedAtISO')) : row;
-      if (stableJson(checkpointShadow.tasks.map(preserve))!==stableJson(observed.tasks.map(preserve))
+      const held=new Set(original.heldTasks.map(row=>row.id));
+      const protectedTasks=shadow=>handoffVersion===2 ? shadow.tasks.filter(row=>held.has(row.id)) : shadow.tasks.map(preserve);
+      if (stableJson(protectedTasks(checkpointShadow))!==stableJson(protectedTasks(observed))
         || stableJson(checkpointShadow.completions)!==stableJson(observed.completions)) throw new Error('collection_handoff_destination_changed');
+      if (handoffVersion===2) {
+        const checkpointIds=checkpointShadow.tasks.map(row=>row.id);
+        const priorIds=new Set(checkpointIds);
+        const priorOrder=observed.tasks.map(row=>row.id).filter(id=>priorIds.has(id));
+        if (stableJson(priorOrder)!==stableJson(checkpointIds)) throw new Error('collection_handoff_task_lineage_conflict');
+      }
       const handoff={checksum,destination,restoreReceipt:detachedRestoreReceipt(payload,checksum),tombstones:rollbackTaskProtection(payload),
-        legacyGeneration:new Map(payload.currentLegacySource).get(GENERATION_KEY) ?? null,shadow:observed};
+        legacyGeneration:new Map(payload.currentLegacySource).get(GENERATION_KEY) ?? null,shadow:observed,
+        ...(handoffVersion===2 ? {version:2} : {})};
       const intent=collectionRecoveryIntent({operation:DETACHED_COLLECTION_READMISSION,actionId,generation:meta.generation,
         expectedRevision:meta.revision,handoff});
-      const effect=collectionRecoveryEffect(intent,new Map(rows.map(row=>[row.id,row])));
+      const effect=collectionRecoveryEffect(intent,new Map(rows.map(row=>[row.id,row])),undefined,undefined,{
+        held,ownedIds:new Set(original.ownedIds),deletions:new Map(original.deletions.map(row=>[row.taskId,row]))});
       const nextMeta={...meta,initialGeneration:meta.initialGeneration ?? meta.generation,detachedHandoff:handoff};
       rollbackLegacyState();
       if (ownedTaskSourceConflict(nextMeta) || (done && storage.getItem(OWNED_TASK_SCORING)!==fixture.id)
@@ -22796,6 +22947,8 @@
           const changes=new Map(effect.changes.map(change=>[change.id,change.after]));
           for (const row of rows) tx.objectStore('tasks').add({...row,ownerGeneration:receipt.nextGeneration,
             ...(changes.has(row.id) ? {value:changes.get(row.id),ownerRevision:receipt.revision} : {})});
+          for (const {id,before,after,legacyIndex} of effect.changes) if (!before)
+            tx.objectStore('tasks').add({id,value:after,legacyIndex,ownerGeneration:receipt.nextGeneration,ownerRevision:receipt.revision});
           for (const row of completionRows) tx.objectStore('completions').add(row);
           for (const row of [...payload.receipts,receipt]) tx.objectStore('mutations').add(row);
           tx.objectStore('meta').add({...nextMeta,generation:receipt.nextGeneration,revision:receipt.revision});

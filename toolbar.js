@@ -3475,8 +3475,10 @@ async function runCollectionRecovery(operation, checkpoint) {
   let message='Restore titles, importance, tags and point settings from this collection revision? Dates, statuses, rewards and other app data stay as they are now.';
   if (reset) message='Erase the admitted synthetic Tasks and their linked rewards? Other app data stays in this profile and recovery evidence is retained.';
   if (operation==='restore-task-reward') {
-    const reward=checkpoint.completions.find(row=>row.id===intent.rewardId);
-    message=`Intentionally restore the deleted reward for “${reward.title}” (${reward.points} points, ${reward.completedAtISO.slice(0,10)})? The Task status stays as it is now.`;
+    const ids=new Set(intent.rewardIds ?? [intent.rewardId]);
+    const rewards=checkpoint.completions.filter(row=>ids.has(row.id));
+    const details=rewards.map(reward=>`“${reward.title}” (${reward.points} points, ${reward.completedAtISO.slice(0,10)})`);
+    message=`Intentionally restore ${rewards.length} deleted Task ${rewards.length===1?'reward':'rewards'}? Task statuses stay as they are now.\n\n${details.join('\n')}`;
   }
   if (!confirm(message)) return;
   const result=await runtime.commitIsolatedCollectionRecovery(intent);

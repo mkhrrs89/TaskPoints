@@ -847,10 +847,9 @@ old-client qualification are still required for production handoff.
   Held records remain subject to review after rollback.
 - [ ] Finish Package 5B. The journal fast paths, verified Task-journal
   compaction, shared snapshot save, and overlapping metric admission already
-  have synthetic coverage. Home/Settings reset, import and Settings backup
-  merge safely refuse while the experiment owns the collection. The remaining
-  recovery and direct writer routes need their own admission and verified
-  transition tests before they can move an owned collection.
+  have synthetic coverage. The scoped recovery transitions below admit
+  verified cases. General Home/Settings reset, import, and Settings backup
+  merge remain held until their remaining storage domains can be verified.
 - [ ] Qualify the physical iPhone and existing edit-session handoff separately.
 
 Unsupported Task IDs or shapes, unproven Trash or deletion lineage, orphan
@@ -938,12 +937,13 @@ and one TODO on both commits.
   package. A valid hash with altered Task fields is refused. The import can
   restore title, importance, tags and configured points. It keeps newer dates,
   statuses, completion history, Notes, and other unrelated data.
-- [x] Settings Merge Backup can explicitly restore one deleted regular Task
-  reward from a verified ancestor when its original calendar evidence exists,
-  the Task identity still exists, and there is no duplicate award or downstream
-  stored score history. The confirmation names the reward. Its original ID,
-  earned points and timestamp are retained, and the Task stays in its current
-  state. An ordinary legacy backup cannot implicitly revive a deleted reward.
+- [x] Settings Merge Backup can explicitly restore multiple deleted regular
+  Task rewards from a verified ancestor. Each reward needs original calendar
+  evidence and an existing Task identity. Duplicate awards and downstream
+  stored score history block the batch. The confirmation lists each reward.
+  One transaction keeps their original IDs, earned points and timestamps
+  while preserving current Task status. A quota failure on the second reward
+  leaves the entire batch unchanged. A restart and retry use the same intent.
 - [x] The scoped synthetic reset retires admitted Tasks and their rewards and
   verifies the successor generation. A quota abort retains the former owner
   and records. The reset refuses collections with held records or downstream
@@ -953,8 +953,8 @@ and one TODO on both commits.
   files with image or other sidecars), a cross-store Reset All, and recovery
   from verified-secondary, emergency, vault, and rolling V1 sources. Those
   formats need authoritative revision and deletion lineage for overlapping
-  Task data. Full reward-history merges still need multiple-reward, metric,
-  and downstream Game, Matchup, Season and Gold handling. The remaining raw
+  Task data. Full reward-history merges still need metric and downstream Game,
+  Matchup, Season and Gold handling. The remaining raw
   and sidecar writer paths and uninstrumented clients remain unqualified.
 - [ ] In-place recovery preserves newer independent V1 data, including the
   tested Notes edit. The detached handoff below narrows the remaining 5C work
@@ -981,14 +981,40 @@ and one TODO on both commits.
   journal still pending at the handoff. Independent data such as newer Notes
   stays in place. An unsupported protected edit stops the handoff and remains
   intact for review.
-- [ ] Recovery from an off-origin live backup, reconciliation of V1 Task
-  creation/deletion, scheduling/status, and reward changes, plus the physical
-  iPhone and uninstrumented old-client handoff still need qualification.
-  Older frozen checkpoints retain their detached V1 restore path.
+- [x] New signed checkpoints also reconcile supported V1 schedule and
+  recurrence edits, Hide, an already-dated recurring Home skip, creation
+  with an unused V1 UUID, and matching moves into and out of Trash. The
+  real V1 Home, Week and Trash controls ran before handoff. The new owner
+  verified the V1 changes after Chromium restart, restored a newly adopted
+  Trash record, and exported a second checkpoint with the new Task exactly
+  once. Unsupported held records and existing rewards stayed intact. Newer
+  Notes, an unrecognized storage key and image bytes survived readmission
+  and the second rollback. Older frozen checkpoints retain their original
+  readmission rules.
+- [ ] V1 Delete Forever removes the row without a durable Task deletion
+  record. Its absence stops readmission. Compound edits whose history cannot
+  be reconstructed, inconsistent Archive flags, changed held records,
+  malformed journals and changes to linked completions or metric rewards
+  also stop readmission. The detached V1 source and checkpoint stay available.
+- [ ] An off-origin live backup lacks proof that the source has released
+  ownership and that the destination can accept its generation. The signed
+  path continues to require a frozen source. Physical iPhone and
+  uninstrumented old-client handoff still need separate qualification.
 
 Package 5B's full-profile import/reset, broader reward recovery, native
 secondary/emergency/vault/rolling recovery and raw sidecar writer work remain
 open. M02's production status is unchanged.
+
+Against `58d86240`, the recovery browser batch passed 17 of 17, up from
+16 of 16. The final handoff test with newer image and sidecar assertions
+also passed on its focused run. The 19 component tests and 47 focused
+contracts passed. The 1,719-test regression batch matched the baseline
+with 1,693 passes, the same 25 failures and one TODO. The broader browser
+baseline passed 35 of 35. The initial candidate run passed 34 of 36.
+The handoff fixture had reset its own earlier skip during a refusal test.
+The final handoff passed after that test setup was corrected. The concurrent
+Calories test missed an expected refusal alert in the broader candidate run
+and passed its focused rerun. Three focused baseline reruns also passed.
 
 The browser suite passed all 16 cases. The immediate baseline `2594ff47`
 passed 14 of 15 on its combined run. Its source-mirror verification failure
