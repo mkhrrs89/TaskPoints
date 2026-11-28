@@ -1,6 +1,21 @@
 name: TaskPoints Regression Diagnostics (Temporary)
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - '**/*.js'
+      - '**/*.cjs'
+      - '**/*.mjs'
+      - '**/*.html'
+      - '**/*.json'
+      - '**/*.css'
+      - '**/*.yml'
+      - '**/*.yaml'
+      - 'tests/**'
+      - 'test/**'
+      - '.github/workflows/regression-diagnostics.yml'
   workflow_dispatch:
     inputs:
       scope:
@@ -18,7 +33,7 @@ permissions:
 
 jobs:
   discover:
-    if: github.ref == 'refs/heads/main' && inputs.scope == 'full-regression'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.scope == 'full-regression')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -85,12 +100,44 @@ jobs:
           SHARD: ${{ matrix.shard }}
         shell: bash
         run: |
+          cat > "$RUNNER_TEMP/regression-failure-reporter.mjs" <<'JS'
+          const clean = (value, limit) => String(value ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, limit);
+          export default async function* (source) {
+            for await (const event of source) {
+              if (event.type !== 'test:fail') continue;
+              const d = event.data ?? {};
+              const outer = d.details?.error;
+              // Parent failures caused solely by failed children duplicate the
+              // underlying failures. Preserve the individual failing cases.
+              if (outer?.failureType === 'subtestsFailed') continue;
+              const error = outer?.cause ?? outer;
+              const raw = typeof error?.message === 'string' ? error.message : String(error ?? 'Unknown failure');
+              const file = clean(d.file, 240).split(/[\\/]/).pop();
+              const frames = String(error?.stack ?? '').split('\n');
+              const frame = frames.find(line => file && line.includes(file + ':'));
+              const location = frame?.match(/:(\d+):(\d+)\)?\s*$/);
+              yield JSON.stringify({
+                test_name: clean(d.name, 200),
+                error_type: clean(error?.name ?? outer?.name ?? 'Error', 80),
+                error_code: clean(error?.code ?? outer?.code, 80) || null,
+                message: clean(raw, 320),
+                message_truncated: raw.length > 320,
+                line: location ? Number(location[1]) : (d.line ?? null),
+                line_kind: location ? 'failure_frame' : (d.line ? 'test_declaration' : 'unknown')
+              }) + '\n';
+            }
+          }
+          JS
           python3 - <<'PY'
           import json, os, re, signal, subprocess, tempfile, time
           from pathlib import Path
 
           output = Path(os.environ['RUNNER_TEMP']) / f"regression-shard-{os.environ['SHARD']}.jsonl"
           fail_pattern = re.compile(rb'^# fail ([0-9]+)\s*$')
+          reporter = Path(os.environ['RUNNER_TEMP']) / 'regression-failure-reporter.mjs'
+          detail_limit = 64
+          detail_fields = {'test_name', 'error_type', 'error_code', 'message',
+                           'message_truncated', 'line', 'line_kind'}
 
           def terminate_group(proc):
               try:
@@ -105,10 +152,13 @@ jobs:
               failure_count = None
               # Keep test stdout off the Actions console. TemporaryFile is
               # discarded locally; stderr is never printed or uploaded.
-              with tempfile.TemporaryFile(mode='w+b') as captured:
+              with tempfile.TemporaryDirectory() as private_dir, tempfile.TemporaryFile(mode='w+b') as captured:
+                  detail_path = Path(private_dir) / 'failures.jsonl'
                   try:
                       proc = subprocess.Popen(
-                          ['node', '--test', '--test-reporter=tap', './' + filename],
+                          ['node', '--test', '--test-reporter=tap', '--test-reporter-destination=stdout',
+                           '--test-reporter=' + str(reporter), '--test-reporter-destination=' + str(detail_path),
+                           './' + filename],
                           stdout=captured, stderr=subprocess.DEVNULL,
                           start_new_session=True,
                       )
@@ -132,6 +182,26 @@ jobs:
                       match = fail_pattern.fullmatch(line)
                       if match:
                           failure_count = int(match.group(1))
+                  details = []
+                  detail_count = 0
+                  parse_errors = 0
+                  reporter_present = detail_path.is_file()
+                  if reporter_present:
+                      with detail_path.open('rb') as detail_stream:
+                          for line in detail_stream:
+                              if len(line) > 4096:
+                                  parse_errors += 1
+                                  continue
+                              try:
+                                  entry = json.loads(line)
+                                  if not isinstance(entry, dict) or set(entry) != detail_fields:
+                                      raise ValueError('unexpected reporter record')
+                              except (ValueError, UnicodeError):
+                                  parse_errors += 1
+                                  continue
+                              detail_count += 1
+                              if len(details) < detail_limit:
+                                  details.append(entry)
               return {
                   'filename': filename,
                   'duration_seconds': duration,
@@ -141,6 +211,16 @@ jobs:
                   ),
                   'exit_code': exit_code,
                   'timed_out': timed_out,
+                  'reported_failure_events': detail_count,
+                  'details_truncated': detail_count > detail_limit,
+                  'reporter_parse_errors': parse_errors,
+                  'details_complete': (
+                      reporter_present and not timed_out and exit_code in (0, 1)
+                      and parse_errors == 0 and detail_count <= detail_limit
+                      and ((exit_code == 0 and detail_count == 0 and failure_count == 0)
+                           or (exit_code == 1 and detail_count > 0 and failure_count is not None))
+                  ),
+                  'failures': details,
               }
 
           with output.open('w', encoding='utf-8') as report:
@@ -149,7 +229,9 @@ jobs:
                   report.write(json.dumps(row, separators=(',', ':')) + '\n')
                   report.flush()
                   # Emit only the allowed structured fields, never test output.
-                  print(json.dumps(row, separators=(',', ':')), flush=True)
+                  print(json.dumps({k: row[k] for k in ('filename', 'duration_seconds',
+                      'failure_count', 'failure_count_complete', 'exit_code', 'timed_out')},
+                      separators=(',', ':')), flush=True)
           PY
       - name: Upload compact batch report
         if: always()
@@ -187,6 +269,9 @@ jobs:
           expected = sorted({name for batch in json.loads(os.environ['INVENTORY'])['include']
                              for name in batch['files']})
           rows = {}
+          detail_rows = {}
+          detail_keys = ['reported_failure_events', 'details_truncated',
+                         'reporter_parse_errors', 'details_complete', 'failures']
           for path in (temp / 'regression-shards').rglob('regression-shard-*.jsonl'):
               with path.open(encoding='utf-8') as report:
                   for line in report:
@@ -194,6 +279,7 @@ jobs:
                           row = json.loads(line)
                           if row['filename'] in expected:
                               rows[row['filename']] = {field: row.get(field) for field in fields}
+                              detail_rows[row['filename']] = {key: row.get(key) for key in detail_keys}
                       except (ValueError, KeyError, TypeError):
                           continue
           # Missing rows are explicitly unexecuted/unknown, not successful.
@@ -214,6 +300,21 @@ jobs:
               writer = csv.DictWriter(out, fieldnames=fields)
               writer.writeheader()
               writer.writerows(rows[name] for name in expected)
+          # Keep details only for unsuccessful or incomplete test files.
+          outstanding = []
+          for name in expected:
+              row = rows[name]
+              details = detail_rows.get(name, {})
+              if row['exit_code'] != 0 or not row['failure_count_complete'] or details.get('details_complete') is not True:
+                  outstanding.append({**row, **{key: details.get(key) for key in detail_keys}})
+          report = {
+              'discovered_files': len(expected),
+              'files_with_execution_results': sum(rows[name]['exit_code'] is not None for name in expected),
+              'files_with_complete_failure_details': sum(detail_rows.get(name, {}).get('details_complete') is True for name in expected),
+              'outstanding_files': outstanding,
+          }
+          (temp / 'regression-failure-details.json').write_text(
+              json.dumps(report, ensure_ascii=True, separators=(',', ':')) + '\n', encoding='utf-8')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
               summary.write('## Regression diagnostics\n\n')
               summary.write('124 = hard timeout; 125 = launch error; 128 + signal = signal exit. '
@@ -223,11 +324,13 @@ jobs:
               for name in expected:
                   summary.write('| ' + ' | '.join(cell(rows[name][f]) for f in fields) + ' |\n')
           PY
-      - name: Upload final compact CSV
+      - name: Upload final compact CSV and structured failure details
         uses: actions/upload-artifact@v4
         with:
           name: regression-diagnostics
-          path: ${{ runner.temp }}/regression-diagnostics.csv
+          path: |
+            ${{ runner.temp }}/regression-diagnostics.csv
+            ${{ runner.temp }}/regression-failure-details.json
           if-no-files-found: error
           retention-days: 30
 
