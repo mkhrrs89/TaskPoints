@@ -1,9 +1,10 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
 
-const index = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-const styles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+const index = readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+const styles = readFileSync(path.join(__dirname, '../styles.css'), 'utf8');
 
 test('Home habits render tagged and untagged sections with a dedicated left rail', () => {
   assert.match(index, /habitGroup--rail-layout/);

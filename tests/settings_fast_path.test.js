@@ -1,8 +1,9 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
 
-const source = readFileSync(new URL('../mobile_boot_gate.js', import.meta.url), 'utf8');
+const source = readFileSync(path.join(__dirname, '../mobile_boot_gate.js'), 'utf8');
 
 test('Settings route uses the deferred runtime transform', () => {
   assert.match(source, /clean === '\/settings\.html'/);

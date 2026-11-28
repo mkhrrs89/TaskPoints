@@ -82,7 +82,7 @@ test('margin records rank finalized winning matchup margins and dedupe historica
   const rows = api.buildMarginRows([state], { now: new Date('2026-09-27T12:00:00.000Z') });
   assert.equal(rows.length, 4);
   assert.deepEqual(
-    rows.map((row) => [row.matchupId, row.margin, row.winnerId, row.loserId, row.winnerScore, row.loserScore]),
+    Array.from(rows, (row) => [row.matchupId, row.margin, row.winnerId, row.loserId, row.winnerScore, row.loserScore]),
     [
       ['m3', 50, 'YOU', 'a', 100, 50],
       ['m2', 35, 'c', 'b', 75, 40],
