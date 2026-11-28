@@ -3679,6 +3679,31 @@ function shouldUseSeasonMatchupControl(state, dateKeyStr) {
     return !isSeasonTournamentMatchup(row) && !legacyTournament;
   }
 
+  // Only the already-confirmed June 9 synthetic rows may leave the lifetime
+  // matchup list through the dedicated historical repair path. Settlement
+  // evidence, changed signatures, and already-completed repairs fail closed.
+  function confirmedJune9LifetimeRemovalAllowed(saved, candidate, row, settled) {
+    const rawId = String(row?.id || row?.matchupId || '').trim();
+    const identity = matchupStableIdentity(row);
+    const expected = JUNE_9_CONFIRMED_SYNTHETIC_PLAYERS[rawId];
+    if (!expected || saved?.historicalRepairMarkers?.[JUNE_2026_LIFETIME_REPAIR_MARKER] === true
+      || getStoredMatchupDateKey(row) !== '2026-06-09'
+      || String(row.source || '').toLowerCase() !== 'admin_catch_up'
+      || String(row.playerAId || '') !== expected[0] || String(row.playerBId || '') !== expected[1]
+      || finiteNumberValue(row.scoreA) !== 55 || finiteNumberValue(row.scoreB) !== 45
+      || (row.playerAScore != null && finiteNumberValue(row.playerAScore) !== 55)
+      || (row.playerBScore != null && finiteNumberValue(row.playerBScore) !== 45)
+      || row.goldOutcome?.settled === true || settled.has(identity) || settled.has(rawId)) return false;
+    const referencesMatchup = value => String(value || '') === rawId || String(value || '') === identity;
+    // Neither an old ledger nor the proposed snapshot may associate any Gold
+    // record or settlement key with a row being removed.
+    for (const state of [saved, candidate]) {
+      if ((Array.isArray(state?.goldLedger) ? state.goldLedger : []).some(entry => referencesMatchup(entry?.matchupId))) return false;
+      if ((Array.isArray(state?.goldEconomy?.settledMatchupKeys) ? state.goldEconomy.settledMatchupKeys : []).some(referencesMatchup)) return false;
+    }
+    return true;
+  }
+
   // Final save fence: a stale full snapshot must not erase a recorded NPC
   // game, change its pairing, or add a different scored game for a player
   // whose game was already saved. Explicit imports and score edits retain
@@ -3703,21 +3728,30 @@ function shouldUseSeasonMatchupControl(state, dateKeyStr) {
     const protectedByPlayer = new Map();
     const slot = (row, player) => getStoredMatchupDateKey(row) + '|' + String(player);
     const explicitScoreEdit = options.savePath === 'matchups-edit-result';
+    const historicalRepairPath = options.savePath === 'june-2026-lifetime-history-repair';
+    const incomingLifetimeIds = historicalRepairPath
+      ? new Set(newRows.map(row => matchupStableIdentity(row))) : null;
     for (const row of oldRows) {
-      if (!protectedNpcSlateGame(row, settled)) continue;
-      const launch = String(saved?.goldEconomy?.launchDateKey || '');
-      if (launch && getStoredMatchupDateKey(row) < launch
-        && row.goldOutcome?.settled !== true && !settled.has(matchupStableIdentity(row))) continue;
       const id = matchupStableIdentity(row);
+      const removingKnownSynthetic = historicalRepairPath
+        && JUNE_9_SYNTHETIC_LIFETIME_MATCHUP_IDS.has(String(row?.id || row?.matchupId || '').trim())
+        && !incomingLifetimeIds.has(id);
+      if (removingKnownSynthetic && !confirmedJune9LifetimeRemovalAllowed(saved, candidate, row, settled)) {
+        throw new Error('Confirmed June history repair blocked: synthetic matchup signature or Gold settlement evidence conflicts.');
+      }
+      if (!removingKnownSynthetic && !protectedNpcSlateGame(row, settled)) continue;
+      const launch = String(saved?.goldEconomy?.launchDateKey || '');
+      if (!removingKnownSynthetic && launch && getStoredMatchupDateKey(row) < launch
+        && row.goldOutcome?.settled !== true && !settled.has(id)) continue;
       if (!id || !getStoredMatchupDateKey(row)) continue;
       const next = incoming.get(id);
-      if (!next || getStoredMatchupDateKey(next) !== getStoredMatchupDateKey(row)
+      if (!(removingKnownSynthetic && !next) && (!next || getStoredMatchupDateKey(next) !== getStoredMatchupDateKey(row)
         || String(next.playerAId) !== String(row.playerAId)
         || String(next.playerBId) !== String(row.playerBId)
         || !recordedNpcGame(next)
         || (!explicitScoreEdit &&
           (finiteNumberValue(next.scoreA ?? next.playerAScore) !== finiteNumberValue(row.scoreA ?? row.playerAScore)
-          || finiteNumberValue(next.scoreB ?? next.playerBScore) !== finiteNumberValue(row.scoreB ?? row.playerBScore)))) {
+          || finiteNumberValue(next.scoreB ?? next.playerBScore) !== finiteNumberValue(row.scoreB ?? row.playerBScore))))) {
         throw new Error('Recorded NPC matchup protection blocked a stale or conflicting save (' + getStoredMatchupDateKey(row) + '). Reload before retrying.');
       }
       for (const player of [row.playerAId, row.playerBId]) {
@@ -6115,10 +6149,11 @@ workHistory: Array.isArray(src.workHistory) ? src.workHistory : [],
 
   const JUNE_2026_LIFETIME_REPAIR_MARKER = 'june2026LifetimeMatchupsV1';
 
-  const JUNE_9_SYNTHETIC_LIFETIME_MATCHUP_IDS = new Set([
-    'season_1_june_2026_season_1_june_2026_sweet_16_3_admin_catchup_2026_06_09',
-    'season_1_june_2026_season_1_june_2026_sweet_16_4_admin_catchup_2026_06_09'
-  ]);
+  const JUNE_9_CONFIRMED_SYNTHETIC_PLAYERS = Object.freeze({
+    'season_1_june_2026_season_1_june_2026_sweet_16_3_admin_catchup_2026_06_09': ['f66a165a-72e5-49c2-b9a0-26e4bab86413', 'fb53fef8-ec83-471c-aef1-4c6c64b4b5ce'],
+    'season_1_june_2026_season_1_june_2026_sweet_16_4_admin_catchup_2026_06_09': ['4611a441-b311-4822-baa7-63791e41a737', '250ec440-6a9b-40dc-a456-07aeee77ebab']
+  });
+  const JUNE_9_SYNTHETIC_LIFETIME_MATCHUP_IDS = new Set(Object.keys(JUNE_9_CONFIRMED_SYNTHETIC_PLAYERS));
 
   const JUNE_9_SYNTHETIC_UNLINKED_HISTORY_IDS = new Set([
     '0aa96495-d223-43c8-82d1-a9df15a84042'

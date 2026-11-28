@@ -24,8 +24,10 @@ function extract(s,name) {
 }
 const ctx={Set,Map,console, dateKey:x=>String(x).slice(0,10)};
 vm.createContext(ctx);
-vm.runInContext(['getStoredMatchupDateKey','finiteNumberValue','isSeasonTournamentMatchup',
-  'recordedNpcGame','protectedNpcSlateGame','matchupStableIdentity','assertRecordedNpcHistoryPreserved']
+const historicalConstants = coreSource.match(/const JUNE_2026_LIFETIME_REPAIR_MARKER = [^;]+;[\s\S]*?const JUNE_9_SYNTHETIC_LIFETIME_MATCHUP_IDS = [^;]+;/)?.[0];
+assert.ok(historicalConstants, 'confirmed historical repair constants must exist');
+vm.runInContext(historicalConstants + '\n' + ['getStoredMatchupDateKey','finiteNumberValue','isSeasonTournamentMatchup',
+  'recordedNpcGame','protectedNpcSlateGame','matchupStableIdentity','confirmedJune9LifetimeRemovalAllowed','assertRecordedNpcHistoryPreserved']
   .map(name=>extract(coreSource,name)).join('\n')+
   '\nthis.check=assertRecordedNpcHistoryPreserved;',ctx);
 test('stale full save cannot replace or delete a recorded NPC game',()=>{
@@ -36,6 +38,50 @@ test('stale full save cannot replace or delete a recorded NPC game',()=>{
   assert.throws(()=>ctx.check(saved,{matchups:[{...original,scoreA:99}]}),/protection blocked/);
   assert.throws(()=>ctx.check(saved,{matchups:[original,game('replacement','A','C')]}),/replacement game/);
 });
+
+const repairOptions = { savePath: 'june-2026-lifetime-history-repair' };
+const confirmedSynthetic = {
+  id: 'season_1_june_2026_season_1_june_2026_sweet_16_3_admin_catchup_2026_06_09',
+  dateKey: '2026-06-09', source: 'admin_catch_up',
+  playerAId: 'f66a165a-72e5-49c2-b9a0-26e4bab86413',
+  playerBId: 'fb53fef8-ec83-471c-aef1-4c6c64b4b5ce',
+  scoreA: 55, scoreB: 45
+};
+test('only the dedicated confirmed historical repair may remove an exact synthetic lifetime row', () => {
+  const saved = { matchups: [confirmedSynthetic] };
+  assert.doesNotThrow(() => ctx.check(saved, { matchups: [] }, repairOptions));
+  assert.throws(() => ctx.check(saved, { matchups: [] }), /protection blocked/);
+  assert.throws(() => ctx.check(saved, { matchups: [{ ...confirmedSynthetic, scoreA: 99 }] }, repairOptions), /protection blocked/);
+  assert.throws(() => ctx.check(saved, { matchups: [game('replacement', confirmedSynthetic.playerAId, 'C', 55, 45, '2026-06-09')] }, repairOptions), /replacement game/);
+  const unrelated = game('real-game', 'C', 'D');
+  assert.throws(() => ctx.check({ matchups: [confirmedSynthetic, unrelated] }, { matchups: [] }, repairOptions), /protection blocked/);
+});
+test('historical repair fails closed on conflicting synthetic row signatures', () => {
+  for (const row of [
+    { ...confirmedSynthetic, source: 'normal_game' },
+    { ...confirmedSynthetic, dateKey: '2026-06-10' },
+    { ...confirmedSynthetic, playerBId: 'different' },
+    { ...confirmedSynthetic, scoreB: 46 },
+    { ...confirmedSynthetic, playerAScore: 99 }
+  ]) {
+    assert.throws(() => ctx.check({ matchups: [row] }, { matchups: [] }, repairOptions), /Confirmed June history repair blocked/);
+  }
+  assert.throws(() => ctx.check({ matchups: [confirmedSynthetic], historicalRepairMarkers: { june2026LifetimeMatchupsV1: true } }, { matchups: [] }, repairOptions), /Confirmed June history repair blocked/);
+});
+test('historical repair cannot remove a Gold-settled synthetic row, even before the launch date', () => {
+  const economy = { launchDateKey: '2026-11-05' };
+  const ledgerEntry = { type: 'matchup_margin', matchupId: confirmedSynthetic.id, playerId: confirmedSynthetic.playerAId, amount: 1 };
+  for (const saved of [
+    { matchups: [{ ...confirmedSynthetic, goldOutcome: { settled: true } }], goldEconomy: economy },
+    { matchups: [confirmedSynthetic], goldEconomy: { ...economy, settledMatchupKeys: ['id:' + confirmedSynthetic.id] } },
+    { matchups: [confirmedSynthetic], goldEconomy: { ...economy, settledMatchupKeys: [confirmedSynthetic.id] } },
+    { matchups: [confirmedSynthetic], goldEconomy: economy, goldLedger: [ledgerEntry] }
+  ]) {
+    assert.throws(() => ctx.check(saved, { matchups: [], goldEconomy: economy }, repairOptions), /Confirmed June history repair blocked/);
+  }
+  assert.throws(() => ctx.check({ matchups: [confirmedSynthetic] }, { matchups: [], goldLedger: [ledgerEntry] }, repairOptions), /Confirmed June history repair blocked/);
+});
+
 test('legitimate additional games, future dates, score edits and explicit restores still work',()=>{
   const original=game('original','A','B'),saved={matchups:[original]};
   ctx.check(saved,{matchups:[original,game('missing','C','D'),game('tomorrow','A','B',55,40,'2026-11-28')]});
