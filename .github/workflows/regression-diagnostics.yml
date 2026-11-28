@@ -1,0 +1,222 @@
+name: TaskPoints Regression Diagnostics (Temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  discover:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.inventory.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Discover Node test files and create bounded batches
+        id: inventory
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          paths = subprocess.check_output(['git', 'ls-files', '-z']).split(b'\0')
+          pattern = re.compile(r'^(?:test|test-.+|.+[._-]test)\.(?:js|cjs|mjs)$')
+          files = []
+          for raw in paths:
+              if not raw:
+                  continue
+              path = os.fsdecode(raw)
+              parts = path.split('/')
+              if 'node_modules' in parts or not os.path.isfile(path):
+                  continue
+              if pattern.fullmatch(parts[-1]) or (
+                  'test' in parts[:-1] and parts[-1].endswith(('.js', '.cjs', '.mjs'))
+              ):
+                  files.append(path)
+          files = sorted(set(files))
+          if not files:
+              raise SystemExit('No regression test files discovered')
+          batches = [{'shard': i // 40 + 1, 'files': files[i:i+40]}
+                     for i in range(0, len(files), 40)]
+          if len(batches) > 256:
+              raise SystemExit('Too many batches for the GitHub Actions matrix limit')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              out.write('matrix=' + json.dumps({'include': batches}, separators=(',', ':')) + '\n')
+          print(f'Discovered {len(files)} test files in {len(batches)} batches.')
+          PY
+
+  diagnose:
+    needs: discover
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.discover.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Run each test file in a bounded process group
+        env:
+          TEST_FILES: ${{ toJSON(matrix.files) }}
+          SHARD: ${{ matrix.shard }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, re, signal, subprocess, tempfile, time
+          from pathlib import Path
+
+          output = Path(os.environ['RUNNER_TEMP']) / f"regression-shard-{os.environ['SHARD']}.jsonl"
+          fail_pattern = re.compile(rb'^# fail ([0-9]+)\s*$')
+
+          def terminate_group(proc):
+              try:
+                  os.killpg(proc.pid, signal.SIGKILL)
+              except ProcessLookupError:
+                  pass
+
+          def run_file(filename):
+              started = time.monotonic()
+              timed_out = False
+              exit_code = 125
+              failure_count = None
+              # Keep test stdout off the Actions console. TemporaryFile is
+              # discarded locally; stderr is never printed or uploaded.
+              with tempfile.TemporaryFile(mode='w+b') as captured:
+                  try:
+                      proc = subprocess.Popen(
+                          ['node', '--test', '--test-reporter=tap', './' + filename],
+                          stdout=captured, stderr=subprocess.DEVNULL,
+                          start_new_session=True,
+                      )
+                  except OSError:
+                      proc = None
+                  if proc is not None:
+                      try:
+                          rc = proc.wait(timeout=max(0, 60 - (time.monotonic() - started)))
+                          exit_code = rc if rc >= 0 else 128 - rc
+                      except subprocess.TimeoutExpired:
+                          timed_out = True
+                          exit_code = 124
+                          terminate_group(proc)
+                          proc.wait()
+                      finally:
+                          # Also clean up surviving children after a normal exit.
+                          terminate_group(proc)
+                  duration = round(time.monotonic() - started, 3)
+                  captured.seek(0)
+                  for line in captured:
+                      match = fail_pattern.fullmatch(line)
+                      if match:
+                          failure_count = int(match.group(1))
+              return {
+                  'filename': filename,
+                  'duration_seconds': duration,
+                  'failure_count': failure_count,
+                  'failure_count_complete': (
+                      failure_count is not None and not timed_out and exit_code in (0, 1)
+                  ),
+                  'exit_code': exit_code,
+                  'timed_out': timed_out,
+              }
+
+          with output.open('w', encoding='utf-8') as report:
+              for filename in json.loads(os.environ['TEST_FILES']):
+                  row = run_file(filename)
+                  report.write(json.dumps(row, separators=(',', ':')) + '\n')
+                  report.flush()
+                  # Emit only the allowed structured fields, never test output.
+                  print(json.dumps(row, separators=(',', ':')), flush=True)
+          PY
+      - name: Upload compact batch report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/regression-shard-${{ matrix.shard }}.jsonl
+          if-no-files-found: warn
+          retention-days: 30
+
+  summarize:
+    needs: [discover, diagnose]
+    if: ${{ always() && needs.discover.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download compact batch reports
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: regression-shard-*
+          path: ${{ runner.temp }}/regression-shards
+      - name: Assemble compact final report
+        env:
+          INVENTORY: ${{ needs.discover.outputs.matrix }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import csv, json, os
+          from pathlib import Path
+
+          fields = ['filename', 'duration_seconds', 'failure_count',
+                    'failure_count_complete', 'exit_code', 'timed_out']
+          temp = Path(os.environ['RUNNER_TEMP'])
+          expected = sorted({name for batch in json.loads(os.environ['INVENTORY'])['include']
+                             for name in batch['files']})
+          rows = {}
+          for path in (temp / 'regression-shards').rglob('regression-shard-*.jsonl'):
+              with path.open(encoding='utf-8') as report:
+                  for line in report:
+                      try:
+                          row = json.loads(line)
+                          if row['filename'] in expected:
+                              rows[row['filename']] = {field: row.get(field) for field in fields}
+                      except (ValueError, KeyError, TypeError):
+                          continue
+          # Missing rows are explicitly unexecuted/unknown, not successful.
+          for name in expected:
+              rows.setdefault(name, {
+                  'filename': name, 'duration_seconds': None, 'failure_count': None,
+                  'failure_count_complete': False, 'exit_code': None, 'timed_out': None,
+              })
+
+          def cell(value):
+              if value is None:
+                  return 'unknown'
+              if isinstance(value, bool):
+                  return 'yes' if value else 'no'
+              return str(value).replace('|', '\\|').replace('\n', ' ')
+
+          with (temp / 'regression-diagnostics.csv').open('w', encoding='utf-8', newline='') as out:
+              writer = csv.DictWriter(out, fieldnames=fields)
+              writer.writeheader()
+              writer.writerows(rows[name] for name in expected)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              summary.write('## Regression diagnostics\n\n')
+              summary.write('124 = hard timeout; 125 = launch error; 128 + signal = signal exit. '
+                            'Unknown fields and incomplete counts are not confirmed zero failures.\n\n')
+              summary.write('| File | Seconds | Failures | Count complete | Exit code | Timeout |\n')
+              summary.write('|---|---:|---:|---|---:|---|\n')
+              for name in expected:
+                  summary.write('| ' + ' | '.join(cell(rows[name][f]) for f in fields) + ' |\n')
+          PY
+      - name: Upload final compact CSV
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-diagnostics
+          path: ${{ runner.temp }}/regression-diagnostics.csv
+          if-no-files-found: error
+          retention-days: 30
