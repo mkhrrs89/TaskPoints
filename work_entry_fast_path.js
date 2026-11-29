@@ -465,7 +465,8 @@
     const wrappedCommit = function taskPointsWorkEntryFastCommit() {
       // The Home editor admits synthetic metric writes before any legacy
       // state changes. It re-enters this journal path inside that admission.
-      if (core.usesIsolatedStandaloneMetrics?.()) return fn.apply(this, arguments);
+      if (core.usesIsolatedStandaloneMetrics?.() || global.TaskPointsStateRuntimeV2?.usesIsolatedDetachedTaskEvidence?.())
+        return fn.apply(this, arguments);
       if (!fastPathReady()) return fn.apply(this, arguments);
       return runFastCommit(name, fn, this, Array.from(arguments));
     };

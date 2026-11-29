@@ -114,6 +114,9 @@ function restoreTask(id, button) {
 function deleteForever(id, button) {
   if (window.TaskPointsCore?.getLegacyTaskCompletionHold?.(id)) return changeOwnedTrash(id,button,'trash-delete-forever');
   if (!confirm('Delete forever? This cannot be undone.')) return;
+  const detached=window.TaskPointsStateRuntimeV2?.runIsolatedDetachedTaskOperation?.({operation:'delete-forever',taskId:id,
+    expectedTask:appState.tasks?.find(row=>row.id===id)});
+  if (detached) return detached.then(()=>{appState=loadState();render();}).catch(error=>alert(error.message));
   appState.tasks = (Array.isArray(appState.tasks) ? appState.tasks : []).filter(t => t && t.id !== id);
   saveState(appState);
   render();

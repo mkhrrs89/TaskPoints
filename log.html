@@ -1044,6 +1044,13 @@ async function saveOwnedLogHistory({entry,basis},operation,day,sleep) {
   }
 }
 
+function saveDetachedLogOperation(operation, entry, fields = {}) {
+  if (!window.TaskPointsCore?.isIsolatedCollectionTaskLink?.(entry)) return null;
+  const result=window.TaskPointsStateRuntimeV2?.runIsolatedDetachedTaskOperation?.({operation,completionId:entry.id,
+    expectedCompletion:entry,...fields});
+  return result?.then(()=>{invalidatePageStateCache();state=normalizeState(load());render();}).catch(error=>alert(error.message));
+}
+
 function deleteCompletion(token, rendered){
   if (!token) return;
 
@@ -1132,6 +1139,8 @@ function deleteCompletion(token, rendered){
 
   const ok = confirm(`Delete entry and send its task to Trash?\n\n${(c.title || 'Untitled')}\n${niceISO(c.completedAtISO)}`);
   if (!ok) return;
+  const detached=saveDetachedLogOperation('delete-completion',c);
+  if (detached) return detached;
 
   try { TaskPointsCore?.assertTaskMutationJournalWritable?.(); }
   catch (error) {
@@ -1208,6 +1217,8 @@ function editCompletionDate(id, rendered){
     return;
   }
   if (owned) return saveOwnedLogHistory(rendered,'log-edit-completion-date',input);
+  const detached=saveDetachedLogOperation('date',entry,{day:input});
+  if (detached) return detached;
 
   // Update completion timestamp (normalized to noon for safety)
   entry.completedAtISO = newDate.toISOString();
@@ -1256,6 +1267,9 @@ function editSleepScore(id,rendered){
   }
 
   if (owned) return saveOwnedLogHistory(rendered,'log-edit-sleep-score',undefined,{score:raw,rested:newRested});
+  const detached=saveDetachedLogOperation('metric',entry,{request:{formula:'sleep',id:entry.id,time:'keep',
+    day:getCompletionDateKey(entry),zone:Intl.DateTimeFormat().resolvedOptions().timeZone},change:{score:raw,rested:newRested}});
+  if (detached) return detached;
   entry.title = `Sleep Score (${raw}) — Rest ${newRested}`;
   entry.points = sleepPoints(raw, newRested); // keep in sync with main-page logic
   entry.sleepRested = newRested;

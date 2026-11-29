@@ -557,6 +557,13 @@ function saveTodayStore(store = todayStore) {
           alert(hold);
           return false;
         }
+        const detached=window.TaskPointsStateRuntimeV2?.runIsolatedDetachedTaskOperation?.({operation:'done',source:'today',
+          taskId,expectedTask:appState.tasks?.find(row=>row.id===taskId)});
+        if (detached) return detached.then(({reward})=>{
+          loadApp();
+          window.showPointsToast?.(reward.points);
+          return true;
+        }).catch(error=>{alert(TaskPointsCore.isolatedTaskDoneError(error));return false;});
         const tasks = Array.isArray(appState.tasks) ? appState.tasks.slice() : [];
         const idx = tasks.findIndex(t => t && t.id === taskId);
         if (idx === -1) return false;
@@ -893,13 +900,15 @@ const habits = getActiveHabits().filter(h => {
 
         if (kind === 'task') {
           if (row.classList.contains('is-done')) return; // one-way here (like main app)
-          const ok = completeTask(id);
-          if (ok) {
+          const finish=ok=>{if (ok) {
             editTodayStore(store=>{
               if (!store.taskIds.includes(id)) store.taskIds.push(id);
               if (usesVerifiedToday()) setTodayOrderItem(store,'task',id,true);
             });
-          }
+          }};
+          const result=completeTask(id);
+          if (result?.then) result.then(finish);
+          else finish(result);
           return;
         }
 

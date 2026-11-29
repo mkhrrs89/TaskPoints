@@ -20384,11 +20384,13 @@
   function ownedTaskSourceConflict(meta) {
     if (meta.collection) {
       try {
-        const {effective}=isolatedCollectionSource();
+        const {effective,journal}=isolatedCollectionSource();
         const shadow=state=>stableJson(core.isolatedTaskCollectionShadow(state,meta.collection.legacyDeletes));
         if (meta.detachedHandoff) {
           const {restoreReceipt,tombstones,legacyGeneration,destination}=meta.detachedHandoff;
           return shadow(effective)!==stableJson(meta.detachedHandoff.shadow)
+            || (meta.detachedHandoff.version===3 && stableJson(journal.detachedEvidence ?? null)!==stableJson(
+              meta.detachedHandoff.events.length ? {checkpoint:meta.detachedHandoff.checksum,events:meta.detachedHandoff.events} : null))
             || global.localStorage.getItem(GENERATION_KEY)!==legacyGeneration
             || global.localStorage.getItem(OWNED_COLLECTION_RESTORE_RECEIPT)!==restoreReceipt
             || global.localStorage.getItem(OWNED_COLLECTION_DESTINATION)!==destination
@@ -21253,7 +21255,7 @@
       if (!requestedRevisions.has(revision)) return;
       history.set(revision,{generation,rows:new Map(expected),ownedIds:new Set(ownedIds),
         rewards:[...(ledger?.rows.values() || [])].map(row=>row.value),
-        calendars:new Map(ledger?.calendars), reservations:new Map(ledger?.awardReservations)});
+        calendars:new Map(ledger?.calendars), reservations:new Map(ledger?.awardReservations),metrics:new Set(ledger?.metrics)});
     }
     let detachedHandoff;
     for(const r of journal){
@@ -21267,15 +21269,15 @@
         if (intent.generation!==generation || intent.expectedRevision!==r.revision-1
           || stableJson(r)!==stableJson(collectionRecoveryReceipt(intent,effect,r.committedAtISO)))
           throw new Error('owned_collection_recovery_unverified');
-        for (const {id,before,after,legacyIndex} of effect.changes) {
+        for (const {id,before,after,legacyIndex,logDeletion} of effect.changes) {
           if (after) {
             if (!before) ownedIds.add(id);
             expected.set(id,{legacyIndex,...expected.get(id),value:after,revision:r.revision});
-            if (intent.handoff?.version===2 && before) {
-              if (after.status==='trashed' && core.normalizeTask(before).status!=='trashed')
+            if (intent.handoff?.version>=2) {
+              if (after.status==='trashed' && (logDeletion || core.normalizeTask(before)?.status!=='trashed'))
                 deletions.set(id,{type:'sealed-v1-trash',id:r.id+':'+id,taskId:id,generation:r.nextGeneration,
-                  revision:r.revision,deletedAtISO:after.deletedAtISO});
-              else if (core.normalizeTask(before).status==='trashed') deletions.delete(id);
+                  revision:r.revision,deletedAtISO:after.deletedAtISO,...(logDeletion ? {intent:{operation:'log-delete-completion'}} : {})});
+              else if (core.normalizeTask(before)?.status==='trashed') deletions.delete(id);
             }
           }
           else {
@@ -21292,6 +21294,7 @@
         for (const {value,calendar} of restoredCollectionRewards(effect)) {
           setOwnedRewardRow(ledger,value.id,ownedRewardRow('isolated-score:'+value.id,value,r),calendar);
         }
+        for (const action of effect.rewardActions || []) detachedRewardReplay(ledger,action,r);
         if (intent.handoff) detachedHandoff=intent.handoff;
         generation=r.nextGeneration;
         continue;
@@ -22177,11 +22180,199 @@
   const OWNED_COLLECTION_RECOVERY_INTENT = 'isolated-task-collection-recovery-intent';
   const OWNED_COLLECTION_RESTORE_RECEIPT = 'taskpoints_isolated_collection_restore_receipt_v1';
   const OWNED_COLLECTION_DESTINATION = 'taskpoints_isolated_collection_readmission_destination_v1';
+  const DETACHED_MUTATION_CURSOR = 'isolated-detached-mutation-cursor';
   const ROLLBACK_HOLD = 'taskpoints_recovery_write_lock_v1';
   const DETACHED_COLLECTION_READMISSION = 'readmit-detached-collection';
   const RESTORABLE_TASK_FIELDS = ['title','importance','tags','points'];
   const DETACHED_SCHEDULE_FIELDS = ['dueDateISO','originalDueDateISO','postponedDays'];
   const DETACHED_STATUS_FIELDS = ['status','hidden','prevStatus','deletedAtISO','deletedAt','deletedFrom'];
+
+  function detachedEvidenceCheckpoint() {
+    if (!core.allowsIsolatedDetachedEvidence?.() || global.localStorage.getItem(OWNED_TASK_FIXTURE)!==null) return null;
+    const receipt=JSON.parse(global.localStorage.getItem(OWNED_COLLECTION_RESTORE_RECEIPT) || 'null');
+    return receipt?.evidenceVersion===1 ? receipt.checksum : null;
+  }
+
+  function detachedOperationResult(event, previousCalendar) {
+    const {actionId,operation,taskId,before,prior,calendar,source,day,metric,request,change}=event;
+    if (!core.isIsolatedCreatedTaskId('v2-task-'+actionId) || before?.id!==taskId
+      || (prior && (prior.taskId!==taskId || typeof prior.id!=='string')))
+      throw new Error('collection_handoff_operation_unverified');
+    const stamp=verifyCompletionCalendar(calendar?.at,calendar,true);
+    if (operation==='done') {
+      if (!['home','today','week','archive'].includes(source) || prior)
+        throw new Error('collection_handoff_operation_unverified');
+      const {after,completion}=ownedCompletionResult(before,{actionId,source,day:stamp.day,zone:stamp.zone,metric},stamp.at,stamp);
+      // The native Today writer only sets the timestamp for one-off Tasks.
+      if (source==='today' && (before.recurrence?.mode || 'none')==='none') after.status=before.status;
+      return {after,reward:{...completion,id:actionId},target:stamp};
+    }
+    if (operation==='delete-forever') {
+      if (prior || before.status!=='trashed' || !before.deletedAtISO
+        || Date.parse(stamp.at)<Date.parse(completionInstant(before.deletedAtISO)))
+        throw new Error('collection_handoff_trash_lineage_unverified');
+      return {after:null,reward:null};
+    }
+    if (!prior) throw new Error('collection_handoff_operation_unverified');
+    if (operation==='metric') {
+      const intent={request:standaloneMetricRequest(request),change:standaloneMetricChange(change,request?.formula),metric};
+      const {entry,target}=standaloneMetricResult(prior,intent,stamp,previousCalendar);
+      return {after:before,reward:entry,target};
+    }
+    const logOperation=operation==='date' ? 'log-edit-completion-date' : 'log-delete-completion';
+    if (!['date','delete-completion'].includes(operation)) throw new Error('collection_handoff_operation_unverified');
+    const {after,completionAfter,target}=ownedHistoryResult(before,prior,{operation:logOperation,taskId,day},stamp.at,stamp,
+      hasExplicitStoredMetric(prior),previousCalendar);
+    return {after,reward:completionAfter,target};
+  }
+
+  function captureDetachedMetric(entry,state,day,zone,prior,negativeWork) {
+    const formula=negativeWork ? 'work' : ownedMetricFormula(entry);
+    if (!formula) return undefined;
+    const settings=ownedMetricSettings(state.scoringSettings,formula);
+    const dependencies=formula==='calories' ? ownedCalorieInputs(state.completions.filter(row=>row.id!==entry.id),day,zone) : [];
+    return {version:1,formula,settings,dependencies,sourceRevision:global.localStorage.getItem('taskpoints_state_revision_v1'),
+      ...calculateOwnedMetric(entry,formula,settings,dependencies,prior,negativeWork)};
+  }
+
+  async function readDetachedMutationCursor(db) {
+    return requestPromise(db.transaction('meta','readonly').objectStore('meta').get(DETACHED_MUTATION_CURSOR));
+  }
+
+  async function putDetachedMutationCursor(db,cursor) {
+    const tx=db.transaction('meta','readwrite',{durability:'strict'});
+    const done=transactionPromise(tx);
+    tx.objectStore('meta').put(cursor);
+    await done;
+    if (stableJson(await readDetachedMutationCursor(db))!==stableJson(cursor)) throw new Error('collection_handoff_operation_unverified');
+  }
+
+  function saveDetachedMutation(checkpoint,event,snapshotRaw,journalRaw) {
+    const {after,reward}=detachedOperationResult(event);
+    core.appendIsolatedDetachedTaskEvidence({...(after ? {task:after} : {}),
+      ...(reward ? {completionUpsert:reward} : event.prior ? {completionDeleteId:event.prior.id} : {})},
+    {checkpoint,event,snapshotRaw,journalRaw});
+    return {after,reward,calendar:event.calendar};
+  }
+
+  function appearsOnDetachedAwardDay(events,activeRows,taskId,calendar) {
+    const active=new Set(activeRows.filter(row=>row.taskId===taskId).map(row=>row.id));
+    const dates=new Map(events.filter(event=>event.operation==='date').map(event=>[event.prior.id,event]));
+    return events.some(event=>{
+      if (event.operation!=='done' || !active.has(event.actionId)) return false;
+      const correction=dates.get(event.actionId);
+      const previous=correction ? completionLocalNoon(correction.day,correction.calendar.zone) : event.calendar;
+      return completionCalendar(calendar.at,previous.zone).day===previous.day;
+    });
+  }
+
+  async function acknowledgeDetachedMutation(db,checkpoint,events) {
+    await putDetachedMutationCursor(db,{id:DETACHED_MUTATION_CURSOR,checkpoint,events,committed:true});
+    const {malformed,record}=core.readPendingTaskMutations();
+    if (malformed || stableJson(record.detachedEvidence)!==stableJson({checkpoint,events}))
+      throw new Error('collection_handoff_operation_source_changed');
+  }
+
+  function runIsolatedDetachedTaskOperation(input) {
+    const checkpoint=detachedEvidenceCheckpoint();
+    if (!checkpoint) return null;
+    return global.navigator.locks.request(OWNED_COMPLETION_ROLLBACK,async()=>{
+      const db=await openOwnedDatabase(true);
+      try {
+        const cursor=await readDetachedMutationCursor(db);
+        const storage=global.localStorage;
+        if (detachedEvidenceCheckpoint()!==checkpoint || storage.getItem(ROLLBACK_HOLD)!==null)
+          throw new Error('collection_handoff_destination_changed');
+        const snapshotRaw=storage.getItem(core.STORAGE_KEY),journalRaw=storage.getItem(OWNED_COLLECTION_JOURNAL);
+        const {effective,journal}=isolatedCollectionSource([[core.STORAGE_KEY,snapshotRaw],[OWNED_COLLECTION_JOURNAL,journalRaw]]);
+        rollbackLegacyState();
+        const {operation,source,day,completionId,expectedTask,expectedCompletion}=input;
+        const page=global.location.pathname.split('/').at(-1);
+        const routes=operation==='done' ? [(source==='home' ? 'index' : source)+'.html']
+          : operation==='delete-forever' ? ['trash.html'] : operation==='metric' ? ['index.html','log.html','settings.html'] : ['log.html'];
+        if (!routes.includes(page)) throw new Error('collection_handoff_operation_unverified');
+        const events=journal.detachedEvidence?.events ?? [];
+        const actionRequest={operation,source:source ?? null,day:day ?? null,taskId:input.taskId ?? null,
+          completionId:completionId ?? null,request:input.request ?? null,change:input.change ?? null};
+        if ((cursor && cursor.checkpoint!==checkpoint) || (journal.detachedEvidence && (!cursor || journal.detachedEvidence.checkpoint!==checkpoint)))
+          throw new Error('collection_handoff_operation_source_changed');
+        if (cursor && stableJson(cursor.events)!==stableJson(events)) {
+          if (cursor.committed || stableJson(cursor.events.slice(0,-1))!==stableJson(events)
+            || stableJson(cursor.request)!==stableJson(actionRequest) || snapshotRaw!==cursor.snapshotRaw || journalRaw!==cursor.journalRaw)
+            throw new Error('collection_handoff_operation_source_changed');
+          const result=saveDetachedMutation(checkpoint,cursor.events.at(-1),snapshotRaw,journalRaw);
+          await acknowledgeDetachedMutation(db,checkpoint,cursor.events);
+          return result;
+        }
+        if (cursor && !cursor.committed) {
+          await acknowledgeDetachedMutation(db,checkpoint,events);
+          if (stableJson(cursor.request)===stableJson(actionRequest)) {
+            const saved=events.at(-1);
+            const {after,reward}=detachedOperationResult(saved);
+            return {after,reward,calendar:saved.calendar,replayed:true};
+          }
+        }
+        const prior=completionId ? effective.completions.find(row=>row.id===completionId) : null;
+        const taskId=input.taskId ?? prior?.taskId;
+        const task=effective.tasks.find(row=>row.id===taskId);
+        if (!task || (completionId && !prior) || core.getLegacyTaskCompletionHold(taskId)
+          || (expectedTask && stableJson(detachedTaskProjection(expectedTask))!==stableJson(detachedTaskProjection(task)))
+          || (expectedCompletion && stableJson(core.normalizeCompletion(expectedCompletion))!==stableJson(core.normalizeCompletion(prior))))
+          throw new Error('collection_handoff_operation_source_changed');
+        const before=detachedTaskProjection(task);
+        const calendar=authorCompletionCalendar(nowIso(),true);
+        const actionId=global.crypto.randomUUID();
+        const event={actionId,operation,taskId,before,prior:prior && core.normalizeCompletion(prior),calendar};
+        if (operation==='done') {
+          if (appearsOnDetachedAwardDay(events,effective.completions,taskId,calendar)
+            || effective.completions.some(row=>row.taskId===taskId && completionCalendar(completionInstant(row.completedAtISO),calendar.zone).day===calendar.day))
+            throw new Error('owned_completion_duplicate_reward');
+          event.source=source;
+          const draft={...ownedCompletionDraft(before,{actionId,source,day:calendar.day},calendar.at),id:actionId};
+          const metric=captureDetachedMetric(draft,effective,calendar.day,calendar.zone);
+          if (metric) event.metric=metric;
+        } else if (operation==='date') {
+          event.day=day;
+        } else if (operation==='metric') {
+          const request=standaloneMetricRequest(input.request),change=standaloneMetricChange(input.change,request.formula);
+          const intent={request,change};
+          const draft=correctedStandaloneMetric(event.prior,intent,calendar).entry;
+          Object.assign(event,intent,{metric:captureDetachedMetric(draft,effective,request.day,request.zone,event.prior,negativeWorkCorrection(intent))});
+        }
+        detachedOperationResult(event);
+        const next=[...events,event];
+        // The cursor excludes stale views before they write. The journal still
+        // commits the V1 mutation and its evidence together through one setItem.
+        await putDetachedMutationCursor(db,{id:DETACHED_MUTATION_CURSOR,checkpoint,events:next,committed:false,
+          snapshotRaw,journalRaw,request:actionRequest});
+        const result=saveDetachedMutation(checkpoint,event,snapshotRaw,journalRaw);
+        await acknowledgeDetachedMutation(db,checkpoint,next);
+        return result;
+      } finally {db.close();}
+    });
+  }
+
+  function runIsolatedDetachedLegacyMetric(input,expected,write) {
+    const checkpoint=detachedEvidenceCheckpoint();
+    if (!checkpoint) throw new Error('collection_handoff_operation_unverified');
+    return global.navigator.locks.request(OWNED_COMPLETION_ROLLBACK,async()=>{
+      const db=await openOwnedDatabase(true);
+      try {
+        const cursor=await readDetachedMutationCursor(db);
+        if (detachedEvidenceCheckpoint()!==checkpoint || global.localStorage.getItem(ROLLBACK_HOLD)!==null)
+          throw new Error('collection_handoff_destination_changed');
+        const {effective,journal}=isolatedCollectionSource();
+        if (cursor && (cursor.checkpoint!==checkpoint || !cursor.committed
+          || stableJson(cursor.events)!==stableJson(journal.detachedEvidence?.events ?? [])))
+          throw new Error('owned_metric_selection_changed');
+        const {entry}=selectStandaloneMetric(standaloneMetricRequest(input),effective.completions,[]);
+        if (core.isIsolatedCollectionTaskLink(entry)
+          || stableJson(core.normalizeCompletion(entry))!==stableJson(core.normalizeCompletion(expected)))
+          throw new Error('owned_metric_selection_changed');
+        return write();
+      } finally {db.close();}
+    });
+  }
 
   function detachedTaskProjection(row) {
     return {skills:[],skipDates:[],...core.normalizeTask(row)};
@@ -22316,7 +22507,8 @@
         : source!==undefined)
       || (reward ? !validRewardSelection : rewardId!==undefined || rewardIds!==undefined)
       || (forward ? !/^sha256:[0-9a-f]{64}:\d+$/.test(handoff?.checksum) || !core.isIsolatedCreatedTaskId('v2-task-'+handoff.destination)
-        || ![undefined,2].includes(handoff.version)
+        || ![undefined,2,3].includes(handoff.version)
+        || (handoff.version===3 && !Array.isArray(handoff.events))
         || typeof handoff.restoreReceipt!=='string' || !Array.isArray(handoff.shadow?.tasks) || !Array.isArray(handoff.shadow?.completions)
         || ![handoff.legacyGeneration,handoff.tombstones].every(value=>value===null || typeof value==='string')
         : handoff!==undefined))
@@ -22330,17 +22522,73 @@
     return effect.restoredRewards ?? (effect.restoredReward ? [effect.restoredReward] : []);
   }
 
+  function detachedRewardReplay(ledger, action, receipt) {
+    const {event,before,after,target}=action;
+    const id=after?.id ?? before?.id;
+    const calendar=ledger.calendars.get(id);
+    if (!before) ledger.origins.set(id,after);
+    if (event.operation==='metric' && !ledger.awardReservations.has(id)) {
+      const zone=calendar?.zone ?? ledger.zone;
+      if (zone) ledger.awardReservations.set(id,completionCalendar(completionInstant(before.completedAtISO),zone));
+    } else if (event.operation!=='metric') ledger.awardReservations.delete(id);
+    if (event.metric) ledger.metrics.add(id);
+    setOwnedRewardRow(ledger,id,after ? ownedRewardRow('isolated-score:'+id,after,receipt) : null,target);
+  }
+
+  function replayDetachedOperations(intent, current, ledger, taskLineage) {
+    const taskRows=new Map(current),deletions=new Map(taskLineage.deletions),retired=new Set(),seen=new Set();
+    const rewards={...ledger,rows:new Map(ledger.rows),calendars:new Map(ledger.calendars),days:new Map(ledger.days),
+      origins:new Map(ledger.origins),metrics:new Set(ledger.metrics),awardReservations:new Map(ledger.awardReservations)};
+    const rewardActions=[],logDeletions=new Set();
+    const revision=intent.expectedRevision+1;
+    for (const event of intent.handoff.events) {
+      const {actionId,taskId,before,prior,operation,calendar}=event;
+      if (seen.has(actionId) || retired.has(taskId) || taskLineage.held.has(taskId))
+        throw new Error('collection_handoff_operation_unverified');
+      seen.add(actionId);
+      const row=taskRows.get(taskId);
+      if (row) detachedTaskChange(row.value,before,deletions.get(taskId));
+      else {
+        if (taskLineage.ownedIds.has(taskId)) throw new Error('collection_handoff_task_lineage_conflict');
+        validateDetachedTaskCreation(before);
+      }
+      if (prior && stableJson(core.normalizeCompletion(rewards.rows.get(prior.id)?.value))!==stableJson(prior))
+        throw new Error('collection_handoff_reward_lineage_conflict');
+      const result=detachedOperationResult(event,rewards.calendars.get(prior?.id));
+      if (operation==='done' && (rewards.origins.has(actionId) || ownedAwardConflicts(rewards,{taskId,day:calendar.day},calendar)))
+        throw new Error('owned_completion_duplicate_reward');
+      if (event.metric) verifyOwnedMetricDependencies(rewards,event.metric,event.request ?? calendar,prior?.id);
+      if (result.reward || prior) {
+        const reward={event,before:prior,after:result.reward && core.normalizeCompletion(result.reward),
+          ...(result.target ? {target:result.target} : {})};
+        detachedRewardReplay(rewards,reward,{id:'detached-replay',revision,generation:intent.generation});
+        rewardActions.push(reward);
+      }
+      if (operation==='delete-completion') {
+        logDeletions.add(taskId);
+        deletions.set(taskId,{deletedAtISO:calendar.at});
+      } else if (operation==='delete-forever') retired.add(taskId);
+      if (result.after) taskRows.set(taskId,{...row,value:result.after});
+      else taskRows.delete(taskId);
+    }
+    return {taskRows,deletions,retired,rewards,rewardActions,logDeletions};
+  }
+
   function collectionRecoveryEffect(intent, current, ledger, historical, taskLineage) {
     const ordered=[...current].sort(([a],[b])=>a.localeCompare(b));
     if (intent.operation===DETACHED_COLLECTION_READMISSION) {
       const shadow=new Map(intent.handoff.shadow.tasks.map(row=>[row.id,row]));
       const changes=[];
+      const replay=intent.handoff.version===3 ? replayDetachedOperations(intent,current,ledger,taskLineage) : null;
       for (const [id,{value:before}] of ordered) {
         const observed=shadow.get(id), after={...before};
+        if (replay?.retired.has(id) && !observed) {changes.push({id,before,after:null});continue;}
         if (!observed) throw new Error('collection_handoff_task_lineage_conflict');
-        if (intent.handoff.version===2) {
-          const reconciled=detachedTaskChange(before,observed,taskLineage.deletions.get(id));
-          if (reconciled) changes.push({id,before,after:reconciled});
+        if (intent.handoff.version>=2) {
+          const base=replay?.taskRows.get(id)?.value ?? before;
+          const reconciled=detachedTaskChange(base,observed,(replay?.deletions ?? taskLineage.deletions).get(id)) ?? base;
+          if (stableJson(reconciled)!==stableJson(before)) changes.push({id,before,after:reconciled,
+            ...(replay?.logDeletions.has(id) && reconciled.status==='trashed' ? {logDeletion:true} : {})});
           continue;
         }
         for (const field of RESTORABLE_TASK_FIELDS) {
@@ -22355,16 +22603,20 @@
         changes.push({id,before,after});
       }
       const firstIndex=ordered.reduce((minimum,[,row])=>Math.min(minimum,row.legacyIndex),-(intent.expectedRevision+1))-shadow.size;
-      if (intent.handoff.version===2) for (const [index,after] of intent.handoff.shadow.tasks.entries()) {
+      if (intent.handoff.version>=2) for (const [index,after] of intent.handoff.shadow.tasks.entries()) {
         if (current.has(after.id) || taskLineage.held.has(after.id)) continue;
         if (taskLineage.ownedIds.has(after.id)) throw new Error('collection_handoff_task_lineage_conflict');
-        validateDetachedTaskCreation(after);
+        const witnessed=replay?.taskRows.get(after.id)?.value;
+        if (witnessed) detachedTaskChange(witnessed,after,replay.deletions.get(after.id));
+        else validateDetachedTaskCreation(after);
         // V1 adds at the front. Reserve deterministic indexes before any
         // prior creation so a replay retains this ordering on V2 reload.
         const legacyIndex=firstIndex+index;
         changes.push({id:after.id,before:null,after,legacyIndex});
       }
-      return {changes,removedRewards:[]};
+      if (replay && [...replay.retired].some(id=>!current.has(id)))
+        throw new Error('collection_handoff_task_lineage_conflict');
+      return {changes,removedRewards:[],...(replay ? {rewardActions:replay.rewardActions} : {})};
     }
     if (intent.operation==='reset-task-collection') return {
       changes:ordered.map(([id,row])=>({id,before:row.value,after:null})),
@@ -22376,8 +22628,10 @@
       const candidate={...ledger,rows:new Map(ledger.rows),calendars:new Map(ledger.calendars),days:new Map(ledger.days)};
       const restoredRewards=(intent.rewardIds ?? [intent.rewardId]).map(id=>{
         const value=historyById.get(id),calendar=historical.calendars.get(id);
+        const formula=value && ownedMetricFormula(value);
+        const verifiedMetric=historical.metrics.has(id) && ['sleep','mood'].includes(formula);
         if (!value || !calendar || !current.has(value.taskId) || !ledger.origins.has(id) || candidate.rows.has(id)
-          || historical.reservations.has(id) || ownedMetricFormula(value) || hasExplicitStoredMetric(value)
+          || historical.reservations.has(id) || ((formula || hasExplicitStoredMetric(value)) && !verifiedMetric)
           || ownedAwardConflicts(candidate,{taskId:value.taskId,day:calendar.day},calendar))
           throw new Error('owned_collection_reward_restore_unverified');
         setOwnedRewardRow(candidate,id,{value},calendar);
@@ -22720,7 +22974,7 @@
     const databases = await captureRollbackDatabases();
     const keys=freeze && meta.collection && meta.mode==='owned'
       ? await global.crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']) : null;
-    const authority=keys ? {fixture,meta,rows,completionRows,actionId:global.crypto.randomUUID(),handoffVersion:2,
+    const authority=keys ? {fixture,meta,rows,completionRows,actionId:global.crypto.randomUUID(),handoffVersion:3,
       publicKey:await global.crypto.subtle.exportKey('jwk',keys.publicKey)} : null;
     const signingKey=keys?.privateKey;
     const payload = rollbackJsonValue({format:freeze ? OWNED_COMPLETION_ROLLBACK : OWNED_COLLECTION_BACKUP,
@@ -22778,7 +23032,8 @@
   }
 
   function detachedRestoreReceipt(payload, checksum) {
-    return JSON.stringify({checksum,generation:payload.generation,revision:payload.revision});
+    return JSON.stringify({checksum,generation:payload.generation,revision:payload.revision,
+      ...(payload.authority?.handoffVersion===3 ? {evidenceVersion:1} : {})});
   }
 
   function rollbackTaskProtection(payload) {
@@ -22798,7 +23053,8 @@
     if (!Array.isArray(ids) || !Array.isArray(deleted) || !(ids.length || deleted.length || held) || new Set(ids).size!==ids.length
       || ids.some(id=>collection ? (typeof id!=='string' || !payload.receipts.some(row=>(row.taskId===id
         && row.intent?.operation==='trash-delete-forever' && row.after===null)
-        || (row.type===OWNED_COLLECTION_RECOVERY && row.intent.operation==='reset-task-collection'
+        || (row.type===OWNED_COLLECTION_RECOVERY && (row.intent.operation==='reset-task-collection'
+          || row.intent.handoff?.events?.some(event=>event.operation==='delete-forever' && event.taskId===id))
           && row.changes.some(change=>change.id===id && change.after===null)))) : id!=='t1' && !core.isIsolatedCreatedTaskId(id))
       || new Set(deleted).size!==deleted.length || deleted.some(id=>typeof id!=='string'||!id)
       || payload.snapshot.tasks.some(row=>ids.includes(row.id))
@@ -22879,7 +23135,7 @@
     if (!proof.restorable || !authority || !await verifyHandoffAuthorization(checkpoint,destination,authorization))
       throw new Error('collection_handoff_source_unverified');
     const {fixture,meta,rows,completionRows,actionId,handoffVersion}=authority;
-    if (![undefined,2].includes(handoffVersion)) throw new Error('collection_handoff_source_unverified');
+    if (![undefined,2,3].includes(handoffVersion)) throw new Error('collection_handoff_source_unverified');
     const original=verifyOwnedSnapshot(fixture,meta,rows,payload.receipts,completionRows);
     if (meta.mode!=='owned' || meta.revision!==payload.revision || meta.generation!==payload.generation
       || stableJson(original.completionRewards)!==stableJson(payload.completions)) throw new Error('collection_handoff_source_unverified');
@@ -22892,27 +23148,51 @@
       const marker=storage.getItem(OWNED_TASK_FIXTURE);
       const lock=storage.getItem(ROLLBACK_HOLD);
       const done=marker===sealed && lock===null;
-      const observed=core.isolatedTaskCollectionShadow(isolatedCollectionSource().effective,meta.collection.legacyDeletes);
+      const {effective,journal}=isolatedCollectionSource();
+      const observed=core.isolatedTaskCollectionShadow(effective,meta.collection.legacyDeletes);
       const admitted=new Set(rows.filter(row=>core.normalizeTask(row.value).status!=='trashed').map(row=>row.id));
       const preserve=row=>admitted.has(row.id) ? Object.fromEntries(Object.entries(row)
         .filter(([field])=>!RESTORABLE_TASK_FIELDS.includes(field) && field!=='updatedAtISO')) : row;
       const held=new Set(original.heldTasks.map(row=>row.id));
-      const protectedTasks=shadow=>handoffVersion===2 ? shadow.tasks.filter(row=>held.has(row.id)) : shadow.tasks.map(preserve);
+      const protectedTasks=shadow=>handoffVersion>=2 ? shadow.tasks.filter(row=>held.has(row.id)) : shadow.tasks.map(preserve);
+      const evidence=journal.detachedEvidence;
+      const events=evidence?.events ?? [];
+      if (evidence && (handoffVersion!==3 || evidence.checkpoint!==checksum)) throw new Error('collection_handoff_destination_changed');
+      if (handoffVersion===3) {
+        const catalog=await global.indexedDB.databases();
+        const db=catalog.some(entry=>entry.name===DB_NAME) ? await openOwnedDatabase(false) : null;
+        let cursor;
+        try { if (db) cursor=await readDetachedMutationCursor(db); }
+        finally {db?.close();}
+        if ((events.length && !cursor) || (cursor && (cursor.checkpoint!==checksum || stableJson(cursor.events)!==stableJson(events))))
+          throw new Error('collection_handoff_pending_operation_needs_review');
+      }
       if (stableJson(protectedTasks(checkpointShadow))!==stableJson(protectedTasks(observed))
-        || stableJson(checkpointShadow.completions)!==stableJson(observed.completions)) throw new Error('collection_handoff_destination_changed');
-      if (handoffVersion===2) {
-        const checkpointIds=checkpointShadow.tasks.map(row=>row.id);
+        || (!events.length && stableJson(checkpointShadow.completions)!==stableJson(observed.completions)))
+        throw new Error('collection_handoff_destination_changed');
+      if (handoffVersion>=2) {
+        const retired=new Set(events.filter(event=>event.operation==='delete-forever').map(event=>event.taskId));
+        const checkpointIds=checkpointShadow.tasks.map(row=>row.id).filter(id=>!retired.has(id));
         const priorIds=new Set(checkpointIds);
         const priorOrder=observed.tasks.map(row=>row.id).filter(id=>priorIds.has(id));
         if (stableJson(priorOrder)!==stableJson(checkpointIds)) throw new Error('collection_handoff_task_lineage_conflict');
       }
       const handoff={checksum,destination,restoreReceipt:detachedRestoreReceipt(payload,checksum),tombstones:rollbackTaskProtection(payload),
         legacyGeneration:new Map(payload.currentLegacySource).get(GENERATION_KEY) ?? null,shadow:observed,
-        ...(handoffVersion===2 ? {version:2} : {})};
+        ...(handoffVersion ? {version:handoffVersion} : {}),...(handoffVersion===3 ? {events} : {})};
       const intent=collectionRecoveryIntent({operation:DETACHED_COLLECTION_READMISSION,actionId,generation:meta.generation,
         expectedRevision:meta.revision,handoff});
-      const effect=collectionRecoveryEffect(intent,new Map(rows.map(row=>[row.id,row])),undefined,undefined,{
+      const effect=collectionRecoveryEffect(intent,new Map(rows.map(row=>[row.id,row])),original.rewardLedger,undefined,{
         held,ownedIds:new Set(original.ownedIds),deletions:new Map(original.deletions.map(row=>[row.taskId,row]))});
+      if (events.length) {
+        const expected=new Map(checkpointShadow.completions.map(row=>[row.id,row]));
+        for (const {before,after} of effect.rewardActions) {
+          if (after) expected.set(after.id,after);
+          else expected.delete(before.id);
+        }
+        if (observed.completions.length!==expected.size || observed.completions.some(row=>stableJson(row)!==stableJson(expected.get(row.id))))
+          throw new Error('collection_handoff_reward_lineage_conflict');
+      }
       const nextMeta={...meta,initialGeneration:meta.initialGeneration ?? meta.generation,detachedHandoff:handoff};
       rollbackLegacyState();
       if (ownedTaskSourceConflict(nextMeta) || (done && storage.getItem(OWNED_TASK_SCORING)!==fixture.id)
@@ -22945,11 +23225,12 @@
             throw new Error('collection_handoff_destination_changed');
           const receipt=collectionRecoveryReceipt(intent,effect,nowIso());
           const changes=new Map(effect.changes.map(change=>[change.id,change.after]));
-          for (const row of rows) tx.objectStore('tasks').add({...row,ownerGeneration:receipt.nextGeneration,
+          for (const row of rows) if (changes.get(row.id)!==null) tx.objectStore('tasks').add({...row,ownerGeneration:receipt.nextGeneration,
             ...(changes.has(row.id) ? {value:changes.get(row.id),ownerRevision:receipt.revision} : {})});
           for (const {id,before,after,legacyIndex} of effect.changes) if (!before)
             tx.objectStore('tasks').add({id,value:after,legacyIndex,ownerGeneration:receipt.nextGeneration,ownerRevision:receipt.revision});
-          for (const row of completionRows) tx.objectStore('completions').add(row);
+          for (const action of effect.rewardActions || []) detachedRewardReplay(original.rewardLedger,action,receipt);
+          for (const row of original.rewardLedger.rows.values()) tx.objectStore('completions').add(row);
           for (const row of [...payload.receipts,receipt]) tx.objectStore('mutations').add(row);
           tx.objectStore('meta').add({...nextMeta,generation:receipt.nextGeneration,revision:receipt.revision});
           return receipt;
@@ -23206,6 +23487,9 @@
     authorizeIsolatedCollectionDestination,
     getIsolatedCollectionDestination,
     readmitIsolatedDetachedCollection,
+    runIsolatedDetachedTaskOperation,
+    runIsolatedDetachedLegacyMetric,
+    usesIsolatedDetachedTaskEvidence: () => Boolean(detachedEvidenceCheckpoint()),
     prepareIsolatedCollectionRecovery,
     commitIsolatedCollectionRecovery,
     restoreIsolatedTaskCompletionRollback,

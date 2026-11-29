@@ -70,6 +70,8 @@ async function configureContext(context){
         && JSON.parse(value).phase==='sealed') throw new DOMException('Synthetic interrupted acknowledgement','QuotaExceededError');
       if(this===localStorage && window.failOwnedCreateDraft && key.startsWith('taskpoints_isolated_task_create_pending_v1:'))
         throw new DOMException('Synthetic draft quota','QuotaExceededError');
+      if(this===localStorage && window.failDetachedEvidence && key==='taskpoints_pending_task_mutations_v1')
+        throw new DOMException('Synthetic detached quota','QuotaExceededError');
       if(this===localStorage&&this.getItem(key)!==String(value)) {
         const entry={key,stack:new Error().stack.split('\n').slice(2,36)};
         if(key==='taskpoints_v1'&&window.TaskPointsCore?.parseTaskPointsStorageJson){
@@ -8337,7 +8339,11 @@ test('Authoritative recovery merges several verified deleted rewards atomically 
   await page.reload();
   await waitCollectionHome(page);
   const earned=[];
-  for (const id of ['alpha','bravo']) {
+  await putCreateForm(page,{title:'Mood Score (8)',due:quietDate});
+  const mood=await saveCreateForm(page);
+  await putCreateForm(page,{title:'Sleep Score (86) — Rest 2',due:quietDate});
+  const sleep=await saveCreateForm(page);
+  for (const id of ['alpha','bravo',mood,sleep]) {
     const request=await page.evaluate(id=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCompletion('home',id),id);
     earned.push((await commitCompletion(page,request)).receipt);
   }
@@ -8380,6 +8386,13 @@ test('Detached V1 re-admission verifies the frozen source, retains newer Notes a
   await admitCollection(page);
   await page.reload();
   await waitCollectionHome(page);
+  const additionalMetrics=Object.entries({sleep:['Sleep Score (86) — Rest 1',['91','2']],
+    work:['Work Score (6) — Hours 1',['8','3']],mood:['Mood Score (7)',['9','Synthetic detached mood note']]});
+  const detachedMetricTasks=new Map();
+  for (const [formula,[title]] of additionalMetrics) {
+    await putCreateForm(page,{title,due:quietDate});
+    detachedMetricTasks.set(formula,await saveCreateForm(page));
+  }
   const stale=await page.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCompletion('home','alpha'));
   await settleRollbackSourceMirror(page);
   const checkpoint=await page.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));
@@ -8452,21 +8465,24 @@ test('Detached V1 re-admission verifies the frozen source, retains newer Notes a
   await assert.rejects(readmit(loader),/owned_collection_source_unreadable/);
   assert.equal(await loader.evaluate(key=>localStorage.getItem(key),collectionJournalKey),'{synthetic malformed journal');
   await loader.evaluate(key=>localStorage.removeItem(key),collectionJournalKey);
-  const witnessLog=await openScoringPage(profile.context,'log.html');
-  await editLogDate(witnessLog,'history-a','2026-10-30');
+  await loader.evaluate(()=>{
+    const state=TaskPointsCore.readTaskPointsStoredState();
+    state.completions.find(row=>row.id==='history-a').completedAtISO='2026-10-30T16:00:00.000Z';
+    TaskPointsCore.writeTaskPointsStoredState(state);
+  });
   const corrected=(await canonicalSnapshot(loader)).completions.find(row=>row.id==='history-a');
   assert.deepEqual(corrected,{...checkpoint.completions.find(row=>row.id==='history-a'),completedAtISO:'2026-10-30T16:00:00.000Z'});
   await assert.rejects(readmit(loader),/collection_handoff_destination_changed/);
   assert.deepEqual((await canonicalSnapshot(loader)).completions.find(row=>row.id==='history-a'),corrected);
-  await witnessLog.close();
   await loader.evaluate(raw=>localStorage.setItem('taskpoints_v1',raw),checkpoint.raw);
-  const witnessTrash=await openScoringPage(profile.context,'trash.html');
-  allowRecoveryDialogs(witnessTrash);
-  await foreverButton(witnessTrash,'old-trash').click();
+  await loader.evaluate(()=>{
+    const state=TaskPointsCore.readTaskPointsStoredState();
+    state.tasks=state.tasks.filter(row=>row.id!=='old-trash');
+    TaskPointsCore.writeTaskPointsStoredState(state);
+  });
   assert.equal((await canonicalSnapshot(loader)).tasks.some(row=>row.id==='old-trash'),false);
   await assert.rejects(readmit(loader),/collection_handoff_task_lineage_conflict/);
   assert.equal((await canonicalSnapshot(loader)).tasks.some(row=>row.id==='old-trash'),false);
-  await witnessTrash.close();
   await loader.evaluate(raw=>localStorage.setItem('taskpoints_v1',raw),checkpoint.raw);
   const checkHeld=async stage=>{
     const raw=await canonicalSnapshot(loader);
@@ -8496,7 +8512,7 @@ test('Detached V1 re-admission verifies the frozen source, retains newer Notes a
   const legacyWeek=await openScoringPage(profile.context,'week.html');
   const legacyErrors=[];
   legacyWeek.on('console',msg=>{if(msg.type()==='error' && !msg.text().includes('net::'))legacyErrors.push(msg.text());});
-  await putCreateForm(legacyWeek,{title:'Synthetic Task added by V1 after rollback',due:'2026-11-26',points:'3.75'});
+  await putCreateForm(legacyWeek,{title:'Synthetic Task added by V1 after rollback',due:quietDate,points:'3.75'});
   await addButton(legacyWeek).click();
   await legacyWeek.locator('#addTaskModal').waitFor({state:'hidden'});
   await checkHeld('V1 add');
@@ -8518,6 +8534,129 @@ test('Detached V1 re-admission verifies the frozen source, retains newer Notes a
   });
   const independent=['Synthetic Notes saved by V1 after rollback','opaque V1 bytes','image/png',[0,33,255]];
   assert.deepEqual(await checkIndependent(loader),independent);
+  const reloadHome=await openScoringPage(profile.context,'index.html');
+  const staleCaloriesHome=await openScoringPage(profile.context,'index.html');
+  const staleCaloriesReports=[];
+  allowRecoveryDialogs(staleCaloriesHome,staleCaloriesReports);
+  await openStandaloneEditor(staleCaloriesHome,'calories');
+  await standaloneValues(staleCaloriesHome,'calories',['2350']);
+  const readEvidence=tab=>tab.evaluate(()=>TaskPointsCore.readPendingTaskMutations().record.detachedEvidence?.events || []);
+  const awaitEvidence=async count=>{
+    await loader.waitForFunction(n=>TaskPointsCore.readPendingTaskMutations().record.detachedEvidence?.events.length===n,count);
+    return (await readEvidence(loader)).at(-1);
+  };
+  const beforeQuota=await loader.evaluate(key=>localStorage.getItem(key),collectionJournalKey);
+  const mode=await reloadHome.evaluate(()=>[TaskPointsStateRuntimeV2.usesIsolatedDetachedTaskEvidence(),
+    TaskPointsCore.allowsIsolatedDetachedEvidence(),localStorage.getItem('taskpoints_isolated_collection_restore_receipt_v1'),
+    location.pathname,localStorage.getItem('taskpoints_isolated_task_fixture_v1')]);
+  assert.equal(mode[0],true,JSON.stringify(mode));
+  await reloadHome.evaluate(()=>{window.failDetachedEvidence=true;});
+  await assert.rejects(reloadHome.evaluate(()=>TaskPointsStateRuntimeV2.runIsolatedDetachedTaskOperation(
+    {operation:'done',source:'home',taskId:'calorie-row'})),/Synthetic detached quota/);
+  assert.equal(await loader.evaluate(key=>localStorage.getItem(key),collectionJournalKey),beforeQuota);
+  await assert.rejects(readmit(loader),/collection_handoff_pending_operation_needs_review/);
+  await reloadHome.evaluate(()=>{window.failDetachedEvidence=false;});
+  await taskCard(reloadHome,'calorie-row').locator('[data-task-action="complete"]').click();
+  const calorie=await awaitEvidence(1);
+  assert.equal(calorie.metric.formula,'calories');
+  assert.equal(calorie.metric.inputs.calories,2200);
+  await standaloneSave(staleCaloriesHome,'calories');
+  for (let i=0;i<100&&!staleCaloriesReports.length;i++) await new Promise(resolve=>setTimeout(resolve,20));
+  assert.match(staleCaloriesReports[0] ?? '',/changed while the editor was open/i);
+  assert.equal((await readEvidence(loader)).length,1);
+  assert.deepEqual(await loader.evaluate(()=>TaskPointsCore.readTaskPointsStoredState().completions
+    .filter(row=>String(row.title).startsWith('Calories (')).map(row=>row.id)),[calorie.actionId]);
+  const reached=[];
+  allowRecoveryDialogs(reloadHome,reached);
+  await openStandaloneEditor(reloadHome,'calories');
+  await standaloneValues(reloadHome,'calories',['2050']);
+  await standaloneSave(reloadHome,'calories');
+  const metric=await awaitEvidence(2).catch(error=>assert.fail(`${error.message}\n${reached.join('\n')}`));
+  assert.equal(metric.prior.id,calorie.actionId);
+  assert.equal(metric.metric.inputs.calories,2050);
+  assert.deepEqual(reached,[]);
+  const actualLog=await openScoringPage(profile.context,'log.html');
+  await editLogDate(actualLog,'history-a','2026-10-30');
+  assert.equal((await awaitEvidence(3)).operation,'date');
+  await deleteLogEntry(actualLog,'history-b');
+  assert.equal((await awaitEvidence(4)).operation,'delete-completion');
+  const actualTrash=await openScoringPage(profile.context,'trash.html');
+  allowRecoveryDialogs(actualTrash);
+  await foreverButton(actualTrash,'done-row').click();
+  assert.equal((await awaitEvidence(5)).operation,'delete-forever');
+  const actualArchive=await openScoringPage(profile.context,'archive.html');
+  await actualArchive.locator('#archiveList .glass').filter({hasText:'Synthetic Hidden'}).getByRole('button',{name:'Done',exact:true}).click();
+  const archiveAward=await awaitEvidence(6);
+  assert.equal(archiveAward.source,'archive');
+  const actualWeek=await openScoringPage(profile.context,'week.html');
+  const weekReports=[];
+  allowRecoveryDialogs(actualWeek,weekReports);
+  await actualWeek.evaluate(()=>{
+    const put=IDBObjectStore.prototype.put;
+    window.failDetachedAcknowledgment=true;
+    IDBObjectStore.prototype.put=function(row){
+      if (window.failDetachedAcknowledgment && row?.id==='isolated-detached-mutation-cursor' && row.committed)
+        throw Error('Synthetic lost V1 acknowledgment');
+      return put.apply(this,arguments);
+    };
+  });
+  await weekNav(actualWeek,'next');
+  await weekAction(actualWeek,'2026-11-25','done','charlie').click();
+  const weekAward=await awaitEvidence(7);
+  assert.equal(weekAward.source,'week');
+  for (let i=0;i<100&&!weekReports.length;i++) await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(weekReports.length,1,'The Week control reported the interrupted acknowledgment');
+  await actualWeek.evaluate(()=>{window.failDetachedAcknowledgment=false;});
+  await weekAction(actualWeek,'2026-11-25','done','charlie').click();
+  await weekAction(actualWeek,'2026-11-25','done','charlie').waitFor({state:'detached'});
+  assert.deepEqual((await readEvidence(loader)).filter(row=>row.taskId==='charlie'),[weekAward]);
+  await writeTodayFixture(loader,JSON.stringify(weekTodayStore(cleanedTodayList,[quietDate],created.id)));
+  const [actualToday,peerToday]=await Promise.all([todayCompletionPage(profile.context),todayCompletionPage(profile.context)]);
+  await Promise.all([actualToday,peerToday].map(({page})=>todayDone(page,created.id)));
+  const todayAward=await awaitEvidence(8);
+  assert.equal(todayAward.source,'today');
+  assert.equal((await readEvidence(loader)).filter(row=>row.taskId===created.id).length,1);
+  const otherMetricAwards=[];
+  const metricHome=await openScoringPage(profile.context,'index.html');
+  for (const [index,[formula,[,values]]] of additionalMetrics.entries()) {
+    const id=detachedMetricTasks.get(formula);
+    await taskCard(metricHome,id).locator('[data-task-action="complete"]').click();
+    const award=await awaitEvidence(9+index*2);
+    assert.equal(award.metric.formula,formula);
+    await openStandaloneEditor(metricHome,formula);
+    await standaloneValues(metricHome,formula,values);
+    await standaloneSave(metricHome,formula);
+    const correction=await awaitEvidence(10+index*2);
+    assert.equal(correction.operation,'metric');
+    assert.equal(correction.prior.id,award.actionId);
+    otherMetricAwards.push({formula,id:award.actionId,points:correction.metric.points});
+  }
+  const sleepEntry=otherMetricAwards.find(row=>row.formula==='sleep');
+  const metricLog=await openScoringPage(profile.context,'log.html');
+  metricLog.removeAllListeners('dialog');
+  const prompts=['75.5','-1.25'];
+  metricLog.on('dialog',async dialog=>{
+    if (dialog.type()==='prompt' && prompts.length) await dialog.accept(prompts.shift());
+    else await dialog.dismiss();
+  });
+  await metricLog.locator(`#logList [data-edit-sleep-id="${sleepEntry.id}"]`).click();
+  const logSleep=await awaitEvidence(15);
+  assert.equal(logSleep.prior.id,sleepEntry.id);
+  assert.deepEqual(logSleep.metric.inputs,{score:75.5,rested:-1.25});
+  sleepEntry.points=await metricLog.evaluate(()=>TaskPointsCore.sleepPoints(75.5,-1.25,TaskPointsCore.readTaskPointsStoredState()));
+  const metricSettings=await openScoringPage(profile.context,'settings.html');
+  await metricSettings.locator('#missingScoreDate').evaluate((node,day)=>{node.value=day;},quietDate);
+  await metricSettings.locator('#missingScoreType').selectOption('mood',{force:true});
+  await metricSettings.locator('#missingMoodScore').evaluate(node=>{node.value='8.5';});
+  await metricSettings.locator('#missingScoreSaveBtn').dispatchEvent('click');
+  await metricSettings.locator('#missingScoreStatus').getByText(/saved for/).waitFor({state:'attached'});
+  const settingsMood=await awaitEvidence(16);
+  const moodEntry=otherMetricAwards.find(row=>row.formula==='mood');
+  assert.equal(settingsMood.prior.id,moodEntry.id);
+  moodEntry.points=settingsMood.metric.points;
+  const downstream=({gameHistory,matchups,seasonHistory,goldLedger,goldEconomy})=>
+    ({gameHistory,matchups,seasonHistory,goldLedger,goldEconomy});
+  const downstreamBefore=downstream(await canonicalSnapshot(loader));
   // Interrupt before commit, then after commit but before writer release.
   await loader.evaluate(()=>{
     const add=IDBObjectStore.prototype.add;
@@ -8541,7 +8680,7 @@ test('Detached V1 re-admission verifies the frozen source, retains newer Notes a
     };
   },collectionRecoveryHold);
   await assert.rejects(readmit(loader),/Synthetic handoff interrupted before release/);
-  const fresh=await profile.restart();
+  const fresh=await profile.restart('America/Los_Angeles');
   loader=await rollbackLoader(fresh);
   allowRecoveryDialogs(loader);
   await selectCollectionPackage(loader,checkpoint);
@@ -8549,12 +8688,19 @@ test('Detached V1 re-admission verifies the frozen source, retains newer Notes a
   await loader.locator('#readmitCollection').click();
   await loader.locator('#collectionRecoveryStatus').getByText(/V2 ownership verified/).waitFor();
   assert.equal(await loader.evaluate(k=>localStorage.getItem(k),collectionRecoveryHold),null);
+  assert.deepEqual(downstream(await canonicalSnapshot(loader)),downstreamBefore);
   const [first,repeat]=await Promise.all([readmit(loader),readmit(await rollbackLoader(fresh))]);
   assert.deepEqual(first,repeat);
   assert.notEqual(first.receipt.nextGeneration,checkpoint.generation);
   const home=await openScoringPage(fresh,'index.html');
   await waitCollectionHome(home);
-  assert.deepEqual(await verifiedRewards(home),checkpoint.completions);
+  const expectedRewards=checkpoint.completions.filter(row=>row.id!=='history-b').map(row=>row.id==='history-a' ? corrected : row);
+  const actualRewards=await verifiedRewards(home);
+  const earnedIds=[...([calorie,archiveAward,weekAward,todayAward].map(row=>row.actionId)),...otherMetricAwards.map(row=>row.id)];
+  assert.deepEqual(actualRewards.filter(row=>!earnedIds.includes(row.id)),expectedRewards);
+  assert.equal(actualRewards.find(row=>row.id===calorie.actionId).points,metric.metric.points);
+  assert.deepEqual([archiveAward,weekAward,todayAward].map(({actionId})=>actualRewards.find(row=>row.id===actionId).points),[5,5,3.75]);
+  for (const {id,points} of otherMetricAwards) assert.equal(actualRewards.find(row=>row.id===id).points,points);
   const recovered=await owned(home);
   const recoveredTask=collectionTask(recovered,'alpha');
   assert.deepEqual([recoveredTask.title,recoveredTask.points,recoveredTask.importance,recoveredTask.tags],
@@ -8564,11 +8710,13 @@ test('Detached V1 re-admission verifies the frozen source, retains newer Notes a
   assert.deepEqual(collectionTask(recovered,'alpha').unknownTask,{keep:'alpha'});
   assert.deepEqual([collectionTask(recovered,'bravo').status,collectionTask(recovered,'bravo').hidden],['hidden',true]);
   assert.deepEqual([collectionTask(recovered,'charlie').dueDateISO,collectionTask(recovered,'charlie').skipDates],
-    ['2026-11-25',['2026-11-18']]);
+    ['2026-12-02',['2026-11-18']]);
   assert.equal(collectionTask(recovered,'old-trash').status,'active');
   assert.equal(collectionTask(recovered,'declined-row').status,'trashed');
   assert.equal(recovered.deletions.find(row=>row.taskId==='declined-row').type,'sealed-v1-trash');
   assert.equal(recovered.deletions.some(row=>row.taskId==='old-trash'),false);
+  assert.ok(recovered.permanentIds.includes('done-row'));
+  assert.equal(collectionTask(recovered,'done-row'),undefined);
   assert.ok(recovered.ownedIds.includes(created.id));
   assert.equal(collectionTask(recovered,created.id).points,3.75);
   assert.deepEqual(await checkIndependent(home),independent);
@@ -8591,5 +8739,8 @@ test('Detached V1 re-admission verifies the frozen source, retains newer Notes a
   assert.deepEqual(await restoreCompletionCheckpoint(again,second),{verified:true,checksum:second.checksum});
   assert.equal((await canonicalSnapshot(again)).tasks.find(row=>row.id==='alpha').title,'Synthetic edit after handoff');
   assert.equal((await canonicalSnapshot(again)).tasks.filter(row=>row.id===created.id).length,1);
+  assert.equal((await canonicalSnapshot(again)).tasks.some(row=>row.id==='done-row'),false);
+  assert.equal((await canonicalSnapshot(again)).completions.some(row=>row.id==='history-b'),false);
+  assert.deepEqual((await canonicalSnapshot(again)).completions.find(row=>row.id==='history-a'),corrected);
   assert.deepEqual(await checkIndependent(again),independent);
 });

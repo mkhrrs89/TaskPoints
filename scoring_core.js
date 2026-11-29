@@ -11749,6 +11749,8 @@ return Number(cappedScore.toFixed(1));
     isIsolatedCollectionTaskLink,
     getLegacyLinkedCompletionHold,
     protectsIsolatedLegacyReward,
+    normalizeCompletion,
+    allowsIsolatedDetachedEvidence: () => isolatedCompletionPage && global.__TASKPOINTS_OWNED_TASK_SYNTHETIC__===true,
     isolatedTaskCollectionShadow,
     assertIsolatedCollectionJournalWrite,
     usesIsolatedStandaloneMetrics,

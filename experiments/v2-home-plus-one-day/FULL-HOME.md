@@ -944,6 +944,10 @@ and one TODO on both commits.
   One transaction keeps their original IDs, earned points and timestamps
   while preserving current Task status. A quota failure on the second reward
   leaves the entire batch unchanged. A restart and retry use the same intent.
+- [x] The same batch can include Mood and Sleep rewards verified from their
+  original scoring and calendar receipts. It retains the points
+  originally recorded and keeps the current Task status. Work, Calories and
+  records without enough scoring evidence remain held for reward recovery.
 - [x] The scoped synthetic reset retires admitted Tasks and their rewards and
   verifies the successor generation. A quota abort retains the former owner
   and records. The reset refuses collections with held records or downstream
@@ -953,8 +957,8 @@ and one TODO on both commits.
   files with image or other sidecars), a cross-store Reset All, and recovery
   from verified-secondary, emergency, vault, and rolling V1 sources. Those
   formats need authoritative revision and deletion lineage for overlapping
-  Task data. Full reward-history merges still need metric and downstream Game,
-  Matchup, Season and Gold handling. The remaining raw
+  Task data. Full reward-history merges still need the remaining metrics and
+  downstream Game, Matchup, Season and Gold handling. The remaining raw
   and sidecar writer paths and uninstrumented clients remain unqualified.
 - [ ] In-place recovery preserves newer independent V1 data, including the
   tested Notes edit. The detached handoff below narrows the remaining 5C work
@@ -991,11 +995,29 @@ and one TODO on both commits.
   Notes, an unrecognized storage key and image bytes survived readmission
   and the second rollback. Older frozen checkpoints retain their original
   readmission rules.
-- [ ] V1 Delete Forever removes the row without a durable Task deletion
-  record. Its absence stops readmission. Compound edits whose history cannot
-  be reconstructed, inconsistent Archive flags, changed held records,
-  malformed journals and changes to linked completions or metric rewards
-  also stop readmission. The detached V1 source and checkpoint stay available.
+- [x] New detached profiles record ordered evidence at the real Home, Today,
+  Week and Archive Done controls, Log date edits and deletions, Home's four
+  metric editors, and Trash Delete Forever. The active V1 Task journal stores
+  each change and its evidence in one replacement. An IndexedDB record of the
+  pending action prevents a participating tab with an older localStorage
+  view from replacing that evidence. The two stores have separate writes.
+  A quota failure before the journal change leaves the request held for
+  retry. A retry after the journal changed verifies the same event and
+  reward ID before acknowledging it.
+- [x] Signed readmission replays the ordered Task and reward operations using
+  the captured timestamps, time zones and metric inputs. A Chromium restart
+  in a different zone retains IDs, earned scores, Task dates and historical
+  deletions. It also retains the separate Game, Matchup, Season and Gold data.
+  Log Sleep and Settings Missing Scores update the original rewards through
+  the same path. A stale Calories draft cannot add a second entry after Home
+  completes the linked Task. A second detached V1 rollback keeps the
+  permanent deletion and restores the surviving historical reward once.
+- [ ] Untagged changes to linked rewards or a Task missing without deletion
+  evidence still stop readmission. So do incomplete pending actions,
+  conflicting snapshots, unsupported historical metrics and ambiguous Trash
+  lineage. A Task created and permanently deleted before any verifiable
+  creation or award evidence is a remaining example. Earlier checkpoints
+  lack the new journal evidence and retain their original rules.
 - [ ] An off-origin live backup lacks proof that the source has released
   ownership and that the destination can accept its generation. The signed
   path continues to require a frozen source. Physical iPhone and
@@ -1004,6 +1026,15 @@ and one TODO on both commits.
 Package 5B's full-profile import/reset, broader reward recovery, native
 secondary/emergency/vault/rolling recovery and raw sidecar writer work remain
 open. M02's production status is unchanged.
+
+Against `aa6ac054`, 36 scoped browser tests passed on both revisions.
+The two expanded recovery cases passed again with the final controls,
+including the forced Week acknowledgment failure, all four Home metric
+editors, Log Sleep and Settings Mood. The prior concurrent Calories
+refusal-alert failure did not reproduce in the paired browser runs or in
+three focused baseline runs. Its original cause remains unresolved. The
+19 component tests and 47 focused contracts passed. The 1,719-test batch
+had 1,693 passes, the same 25 failures and one TODO on both revisions.
 
 Against `58d86240`, the recovery browser batch passed 17 of 17, up from
 16 of 16. The final handoff test with newer image and sidecar assertions

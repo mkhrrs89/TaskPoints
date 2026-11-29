@@ -2629,6 +2629,29 @@ async function openHomeMetricEntry(formula, entry, time, day, open) {
 }
 
 function runHomeMetricEdit({formula,entry,time,day,values,fastName,onOwned},writeLegacy) {
+  const runtime=window.TaskPointsStateRuntimeV2;
+  const prefix={sleep:'Sleep Score',work:'Work Score',mood:'Mood Score',calories:'Calories'}[formula];
+  if (runtime?.usesIsolatedDetachedTaskEvidence?.()) {
+    const detachedEntry=entry ? (entry.__tpDraft ? null : entry) : state.completions.find(row=>
+      String(row.title).startsWith(prefix) && dateKey(row.completedAtISO)===day) ?? null;
+    const request=homeMetricRequest(formula,detachedEntry,time,day);
+    if (!TaskPointsCore.isIsolatedCollectionTaskLink(detachedEntry))
+      return runtime.runIsolatedDetachedLegacyMetric(request,detachedEntry,()=>{
+        homeMetricLegacyAdmitted=true;
+        try {return writeLegacy();}
+        finally {homeMetricLegacyAdmitted=false;}
+      }).catch(error=>{homeMetricEditorError(error);return false;});
+    const result=runtime.runIsolatedDetachedTaskOperation({operation:'metric',completionId:detachedEntry.id,expectedCompletion:detachedEntry,
+      request,change:values});
+    return result.then(({reward})=>{
+      state.completions=state.completions.map(row=>row.id===reward.id ? reward : row);
+      toastPointsDeltaTodayAware(reward.points,Number(detachedEntry.points)||0,reward);
+      onOwned?.();
+      markCompletionsDirty();
+      scheduleRender(renderAll);
+      return true;
+    }).catch(error=>{homeMetricEditorError(error);return false;});
+  }
   if (!useHomeMetricOwnership()) return writeLegacy();
   return saveHomeMetric({formula,entry,time,day,values,fastName,onOwned},writeLegacy);
 }
@@ -3435,6 +3458,9 @@ function parseCaloriesFromTitle(title) {
 }
 
 async function openHomeCaloriesEditor(options,entry,time,day,writeLegacy) {
+  if (window.TaskPointsStateRuntimeV2?.usesIsolatedDetachedTaskEvidence?.())
+    return openCaloriesEditModal({...options,commit:result=>runHomeMetricEdit({formula:'calories',entry,time,day,
+      values:{calories:result.calories,notTracked:result.caloriesNotTracked,bonus:result.calLogBonusEnabled}},()=>writeLegacy(result))});
   if (!useHomeMetricOwnership()) {
     const result=await openCaloriesEditModal(options);
     if (result) return writeLegacy(result);
@@ -15260,6 +15286,16 @@ function completeTask(id){
     alert(hold || 'This Task is owned by the V2 experiment. Use a verified V1 rollback before completing it.');
     return;
   }
+  const detachedTask=state.tasks.find(row=>row.id===id);
+  const detached=window.TaskPointsStateRuntimeV2?.runIsolatedDetachedTaskOperation?.({operation:'done',source:'home',
+    taskId:id,expectedTask:detachedTask});
+  if (detached) return detached.then(({after,reward,calendar})=>{
+    state.tasks=state.tasks.map(row=>row.id===id ? after : row);
+    if (!state.completions.some(row=>row.id===reward.id)) addCompletion(reward);
+    removeTaskFromTodayView(id,calendar.day);
+    window.updateCriticalTasksIsland?.(state);
+    animateTaskCompletion(id,()=>scheduleRender(renderAll));
+  }).catch(error=>alert(TaskPointsCore.isolatedTaskDoneError(error)));
   return tpPerfTime('completeTask total', () => {
     const liveTask = state.tasks.find(x => x.id === id);
     if (!liveTask || taskCompletionAnimations.has(id)) return;

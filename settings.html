@@ -2148,6 +2148,19 @@ ${summaryWithNotes}`)) return;
       }
       };
 
+      const runtime=window.TaskPointsStateRuntimeV2;
+      if (metricInput && runtime?.usesIsolatedDetachedTaskEvidence?.()) {
+        const request={formula:type,day:entryKey,time:'noon',zone:Intl.DateTimeFormat().resolvedOptions().timeZone};
+        const linked=TaskPointsCore.isIsolatedCollectionTaskLink(existing);
+        const change=type==='calories' && linked ? {...metricInput,bonus:existing.calLogBonusEnabled!==false
+          && existing.calLogBonusDisabled!==true && existing.caloriesNotTracked!==true} : metricInput;
+        const result=linked ? runtime.runIsolatedDetachedTaskOperation({operation:'metric',completionId:existing.id,
+          expectedCompletion:existing,request:{...request,id:existing.id},change})
+          : runtime.runIsolatedDetachedLegacyMetric(request,existing ?? null,writeLegacy);
+        return result.then(showSaved).catch(()=>{
+          setMissingScoreStatus("The metric change could not be verified. Review the day and score before trying again.","error");
+        });
+      }
       if (!metricInput || !TaskPointsCore.usesIsolatedStandaloneMetrics?.()) {
         writeLegacy();
         showSaved();

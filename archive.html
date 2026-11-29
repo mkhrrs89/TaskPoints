@@ -402,6 +402,8 @@ function completeTask(id){
   let st = load();
   const t = st.tasks.find(x => x.id === id);
   if (!t) return;
+  const detached=window.TaskPointsStateRuntimeV2?.runIsolatedDetachedTaskOperation?.({operation:'done',source:'archive',taskId:id,expectedTask:t});
+  if (detached) return detached.then(renderArchive).catch(error=>alert(TaskPointsCore.isolatedTaskDoneError(error)));
 
   const now = new Date().toISOString();
 

@@ -1380,6 +1380,11 @@ function completeTask(id, rendered){
   let st = load();
   const t = st.tasks.find(x => x.id === id);
   if(!t) return;
+  const detached=window.TaskPointsStateRuntimeV2?.runIsolatedDetachedTaskOperation?.({operation:'done',source:'week',taskId:id,expectedTask:t});
+  if (detached) return detached.then(()=>{
+    invalidatePageStateCache();
+    renderAll(currentBaseDate);
+  }).catch(error=>alert(TaskPointsCore.isolatedTaskDoneError(error)));
 
   const nowISO = new Date().toISOString();
   const dk = todayKey();
