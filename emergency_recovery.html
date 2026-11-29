@@ -255,8 +255,8 @@
         && window.__TASKPOINTS_OWNED_TASK_SYNTHETIC__ === true;
     }
 
-    async function scanNativeVaultCandidates() {
-      const db = await openExistingRecoveryDb('taskpoints_safety_vault_v1');
+    async function scanNativeRecoveryCandidates(kind) {
+      const db = await openExistingRecoveryDb(window.TaskPointsCore.ISOLATED_NATIVE_BACKUP_DATABASES[kind]);
       if (!db) return;
       try {
         if (!db.objectStoreNames.contains('snapshots')) return;
@@ -264,9 +264,11 @@
         const records = await requestResult(tx.objectStore('snapshots').getAll());
         await finished;
         for (const record of records) {
-          if (!['latest','prev1','prev2','prev3'].includes(record.id)) continue;
-          addCandidate({id:`vault-${record.id}`,source:`Safety vault — ${record.id}`,kind:'vault',
-            nativeSource:`vault:${record.id}`,timestamp:record.createdAtISO,reason:record.reason,
+          const secondary=kind==='secondary';
+          if (secondary ? record.id!=='latest' || record.status!=='passed_verification'
+            : !['latest','prev1','prev2','prev3'].includes(record.id)) continue;
+          addCandidate({id:`${kind}-${record.id}`,source:secondary ? 'Verified secondary' : `Safety vault — ${record.id}`,kind,
+            nativeSource:`${kind}:${record.id}`,timestamp:record.verifiedAtISO || record.createdAtISO,reason:record.reason,
             state:parseStoredRaw(record.raw)});
         }
       } finally { db.close(); }
@@ -459,7 +461,9 @@
       try { scanLocalCandidates(); } catch (error) { errors.push(`Local scan: ${error?.message || error}`); }
       try { await scanIndexedDbCandidates(); } catch (error) { errors.push(`IndexedDB scan: ${error?.message || error}`); }
       if (isolatedNativeReview()) {
-        try { await scanNativeVaultCandidates(); } catch (error) { errors.push(`Vault scan: ${error?.message || error}`); }
+        for (const kind of ['vault','secondary']) {
+          try { await scanNativeRecoveryCandidates(kind); } catch (error) { errors.push(`${kind} scan: ${error?.message || error}`); }
+        }
       }
       renderCandidates();
       renderDiagnostic(errors);

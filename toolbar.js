@@ -3092,7 +3092,7 @@ function mimeForImageExtension(ext) {
   return 'application/octet-stream';
 }
 
-function readZipEntriesFallback(arrayBuffer) {
+function readZipEntriesFallback(arrayBuffer, verifyContainer=false) {
   const bytes = new Uint8Array(arrayBuffer);
   const view = new DataView(arrayBuffer);
   const decoder = new TextDecoder();
@@ -3107,6 +3107,7 @@ function readZipEntriesFallback(arrayBuffer) {
     if (flags & 0x08) {
       throw new Error('Zip entries with data descriptors are not supported.');
     }
+    if (verifyContainer && (flags & 1)) throw new Error('Encrypted zip entries are not supported.');
     if (compression !== 0) {
       throw new Error('Only stored (uncompressed) zip entries are supported.');
     }
@@ -3126,10 +3127,21 @@ function readZipEntriesFallback(arrayBuffer) {
 
     const name = decoder.decode(bytes.slice(nameStart, nameEnd));
     const data = bytes.slice(dataStart, dataEnd);
+    if (verifyContainer && entries.has(name)) throw new Error('Zip entry is duplicated.');
     entries.set(name, { data });
     offset = dataEnd;
   }
 
+  // The app's stored ZIP exports have a single disk and an uncommented end
+  // record. Require that record before admitting a scoped recovery package.
+  if (verifyContainer) {
+    const end=view.byteLength-22;
+    if (end<offset || view.getUint32(end,true)!==0x06054b50 || view.getUint16(end+4,true)!==0
+      || view.getUint16(end+6,true)!==0 || view.getUint16(end+8,true)!==entries.size
+      || view.getUint16(end+10,true)!==entries.size || view.getUint32(end+16,true)!==offset
+      || offset+view.getUint32(end+12,true)!==end || view.getUint16(end+20,true)!==0)
+      throw new Error('Zip directory is incomplete or unsupported.');
+  }
   return entries;
 }
 
@@ -3454,15 +3466,24 @@ async function importCollectionRecoveryFile(ev) {
   const file=ev.target.files?.[0];
   if (!file) return;
   try {
-    let text;
+    let data,files;
     if (isZipFileFallback(file)) {
-      const entries=readZipEntriesFallback(await file.arrayBuffer());
-      const checkpoint=entries.get('checkpoint.json') || entries.get('manifest.json');
-      if (entries.size!==1 || !checkpoint)
-        throw new Error('Use a verified collection package. Legacy ZIP sidecars need separate recovery.');
-      text=new TextDecoder().decode(checkpoint.data);
-    } else text=await file.text();
-    await runCollectionRecovery('restore-task-fields',JSON.parse(text));
+      const entries=readZipEntriesFallback(await file.arrayBuffer(),true);
+      const name=entries.has('checkpoint.json') ? 'checkpoint.json' : 'manifest.json';
+      const checkpoint=entries.get(name);
+      if (!checkpoint) throw new Error('Use a verified collection package or a sealed legacy backup.');
+      data=JSON.parse(new TextDecoder().decode(checkpoint.data));
+      entries.delete(name);
+      if (isCollectionRecoveryPackage(data) && entries.size) throw new Error('Unexpected collection package entries.');
+      files=[...entries].map(([path,entry])=>{
+        const match=/^images\/([^/]+)\.(png|webp|gif|jpg)$/i.exec(path);
+        if (!match) throw new Error('Unverified legacy backup entry.');
+        return {id:match[1],type:mimeForImageExtension(match[2]),bytes:entry.data};
+      });
+    } else data=JSON.parse(await file.text());
+    const checkpoint=isCollectionRecoveryPackage(data) ? data
+      : await window.TaskPointsStateRuntimeV2.resolveIsolatedLegacyProfileBackup(data,files);
+    await runCollectionRecovery('restore-task-fields',checkpoint);
   } catch (error) { alert(`Collection recovery stopped. ${error.message}`); }
   finally { ev.target.value=''; }
 }
@@ -3475,7 +3496,13 @@ async function runCollectionRecovery(operation, checkpoint) {
       : 'Restore the full synthetic profile, including scores, settings, images, journals and backups? Verified Task ownership is preserved and a pre-import checkpoint is retained.';
     if (!confirm(message)) return;
     const runtime=window.TaskPointsStateRuntimeV2;
-    const id=await runtime.startIsolatedFullProfileRecovery(reset ? operation : 'restore-full-profile',checkpoint);
+    let id;
+    try {id=await runtime.startIsolatedFullProfileRecovery(reset ? operation : 'restore-full-profile',checkpoint);}
+    catch (error) {
+      if (reset || error.message!=='profile_recovery_backup_lineage_unverified') throw error;
+      if (!confirm('Try historical recovery? This requires a locally registered ancestor and keeps the latest Task and reward records.')) throw error;
+      id=await runtime.startIsolatedFullProfileRecovery('restore-historical-profile',checkpoint);
+    }
     window.location.assign('rollback.html?profile='+encodeURIComponent(id));
     return;
   }

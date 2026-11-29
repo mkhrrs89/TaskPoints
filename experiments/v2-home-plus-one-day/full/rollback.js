@@ -41,7 +41,13 @@
       apply.disabled=true;
       try {
         if (native) {
-          const id=await runtime.startIsolatedNativeProfileRecovery(native,verified.checksum);
+          let id;
+          try {id=await runtime.startIsolatedNativeProfileRecovery(native,verified.checksum);}
+          catch (error) {
+            if (error.message!=='profile_recovery_backup_lineage_unverified'
+              || !confirm('Try historical recovery? Verified Task and reward history stays current.')) throw error;
+            id=await runtime.startIsolatedNativeProfileRecovery(native,verified.checksum,true);
+          }
           window.location.replace('rollback.html?profile='+encodeURIComponent(id));
         } else {
           await runtime.captureIsolatedNativeProfileBackup(source.value);

@@ -67,14 +67,21 @@
       || (hold?.includes('"isolatedFullProfile"') && JSON.parse(hold)?.isolatedFullProfile===true);
   }
 
-  function withIsolatedProfileRecoveryWrite(expectedHold,write) {
+  function withIsolatedProfileRecoveryWrite(expectedHold,write,retireTombstoneLatch=false) {
     if (!isolatedCompletionPage || global.__TASKPOINTS_OWNED_TASK_SYNTHETIC__!==true
       || global.location.pathname!=='/experiments/v2-home-plus-one-day/full/rollback.html'
       || global.localStorage.getItem(ISOLATED_RECOVERY_LOCK_KEY)!==expectedHold
       || JSON.parse(expectedHold)?.isolatedFullProfile!==true)
       throw new Error('profile_recovery_write_unverified');
     checkedProfileWrite++;
-    try {return write();}
+    try {
+      const result=write();
+      // A checked profile replacement may retire detached V1 protection.
+      // Any other open document retains its original latch and generation.
+      if (retireTombstoneLatch && global.localStorage.getItem(ISOLATED_ROLLBACK_TOMBSTONES_KEY)===null)
+        observedRollbackTombstones=null;
+      return result;
+    }
     finally {checkedProfileWrite--;}
   }
 
@@ -115,6 +122,16 @@
     }
     const factory=global.IDBFactory?.prototype;
     if (factory) {
+      const open=factory.open;
+      factory.open=function collectionCheckedOpen(name){
+        const lease=checkedProfileWrite ? storage.getItem(ISOLATED_RECOVERY_LOCK_KEY) : null;
+        const request=open.apply(this,arguments);
+        if (String(name)!=='taskpoints_state_v2') request.addEventListener('upgradeneeded',()=>{
+          if (isolatedProfileWriteBlocked() && (!lease || storage.getItem(ISOLATED_RECOVERY_LOCK_KEY)!==lease))
+            request.transaction.abort();
+        });
+        return request;
+      };
       const deleteDatabase=factory.deleteDatabase;
       factory.deleteDatabase=function collectionCheckedDeleteDatabase(){
         if (isolatedProfileWriteBlocked() || isIsolatedCollectionRecoveryHeld()) throw refused();
@@ -8186,6 +8203,7 @@ return { state: merged, storageKey };
         }
       }
       localStorage.setItem(BACKUP_SLOT_KEYS[0], JSON.stringify(backupRecord));
+      if (storageKey===STORAGE_KEY) global.TaskPointsStateRuntimeV2?.queueIsolatedNativeProfileBackup?.('rolling:latest',currentRaw);
     } catch (e) {
       console.warn('Failed to rotate TaskPoints backups.', e);
     }

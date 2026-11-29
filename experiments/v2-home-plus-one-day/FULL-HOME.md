@@ -987,13 +987,16 @@ and one TODO on both commits.
   exact registered schema. The loader retains the hold if records cannot be
   written and can finish with the same checkpoint after restart. Stale
   participating storage aliases also refuse IndexedDB database deletion.
-- [ ] Automatic full-profile capture by native writers, old native copies
-  without a matching seal, general legacy JSON/ZIP, version-changing or
-  removed databases, and Reset All after detached readmission remain open.
-  Reset with ambiguous held rows still requires individual review. Reward
-  merges that would affect persisted Game, Matchup, Season or Gold history
-  still refuse. Existing score and ledger records remain intact, including
-  when there is sufficient evidence to recover the original earned reward.
+- [x] The synthetic verified-secondary and safety-vault writers also seal
+  matching full profiles automatically. Reset All is verified after detached
+  readmission with the original handoff retained as evidence. A locally sealed
+  legacy import can restore compatible storage while keeping newer authority.
+- [ ] Automatic rolling creation under admitted ownership, old native copies
+  without matching evidence, and incompatible database changes remain open.
+  An interrupted automatic seal can leave the native copy intact without a
+  companion. A matching copy can be sealed manually. Reset with ambiguous held
+  rows still requires review. Reward recovery that requires changing persisted
+  Game, Matchup, Season or Gold outcomes remains held.
 - [ ] In-place recovery preserves newer independent V1 data, including the
   tested Notes edit. The detached handoff below narrows the remaining 5C work
   to unsupported V1 edits and live backups. Physical iPhone and old-client
@@ -1069,21 +1072,51 @@ and one TODO on both commits.
   independently verified authority-release mechanism. Physical iPhone
   handoff and uninstrumented old-client qualification remain separate.
 
-**Remaining M02 work**
+**M02 recovery reassessment against the original acceptance**
 
-1. Capture full-profile lineage with native backup writers and qualify
-   historical and legacy manual imports with sufficient evidence.
-2. Verify intended rewind across Task generations, schema upgrades and Reset
-   All after detached readmission. Keep unsupported records and restore
-   evidence available for review.
-3. Recover rewards that affect settled Game, Matchup, Season and Gold
-   history only once their original transaction relationships and V1 rules
-   can be verified. Qualify the remaining storage aliases and sidecars,
-   including direct property writes outside the checked storage methods.
-4. Establish a way to prove authority release for off-origin archives when
-   the source profile cannot be reached. Keep ambiguous archives held.
-5. Qualify the controlled handoff in the existing iPhone Home Screen storage
-   and the old-client transition procedure before approving real-data use.
+| Group | Demonstrated in synthetic Chromium | Remaining condition |
+| --- | --- | --- |
+| Native backups | Opted-in native writer callbacks queue full-profile sealing after the original verified writes. Actual verified-secondary and vault saves were exercised. The shared registered archive can be reviewed from Emergency Data Recovery. Automatic entries follow native slot retention and keep manually sealed entries. | The legacy rolling backup callback is wired. Its ordinary validated snapshot route is held while the whole collection owns Tasks. Automatic sealing through an admitted rolling writer still needs a real application demonstration. Malformed slots and captures whose source changed stay under review. |
+| Historical recovery | An explicitly confirmed registered ancestor restores compatible storage across observed profile generations while preserving current Task authority. Compatible additive IndexedDB schemas keep the higher version and new stores. A V1 JSON or stored ZIP manifest can resolve to a single locally sealed native checkpoint by exact state, aux data and image bytes. Reset All after detached readmission retires the handoff and the Task IDs while retaining the pre-reset checkpoint. | Rewind across newer completions, deletes or resets, incompatible database changes, and unsealed or ambiguous legacy files remain held. Authorized recovery still requires trustworthy evidence for the target. |
+| Settled rewards | A registered checkpoint can prove that restoring an original reward recreates the exact settled scoring inputs. The same reward ID is restored once, with existing Game, Matchup, Season and Gold rows byte-equivalent. The transaction rechecks the live source after digest calculation. | If a historical result, Season decision or Gold payout actually needs adjustment, the recovery remains held. V1's explicit matchup edit can append Gold adjustments, and its independent Season and Game repairs have their own admission. They need a single linked and restart-safe recovery plan before changed settlements can be certified. |
+| Raw writers and sidecars | Profile recovery holds and generation checks cover participating snapshot aliases, storage methods, database transactions and database creation/upgrades. A browser-native localStorage property assignment bypassed those methods in Chromium. The changed Task shadow was detected and the next recovery refused while V2 rows remained intact. | An old script, cached native method or other realm can write before noticing the hold. Code in a page cannot intercept all browser-native setters or stop IndexedDB work already issued. Physical handoff must retire other edit sessions and qualify every real writer. |
+| Unavailable source | A destination can finish a previously granted, verified handoff using its exact archive and authorization. | Browser storage, locks and the signing key belong to the source origin. An archive checksum proves contents, and a missing or silent source gives no proof of writer release. Keep the archive for inspection in disconnected disposable storage, resume a previously authorized destination, or regain the source and perform its verified freeze. A new active owner without one of those proofs remains held. |
+
+Real Home and Task create, edit, delete, complete and history controls have
+demonstrated admitted V2 transactions and verified readback before success in
+isolated Chromium. Supported records have survived quota, competing writers,
+restart and detached V1 rollback. IndexedDB commits are asynchronous. The
+experiment supports durable acknowledgement before success, while a literal
+synchronous pre-paint requirement and the actual live handoff remain open.
+M02 stays **Working** under the original rubric. Production qualification
+still requires capture from the existing iPhone Home Screen storage, a
+controlled retirement of old edit sessions, and authorized real-data restore
+and rollback. Those requirements do not gate synthetic feature development.
+
+**Shared infrastructure for M03–M09**
+
+- M03 can reuse revision admission, receipt readback and restart-safe Today
+  sidecar reconciliation. M04 and M05 can reuse exact sidecar capture, the
+  generation fence, and detached checkpoint restore for Projects and Notes.
+- M06 and M07 can reuse the transaction journal, stable IDs, score input
+  evidence and recovery planner. Changed-settlement recovery is a shared
+  requirement for certifying their history-changing paths. Other synthetic
+  Game and Gold operations can proceed independently.
+- M08 can reuse the catalog and sidecar validation and qualify each writer
+  through shared admission. M09 can reuse the two-origin handoff and cross-page
+  restart harness. Full M09 qualification still depends on complete writer
+  coverage, real-device handoff, and recovery for any supported affected domain.
+
+Against `67e6f81a`, the scoped browser baseline passed 39 of 41. Its source
+mirror and detached Log write refusals both passed on focused reruns. The
+expanded candidate run passed 44 of 45. The remaining assertion captured
+the Home score cache while it was still publishing the last verified Log
+edit. The test now waits for that acknowledged score before taking its
+unchanged-storage witness. The focused case passed on both revisions and
+passed again with that setup change. Nine focused recovery checks and three
+ZIP checks passed. The 19 component tests and 47 focused contracts passed.
+The 1,759-test Main, Gold, journal, recovery and V2 suite had 1,732 passes,
+the same 26 failures and one TODO on both revisions.
 
 Against `3e48f3f5`, the baseline passed 38 of 38 scoped Chromium tests
 and the final candidate passed 41 of 41. Earlier candidate runs hit one

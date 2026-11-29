@@ -21263,7 +21263,7 @@
         rewards:[...(ledger?.rows.values() || [])].map(row=>row.value),
         calendars:new Map(ledger?.calendars), reservations:new Map(ledger?.awardReservations),metricEvidence:new Map(ledger?.metricEvidence)});
     }
-    let detachedHandoff,profileTransition;
+    let detachedHandoff,profileTransition,detachedReadmission=false;
     for(const r of journal){
       capture(r.revision-1);
       if (r.generation!==generation) throw new Error('owned_task_journal_generation_conflict');
@@ -21304,10 +21304,17 @@
         }
         for (const action of effect.rewardActions || []) detachedRewardReplay(ledger,action,r);
         if (intent.handoff) {
+          detachedReadmission=true;
           detachedHandoff=intent.handoff;
           profileTransition=undefined;
         }
-        if (intent.profile) profileTransition=intent.profile;
+        if (intent.profile) {
+          if (intent.profile.retiredHandoff) {
+            if (!detachedHandoff) throw new Error('profile_recovery_handoff_evidence_conflict');
+            detachedHandoff=undefined;
+          }
+          profileTransition=intent.profile;
+        }
         generation=r.nextGeneration;
         continue;
       }
@@ -21421,7 +21428,7 @@
     capture(meta.revision);
     if (generation!==meta.generation || stableJson(detachedHandoff)!==stableJson(meta.detachedHandoff)
       || stableJson(profileTransition)!==stableJson(meta.profileTransition)
-      || Boolean(detachedHandoff)!==Boolean(fixture.detachedReadmission)
+      || detachedReadmission!==Boolean(fixture.detachedReadmission)
       || (meta.initialGeneration!==undefined && (!collection || !journal.some(row=>row.type===OWNED_COLLECTION_RECOVERY)))
       || rows.length !== expected.size || rows.some(row=>{
       const entry=expected.get(row.id);
@@ -22197,6 +22204,7 @@
   const FULL_PROFILE_RECOVERY = 'isolated-full-profile-recovery';
   const FULL_PROFILE_BACKUP = 'isolated-full-profile-backup:';
   const NATIVE_PROFILE_BACKUP = 'isolated-native-profile-backup:';
+  const NATIVE_PROFILE_ROTATION = 'isolated-native-profile-rotation:';
   const OWNED_COLLECTION_RESTORE_RECEIPT = 'taskpoints_isolated_collection_restore_receipt_v1';
   const OWNED_COLLECTION_DESTINATION = 'taskpoints_isolated_collection_readmission_destination_v1';
   const DETACHED_MUTATION_CURSOR = 'isolated-detached-mutation-cursor';
@@ -22559,18 +22567,20 @@
     const reward=operation==='restore-task-reward';
     const restore=operation==='restore-task-fields' || reward;
     const forward=operation===DETACHED_COLLECTION_READMISSION;
-    const full=operation==='restore-full-profile' || operation==='reset-full-profile';
+    const historical=operation==='restore-historical-profile';
+    const full=historical || operation==='restore-full-profile' || operation==='reset-full-profile';
     const validRewardSelection=rewardIds===undefined ? typeof rewardId==='string' && Boolean(rewardId)
       : rewardId===undefined && Array.isArray(rewardIds) && rewardIds.length>=2
         && rewardIds.every((id,index)=>typeof id==='string' && id && (index===0 || rewardIds[index-1]<id));
     if ((!restore && !forward && !full && operation!=='reset-task-collection') || !core.isIsolatedCreatedTaskId('v2-task-'+actionId)
       || typeof generation!=='string' || !generation || !Number.isSafeInteger(expectedRevision) || expectedRevision<0
-      || (restore ? typeof source?.generation!=='string' || !source.generation || !Number.isSafeInteger(source.revision)
+      || (restore || historical ? typeof source?.generation!=='string' || !source.generation || !Number.isSafeInteger(source.revision)
         || source.revision<0 || source.revision>expectedRevision || !/^sha256:[0-9a-f]{64}:\d+$/.test(source.checksum)
         : source!==undefined)
       || (reward ? !validRewardSelection : rewardId!==undefined || rewardIds!==undefined)
       || (full ? profile?.epoch!=='isolated-recovery-'+actionId || !Array.isArray(profile.shadow?.tasks)
         || !Array.isArray(profile.shadow?.completions) || !/^sha256:[0-9a-f]{64}:\d+$/.test(profile.planDigest)
+        || (profile.retiredHandoff!==undefined && (operation!=='reset-full-profile' || profile.retiredHandoff!==true))
         : profile!==undefined)
       || (forward ? !/^sha256:[0-9a-f]{64}:\d+$/.test(handoff?.checksum) || !core.isIsolatedCreatedTaskId('v2-task-'+handoff.destination)
         || (handoff.destinationOrigin!==undefined && !parseHandoffDestination({authority:{destinationOriginVersion:1}},
@@ -22581,7 +22591,7 @@
         || ![handoff.legacyGeneration,handoff.tombstones].every(value=>value===null || typeof value==='string')
         : handoff!==undefined))
       throw new Error('owned_collection_recovery_intent_unverified');
-    return {operation,actionId,generation,expectedRevision,...(restore ? {source:{generation:source.generation,
+    return {operation,actionId,generation,expectedRevision,...(restore || historical ? {source:{generation:source.generation,
       revision:source.revision,checksum:source.checksum}} : {}),...(reward ? rewardIds ? {rewardIds} : {rewardId} : {}),
       ...(forward ? {handoff} : {}),...(full ? {profile} : {})};
   }
@@ -22712,6 +22722,7 @@
     };
     if (intent.operation==='restore-full-profile') return {changes:[],removedRewards:[]};
     if (!historical || historical.generation!==intent.source.generation) throw new Error('owned_collection_recovery_lineage_conflict');
+    if (intent.operation==='restore-historical-profile') return {changes:[],removedRewards:[]};
     if (intent.operation==='restore-task-reward') {
       const historyById=new Map(historical.rewards.map(row=>[row.id,row]));
       const candidate={...ledger,rows:new Map(ledger.rows),calendars:new Map(ledger.calendars),days:new Map(ledger.days),
@@ -22816,9 +22827,10 @@
     const marker=global.localStorage.getItem(OWNED_TASK_FIXTURE);
     const db=await openOwnedTasks(false,true);
     try {
+      const settled=intent.operation==='restore-task-reward' ? await proveSettledRewardRecovery(db,fixture,marker,intent) : null;
       const tx=db.transaction(OWNED_TASK_STORES,'readwrite',{durability:'strict'});
       const store=tx.objectStore('meta');
-      const result=await withOwnedRecords(tx,(meta,rows,receipts,rewards,pending)=>{
+      const result=await withOwnedRecords(tx,(meta,rows,receipts,rewards,pending,registered)=>{
         const current=verifyOwnedSnapshot(collectionRecoveryContext(),meta,rows,receipts,rewards,intent.source?.revision);
         const legacy=ownedScoringSource(fixture,marker,meta,current.completionOrigins,current.ownedIds);
         const prior=current.journal.find(row=>row.type===OWNED_COLLECTION_RECOVERY && row.intent.actionId===intent.actionId);
@@ -22829,20 +22841,23 @@
         if (meta.mode!=='owned' || meta.generation!==intent.generation || meta.revision!==intent.expectedRevision)
           throw new Error('owned_collection_recovery_stale');
         if (stableJson(pending?.intent)!==stableJson(intent)) throw new Error('owned_collection_recovery_not_admitted');
+        const byId=new Map(rows.map(row=>[row.id,row]));
+        const effect=collectionRecoveryEffect(intent,byId,current.rewardLedger,current.recoverySource);
+        const restoredRewards=restoredCollectionRewards(effect);
         if (intent.operation==='reset-task-collection' || intent.operation==='restore-task-reward') {
           const state=rollbackLegacyState();
           const scoreFields=['matchups','gameHistory','goldLedger','seasonHistory'];
           const scoresPresent=scoreFields.some(key=>state[key]!=null && (!Array.isArray(state[key]) || state[key].length))
             || Object.keys(state.goldEconomy?.balances || {}).length;
-          if (scoresPresent
+          const preservesSettledHistory=intent.operation==='restore-task-reward' && scoresPresent && restoredRewards.length>0
+            && settled && stableJson(registered)===stableJson(settled.registered)
+            && registered.scoringZone===localCompletionTimeZone() && stableJson(settled.entries)===stableJson(ownedLegacyEvidence());
+          if ((scoresPresent && !preservesSettledHistory)
             || (intent.operation==='reset-task-collection' && (current.heldTasks.length || current.heldCompletions.length
               || legacy.some(row=>!current.ownedIds.includes(row.taskId)))))
             throw new Error('Use a verified detached rollback. This request requires independent recovery of held records or downstream scores.');
         }
-        const byId=new Map(rows.map(row=>[row.id,row]));
-        const effect=collectionRecoveryEffect(intent,byId,current.rewardLedger,current.recoverySource);
         store.delete(OWNED_COLLECTION_RECOVERY_INTENT);
-        const restoredRewards=restoredCollectionRewards(effect);
         for (const {value} of restoredRewards) {
           const evidence=current.recoverySource.metricEvidence.get(value.id);
           if (evidence?.metric.formula!=='calories') continue;
@@ -22866,7 +22881,7 @@
         store.put({...meta,initialGeneration:meta.initialGeneration ?? meta.generation,
           generation:receipt.nextGeneration,revision:receipt.revision});
         return {receipt,replayed:false};
-      },[store.get(OWNED_COLLECTION_RECOVERY_INTENT)]);
+      },[store.get(OWNED_COLLECTION_RECOVERY_INTENT),store.get(FULL_PROFILE_BACKUP+(intent.source?.checksum ?? ''))]);
       if (result.unchanged) return result;
       const verified=await readOwnedSnapshot(db,true);
       ownedScoringSource(fixture,marker,verified.meta,verified.completionOrigins,verified.ownedIds);
@@ -22874,6 +22889,23 @@
         throw new Error('owned_collection_recovery_readback_unverified');
       return {confirmedDurable:true,...result};
     } finally { db.close(); }
+  }
+
+  async function proveSettledRewardRecovery(db,fixture,marker,intent) {
+    const store=db.transaction('meta','readonly').objectStore('meta');
+    const registered=await requestPromise(store.get(FULL_PROFILE_BACKUP+intent.source.checksum));
+    if (!registered?.scoringEvidence || registered.generation!==intent.source.generation
+      || registered.revision!==intent.source.revision || registered.scoringZone!==localCompletionTimeZone()) return null;
+    const proof=await withOwnedRecords(db.transaction(OWNED_TASK_STORES,'readonly'),
+      (...records)=>verifyOwnedSnapshot(fixture,...records,intent.source.revision));
+    if (proof.meta.mode!=='owned' || proof.meta.revision!==intent.expectedRevision || proof.meta.generation!==intent.generation) return null;
+    const entries=ownedLegacyEvidence();
+    const legacy=ownedScoringSource(fixture,marker,proof.meta,proof.completionOrigins,proof.ownedIds);
+    const effect=collectionRecoveryEffect(intent,new Map(proof.rows.map(row=>[row.id,row])),proof.rewardLedger,proof.recoverySource);
+    const completions=[...legacy.filter(row=>!proof.ownedIds.includes(row.taskId)),...proof.completionRewards,
+      ...restoredCollectionRewards(effect).map(row=>row.value)];
+    if (await previewRecoveryFingerprint(recoveryScoringEvidence({...rollbackLegacyState(),completions}))!==registered.scoringEvidence) return null;
+    return {registered,entries};
   }
 
   function rollbackLegacyState() {
@@ -22892,6 +22924,15 @@
     core.readPendingHabitDeltas();
     core.readPendingPlayerEdits();
     return core.readTaskPointsStoredState();
+  }
+
+  function recoveryScoringEvidence(state) {
+    // A linked reward has its own earned value and settings evidence. Require
+    // the same complete effective profile outside Task rows before reusing
+    // existing settled results. Neither an unsealed export nor a match on
+    // the reward ID alone is evidence about the settled ledger.
+    const {tasks:_tasks,...scoringState}=state;
+    return stableJson(scoringState);
   }
 
   function verifyOwnedLegacyRewardEvidence(state, taskId, rewards, journal, ownedIds = [taskId]) {
@@ -22936,9 +22977,10 @@
         ...rewards.filter(row => !ids.has(row.id))]};
   }
 
-  function openRollbackDatabase({name, version}, stores) {
+  function openRollbackDatabase({name, version}, stores, hold) {
     return new Promise((resolve, reject) => {
-      const request = global.indexedDB.open(name, version);
+      const open=()=>global.indexedDB.open(name, version);
+      const request=hold ? core.withIsolatedProfileRecoveryWrite(hold,open) : open();
       let abandoned = false;
       request.onupgradeneeded = event => {
         if (!stores || abandoned || event.oldVersion !== 0) {
@@ -23032,10 +23074,10 @@
       completions:payload.expected.completions.length};
   }
 
-  async function prepareCompletionRollback(db, prior, expectedRevision, {freeze=true,fullProfile=false,nativeSource} = {}) {
+  async function prepareCompletionRollback(db, prior, expectedRevision, {freeze=true,fullProfile=false,nativeSource,automatic=false} = {}) {
     const {meta, rows, journal, completionRows} = prior;
     if (meta.mode==='profile-recovery') throw new Error('profile_recovery_resume_previous_request');
-    const fixture = ownedTaskContext(false,true,Boolean(nativeSource));
+    const fixture = ownedTaskContext(false,true,Boolean(nativeSource) && !automatic);
     const marker = global.localStorage.getItem(OWNED_TASK_FIXTURE);
     const currentLegacySource = ownedLegacyEvidence();
     if (meta.collection && !meta.detachedHandoff
@@ -23083,6 +23125,16 @@
       throw new Error('rollback_snapshot_roundtrip_unverified');
     const databases = await captureRollbackDatabases();
     const native=nativeSource ? await nativeProfileBackupIdentity(nativeSource,currentLegacySource,databases,canonical) : null;
+    const retained=[];
+    if (automatic && native) {
+      const slots=native.kind==='secondary' ? ['latest'] : ['latest','prev1','prev2','prev3'];
+      const entries=new Map(currentLegacySource);
+      for (const slot of slots) {
+        const present=native.kind==='rolling' ? entries.has('taskpoints_backup_'+slot)
+          : nativeProfileSlot(databases,native.kind,slot)!==undefined;
+        if (present) retained.push((await nativeProfileBackupIdentity(`${native.kind}:${slot}`,currentLegacySource,databases)).digest);
+      }
+    }
     const keys=freeze && meta.collection && meta.mode==='owned'
       ? await global.crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']) : null;
     const authority=keys ? {fixture,meta,rows,completionRows,actionId:global.crypto.randomUUID(),handoffVersion:3,destinationOriginVersion:1,
@@ -23102,6 +23154,8 @@
       ...(meta.completionEvidence ? {completionEvidenceVersion:1} : {}),
       ...(meta.completionTimeZone ? {completionTimeZone:meta.completionTimeZone} : {})});
     const checksum = await previewRecoveryFingerprint(payload);
+    const scoringEvidence=fullProfile ? await previewRecoveryFingerprint(recoveryScoringEvidence({...effective,
+      completions:[...effective.completions.filter(row=>!prior.ownedIds.includes(row.taskId)),...rewards]})) : undefined;
     if (stableJson(databases) !== stableJson(await captureRollbackDatabases()))
       throw new Error('rollback_legacy_database_changed');
 
@@ -23111,10 +23165,12 @@
     const tx = db.transaction(OWNED_TASK_STORES,freeze || fullProfile ? 'readwrite' : 'readonly',
       freeze || fullProfile ? {durability:'strict'} : {});
     const nativeKey=native ? NATIVE_PROFILE_BACKUP+native.digest : null;
+    const rotationKey=automatic && native ? NATIVE_PROFILE_ROTATION+native.kind : null;
     const metaStore=fullProfile ? tx.objectStore('meta') : null;
-    await withOwnedRecords(tx, (current,tasks,mutations,completions,existingNative) => {
+    let selected={...payload,checksum};
+    await withOwnedRecords(tx, (current,tasks,mutations,completions,existingNative,rotation) => {
       const receipts = ownedTaskJournal(mutations);
-      if (ownedTaskContext(false,true,Boolean(nativeSource)).id !== fixture.id || global.localStorage.getItem(OWNED_TASK_FIXTURE) !== marker
+      if (ownedTaskContext(false,true,Boolean(nativeSource) && !automatic).id !== fixture.id || global.localStorage.getItem(OWNED_TASK_FIXTURE) !== marker
         || stableJson(currentLegacySource) !== stableJson(ownedLegacyEvidence())
         || stableJson([meta, rows, journal, completionRows]) !== stableJson([current, tasks, receipts, completions])
         || (meta.mode === 'rollback-frozen' && meta.rollbackChecksum !== checksum))
@@ -23125,12 +23181,27 @@
       }
       if (freeze && meta.collection) tx.objectStore('meta').add({id:OWNED_COLLECTION_CHECKPOINT,checkpoint:{...payload,checksum},
         ...(signingKey ? {signingKey} : {})});
-      if (existingNative && existingNative.checkpoint?.checksum!==checksum) throw new Error('profile_recovery_native_archive_already_sealed');
-      if (fullProfile) metaStore.put({id:FULL_PROFILE_BACKUP+checksum,generation:meta.generation,revision:meta.revision});
-      if (native && !existingNative) metaStore.add({id:nativeKey,checkpoint:{...payload,checksum}});
-    },native ? [metaStore.get(nativeKey)] : []);
+      if (existingNative) {
+        if (!automatic && existingNative.checkpoint?.checksum!==checksum) throw new Error('profile_recovery_native_archive_already_sealed');
+        selected=existingNative.checkpoint;
+      }
+      if (fullProfile && !existingNative) metaStore.put({id:FULL_PROFILE_BACKUP+checksum,generation:meta.generation,revision:meta.revision,
+        scoringZone:localCompletionTimeZone(),scoringEvidence});
+      if (native && !existingNative) metaStore.add({id:nativeKey,checkpoint:selected});
+      if (rotationKey && !existingNative) {
+        const next=[];
+        for (const row of rotation?.archives || []) {
+          if (retained.includes(row.digest)) next.push(row);
+          else {
+            metaStore.delete(NATIVE_PROFILE_BACKUP+row.digest);
+            metaStore.delete(FULL_PROFILE_BACKUP+row.checksum);
+          }
+        }
+        metaStore.put({id:rotationKey,archives:[...next,{digest:native.digest,checksum}]});
+      }
+    },native ? [metaStore.get(nativeKey),...(rotationKey ? [metaStore.get(rotationKey)] : [])] : []);
     if (freeze && meta.collection) return readFrozenCollectionCheckpoint(db,{...meta,rollbackChecksum:checksum});
-    return {...payload, checksum};
+    return selected;
   }
 
   async function prepareIsolatedTaskCollectionPackage(freeze = false, fullProfile = false) {
@@ -23154,6 +23225,11 @@
   const fullProfilePlanKey=actionId=>FULL_PROFILE_RECOVERY+':'+actionId;
   const fullProfileEntries=()=>ownedLegacyEvidence().filter(([key])=>key!==ROLLBACK_HOLD);
 
+  function nativeProfileSlot(databases,kind,slot) {
+    const database=databases.find(db=>db.name===core.ISOLATED_NATIVE_BACKUP_DATABASES[kind]);
+    return database?.stores.find(store=>store.name==='snapshots')?.rows.find(row=>row.key===slot)?.value;
+  }
+
   async function nativeProfileBackupIdentity(source,entries,databases,canonical) {
     if (typeof source!=='string') throw new Error('profile_recovery_native_source_unverified');
     const [kind,slot,extra]=source.split(':');
@@ -23166,9 +23242,7 @@
       record=JSON.parse(rollingRaw ?? 'null');
       if (record?.storageKey===core.STORAGE_KEY && record.timestamp && record.summary) nativeState=record.state;
     } else {
-      const name=core.ISOLATED_NATIVE_BACKUP_DATABASES[kind];
-      const database=databases.find(db=>db.name===name);
-      record=database?.stores.find(store=>store.name==='snapshots')?.rows.find(row=>row.key===slot)?.value;
+      record=nativeProfileSlot(databases,kind,slot);
       if (record?.id===slot && typeof record.raw==='string' && record.rawHash && record.counts
         && (kind==='secondary' ? record.status==='passed_verification' && record.verifiedAtISO
           : record.schemaVersion===1 && record.createdAtISO)) {
@@ -23201,6 +23275,41 @@
     } finally {db.close();}
   }
 
+  const nativeBackupQueue=new Map();
+  let nativeBackupRunning=false;
+  function queueIsolatedNativeProfileBackup(source,raw) {
+    if (!core.isIsolatedTaskCollectionSelected?.() || !['secondary:latest','vault:latest','rolling:latest'].includes(source)) return;
+    try {
+      if (ownedTaskContext(false,true).automaticNativeBackups!==true) return;
+    } catch (_) {return;}
+    nativeBackupQueue.set(source,raw);
+    if (nativeBackupRunning) return;
+    nativeBackupRunning=true;
+    const drain=async()=>{
+      try {
+        for (const [next,expected] of nativeBackupQueue) {
+          nativeBackupQueue.delete(next);
+          await global.navigator.locks.request(OWNED_COMPLETION_ROLLBACK,async()=>{
+            if (global.localStorage.getItem(core.STORAGE_KEY)!==expected) return;
+            const db=await openOwnedTasks(false,true);
+            try {
+              const prior=await readOwnedSnapshot(db,true);
+              if (prior.meta.mode!=='owned' || prior.sourceDrift || global.localStorage.getItem(core.STORAGE_KEY)!==expected) return;
+              const checkpoint=await prepareCompletionRollback(db,prior,prior.meta.revision,
+                {freeze:false,fullProfile:true,nativeSource:next,automatic:true});
+              const store=db.transaction('meta','readonly').objectStore('meta');
+              const saved=await requestPromise(store.get(NATIVE_PROFILE_BACKUP+checkpoint.nativeSource.digest));
+              if (saved?.checkpoint?.checksum!==checkpoint.checksum) throw new Error('profile_recovery_native_archive_unverified');
+              await verifyIsolatedCollectionPackage(saved.checkpoint);
+            } finally {db.close();}
+          }).catch(error=>console.warn('Native full-profile sealing stopped:',error.message));
+        }
+      } finally {nativeBackupRunning=false;}
+    };
+    if (typeof global.requestIdleCallback==='function') global.requestIdleCallback(drain,{timeout:4000});
+    else global.setTimeout(drain,0);
+  }
+
   async function readIsolatedNativeProfileBackup(source) {
     requireDetachedRecoveryPage();
     if (!ownedTaskContext(false,true,true).taskCollection) throw new Error('profile_recovery_source_unverified');
@@ -23216,14 +23325,78 @@
     return checkpoint;
   }
 
-  async function startIsolatedNativeProfileRecovery(source,checksum) {
+  async function startIsolatedNativeProfileRecovery(source,checksum,historical=false) {
     const checkpoint=await readIsolatedNativeProfileBackup(source);
     if (checkpoint.checksum!==checksum) throw new Error('profile_recovery_native_source_changed');
-    return stageIsolatedFullProfileRecovery('restore-full-profile',checkpoint,source);
+    return stageIsolatedFullProfileRecovery(historical ? 'restore-historical-profile' : 'restore-full-profile',checkpoint,source);
+  }
+
+  async function resolveIsolatedLegacyProfileBackup(document,files) {
+    collectionRecoveryContext();
+    const {exportType,version,exportedAtISO,source,sourceTimestamp,state,aux,...unknown}=document || {};
+    const full=exportType==='taskpoints_full_backup' && version===2 && source===undefined && sourceTimestamp===undefined;
+    const emergency=exportType==='taskpoints_emergency_recovery_candidate' && version===undefined && aux===undefined
+      && typeof source==='string' && typeof sourceTimestamp==='string' && files===undefined;
+    if ((!full && !emergency) || !Array.isArray(state?.tasks) || !Array.isArray(state.completions)
+      || typeof exportedAtISO!=='string' || !Number.isFinite(Date.parse(exportedAtISO)) || Object.keys(unknown).length
+      || (aux!==undefined && (!aux || typeof aux!=='object' || Array.isArray(aux)
+        || Object.keys(aux).some(key=>!['taskpoints_notes_v1','tp_projects_v1'].includes(key) || typeof aux[key]!=='string'))))
+      throw new Error('profile_recovery_legacy_archive_unverified');
+    const db=await openOwnedTasks(false,true);
+    try {
+      const store=db.transaction('meta','readonly').objectStore('meta');
+      const range=global.IDBKeyRange.bound(NATIVE_PROFILE_BACKUP,NATIVE_PROFILE_BACKUP+'\uffff');
+      const sealed=await requestPromise(store.getAll(range));
+      const matches=[];
+      for (const {checkpoint} of sealed) {
+        await verifyIsolatedCollectionPackage(checkpoint);
+        const entries=new Map(checkpoint.currentLegacySource);
+        // V1 packages may expose the canonical shadow or the effective
+        // snapshot. Neither can supply a missing journal or backup sidecar.
+        if (stableJson(state)!==stableJson(checkpoint.snapshot)
+          && stableJson(state)!==stableJson(core.parseTaskPointsStorageJson(entries.get(core.STORAGE_KEY)))) continue;
+        if (Object.entries(aux || {}).some(([key,value])=>entries.get(key)!==value)) continue;
+        if (files!==undefined && !legacyProfileImagesMatch(state,files,checkpoint.databases)) continue;
+        matches.push(checkpoint);
+      }
+      if (matches.length!==1) throw new Error('profile_recovery_legacy_archive_unverified');
+      return matches[0];
+    } finally {db.close();}
+  }
+
+  function legacyProfileImagesMatch(state,files,databases) {
+    if (!Array.isArray(files)) return false;
+    const ids=new Set([state.youImageId,...(state.players || []).map(row=>row?.imageId)].filter(Boolean));
+    const images=databases.find(database=>database.name==='taskpoints')?.stores.find(store=>store.name==='images');
+    if (files.length!==ids.size) return false;
+    for (const {id,type,bytes} of files) {
+      if (!ids.delete(id)) return false;
+      const original=images?.rows.find(row=>row.key===id)?.blob;
+      if (!original || type!==original.type || bytes.length!==original.bytes.length
+        || bytes.some((value,index)=>value!==original.bytes[index])) return false;
+    }
+    return ids.size===0;
   }
 
   function profileDatabaseSchemas(databases) {
     return databases.map(({name,version,stores})=>({name,version,stores:stores.map(({name,keyPath})=>({name,keyPath}))}));
+  }
+
+  function historicalProfileDatabases(current, archived) {
+    const target=new Map(current.map(database=>[database.name,database]));
+    for (const database of archived) {
+      const live=target.get(database.name);
+      if (!live) {
+        target.set(database.name,database);
+        continue;
+      }
+      const byName=new Map(live.stores.map(store=>[store.name,store]));
+      if (database.version>live.version || database.stores.some(store=>!byName.has(store.name)
+        || byName.get(store.name).keyPath!==store.keyPath)) throw new Error('profile_recovery_database_schema_changed');
+      for (const store of database.stores) byName.set(store.name,store);
+      target.set(database.name,{...live,stores:[...byName.values()]});
+    }
+    return [...target.values()].sort((a,b)=>a.name.localeCompare(b.name));
   }
 
   function profileRecoveryHold(intent) {
@@ -23235,7 +23408,8 @@
     const fixture=nativeSource ? ownedTaskContext(false,true,true) : collectionRecoveryContext();
     if (!fixture.taskCollection) throw new Error('profile_recovery_source_unverified');
     const reset=operation==='reset-full-profile';
-    if (!reset && (operation!=='restore-full-profile' || checkpoint?.profileRecoveryVersion!==1))
+    const historical=operation==='restore-historical-profile';
+    if (!reset && ((!historical && operation!=='restore-full-profile') || checkpoint?.profileRecoveryVersion!==1))
       throw new Error('profile_recovery_requires_verified_backup');
     if (checkpoint) {
       checkpoint=clone(checkpoint);
@@ -23246,11 +23420,12 @@
       try {
         const storage=global.localStorage, marker=storage.getItem(OWNED_TASK_FIXTURE);
         const prior=await withOwnedRecords(db.transaction(OWNED_TASK_STORES,'readonly'),
-          (...records)=>verifyOwnedSnapshot(fixture,...records));
+          (...records)=>verifyOwnedSnapshot(fixture,...records,checkpoint?.revision));
         const {meta}=prior;
-        if (prior.sourceDrift || meta.mode!=='owned' || (reset && meta.detachedHandoff) || storage.getItem(ROLLBACK_HOLD)!==null)
+        const retiredHandoff=reset && Boolean(meta.detachedHandoff);
+        if (prior.sourceDrift || meta.mode!=='owned' || storage.getItem(ROLLBACK_HOLD)!==null)
           throw new Error('profile_recovery_source_unverified');
-        if (checkpoint && (checkpoint.generation!==meta.generation || !Number.isSafeInteger(checkpoint.revision)
+        if (checkpoint && (checkpoint.generation!==(historical ? prior.recoverySource?.generation : meta.generation) || !Number.isSafeInteger(checkpoint.revision)
           || checkpoint.revision<0 || checkpoint.revision>meta.revision)) throw new Error('profile_recovery_backup_lineage_unverified');
         if (reset && (prior.heldTasks.length || prior.heldCompletions.length))
           throw new Error('Use a verified detached rollback before resetting a profile with held Task or reward records.');
@@ -23264,7 +23439,7 @@
           [OWNED_TASK_SCORING,fixture.id]] : checkpoint.currentLegacySource);
         if (entries.has(ROLLBACK_HOLD) || entries.has(OWNED_TASK_FIXTURE) || entries.get(OWNED_TASK_SCORING)!==fixture.id)
           throw new Error('profile_recovery_source_unverified');
-        if (meta.detachedHandoff) {
+        if (meta.detachedHandoff && !reset) {
           const keys=[OWNED_COLLECTION_RESTORE_RECEIPT,OWNED_COLLECTION_DESTINATION,core.ISOLATED_ROLLBACK_TOMBSTONES_KEY,
             OWNED_COLLECTION_JOURNAL,OWNED_COLLECTION_ROLLBACK_JOURNAL];
           const current=new Map(before.entries);
@@ -23273,7 +23448,8 @@
         entries.set(core.ISOLATED_PROFILE_GENERATION_KEY,epoch);
         entries.set(GENERATION_KEY,epoch);
         const after={entries:[...entries].sort(([a],[b])=>a<b?-1:a>b?1:0),
-          databases:reset ? before.databases.map(database=>({...database,stores:database.stores.map(store=>({...store,rows:[]}))})) : checkpoint.databases};
+          databases:reset ? before.databases.map(database=>({...database,stores:database.stores.map(store=>({...store,rows:[]}))}))
+            : historical ? historicalProfileDatabases(before.databases,checkpoint.databases) : checkpoint.databases};
         const nextSchemas=new Map(profileDatabaseSchemas(after.databases).map(schema=>[schema.name,stableJson(schema)]));
         if (profileDatabaseSchemas(before.databases).some(schema=>nextSchemas.get(schema.name)!==stableJson(schema)))
           throw new Error('profile_recovery_database_schema_changed');
@@ -23286,8 +23462,12 @@
           if (checkpoint.revision<meta.revision) {
             const editable=new Set([...RESTORABLE_TASK_FIELDS,'updatedAtISO']);
             const changed=prior.journal.slice(checkpoint.revision);
-            if (changed.some(row=>row.type!=='isolated-task-update' || !row.before || !row.after
-              || Object.keys({...row.before,...row.after}).some(key=>!editable.has(key) && stableJson(row.before[key])!==stableJson(row.after[key])))
+            if (changed.some(row=>{
+              if (historical && row.type===OWNED_COLLECTION_RECOVERY
+                && ['restore-full-profile','restore-historical-profile','restore-task-fields'].includes(row.intent.operation)) return false;
+              return row.type!=='isolated-task-update' || !row.before || !row.after
+                || Object.keys({...row.before,...row.after}).some(key=>!editable.has(key) && stableJson(row.before[key])!==stableJson(row.after[key]));
+            })
               || ['gameHistory','matchups','currentSeason','seasonHistory','goldLedger','goldEconomy','scoringSettings']
                 .some(key=>stableJson(state[key])!==stableJson(current[key])))
               throw new Error('profile_recovery_newer_history_needs_review');
@@ -23297,14 +23477,15 @@
         const planDigest=await previewRecoveryFingerprint(evidence);
         if (stableJson(before.databases)!==stableJson(await captureRollbackDatabases())) throw new Error('profile_recovery_source_changed');
         const intent=collectionRecoveryIntent({operation,actionId,generation:meta.generation,expectedRevision:meta.revision,
-          profile:{epoch,shadow,planDigest}});
+          ...(historical ? {source:{generation:checkpoint.generation,revision:checkpoint.revision,checksum:checkpoint.checksum}} : {}),
+          profile:{epoch,shadow,planDigest,...(retiredHandoff ? {retiredHandoff:true} : {})}});
         const tx=db.transaction(OWNED_TASK_STORES,'readwrite',{durability:'strict'}),store=tx.objectStore('meta');
         await withOwnedRecords(tx,(current,tasks,mutations,rewards,registered,pending)=>{
           if (stableJson([current,tasks,ownedTaskJournal(mutations),rewards])!==stableJson([meta,prior.rows,prior.journal,prior.completionRows])
             || marker!==storage.getItem(OWNED_TASK_FIXTURE) || stableJson(before.entries)!==stableJson(fullProfileEntries())
             || storage.getItem(ROLLBACK_HOLD)!==null) throw new Error('profile_recovery_source_changed');
           if (pending?.generation===meta.generation) throw new Error('profile_recovery_resume_previous_request');
-          if (!reset && (!registered || registered.generation!==meta.generation || registered.revision!==checkpoint.revision
+          if (!reset && (!registered || registered.generation!==checkpoint.generation || registered.revision!==checkpoint.revision
             || stableJson(checkpoint.receipts)!==stableJson(prior.journal.slice(0,checkpoint.revision))))
             throw new Error('profile_recovery_backup_lineage_unverified');
           store.add({id:fullProfilePlanKey(actionId),intent,evidence});
@@ -23332,7 +23513,7 @@
   }
 
   async function writeProfileDatabase(database,hold) {
-    const db=await openRollbackDatabase(database,database.stores);
+    const db=await openRollbackDatabase(database,database.stores,hold);
     try {
       const tx=core.withIsolatedProfileRecoveryWrite(hold,()=>db.transaction(database.stores.map(store=>store.name),'readwrite',{durability:'strict'}));
       const done=transactionPromise(tx);
@@ -23414,17 +23595,17 @@
           for (const [name] of current) if (!target.has(name)) storage.removeItem(name);
           for (const [name,value] of after.entries) if (storage.getItem(name)!==value) storage.setItem(name,value);
           if (stableJson(fullProfileEntries())!==stableJson(after.entries)) throw new Error('profile_recovery_storage_readback_failed');
-        });
+        },intent.profile.retiredHandoff===true);
         const tx=db.transaction(OWNED_TASK_STORES,'readwrite',{durability:'strict'});
         const receipt=await withOwnedRecords(tx,(meta,rows,journal,rewards)=>{
-          const current=verifyOwnedSnapshot(fixture,meta,rows,journal,rewards);
+          const current=verifyOwnedSnapshot(fixture,meta,rows,journal,rewards,intent.source?.revision);
           if (storage.getItem(ROLLBACK_HOLD)!==hold || storage.getItem(OWNED_TASK_FIXTURE)!==marker
             || stableJson(fullProfileEntries())!==stableJson(after.entries)) throw new Error('profile_recovery_source_changed');
           if (existing) return existing;
           const heldMeta={...before.authority.meta,mode:'profile-recovery',profilePlan:actionId};
           if (stableJson([meta,rows,current.journal,rewards])!==stableJson([heldMeta,before.authority.rows,
             before.authority.journal,before.authority.completions])) throw new Error('profile_recovery_request_stale');
-          const effect=collectionRecoveryEffect(intent,new Map(rows.map(row=>[row.id,row])),current.rewardLedger);
+          const effect=collectionRecoveryEffect(intent,new Map(rows.map(row=>[row.id,row])),current.rewardLedger,current.recoverySource);
           const saved=collectionRecoveryReceipt(intent,effect,nowIso());
           for (const row of rows) {
             if (intent.operation==='reset-full-profile') tx.objectStore('tasks').delete(row.id);
@@ -23433,6 +23614,7 @@
           for (const row of effect.removedRewards) tx.objectStore('completions').delete(current.rewardRows.get(row.id).id);
           tx.objectStore('mutations').add(saved);
           const {profilePlan:_profilePlan,...released}=meta;
+          if (intent.profile.retiredHandoff) delete released.detachedHandoff;
           tx.objectStore('meta').put({...released,mode:'owned',initialGeneration:meta.initialGeneration ?? meta.generation,
             generation:saved.nextGeneration,revision:saved.revision,profileTransition:intent.profile});
           return saved;
@@ -23928,8 +24110,10 @@
     prepareIsolatedTaskCollectionPackage,
     startIsolatedFullProfileRecovery,
     captureIsolatedNativeProfileBackup,
+    queueIsolatedNativeProfileBackup,
     readIsolatedNativeProfileBackup,
     startIsolatedNativeProfileRecovery,
+    resolveIsolatedLegacyProfileBackup,
     readIsolatedFullProfileRecovery,
     resumeIsolatedFullProfileRecovery,
     verifyIsolatedCollectionPackage,

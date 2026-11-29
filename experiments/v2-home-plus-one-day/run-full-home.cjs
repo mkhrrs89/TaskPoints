@@ -7140,10 +7140,14 @@ test('V2 completion evidence allows intentional Log collisions, then refuses new
   assert.equal(correction.targetCalendar.day,award.calendar.day);
   const both=(await verifiedRewards(page)).filter(row=>[historical.id,award.completion.id].includes(row.id));
   assert.equal(both.length,2);
-  assert.equal((await scoresForMetricEvidence(page)).totals[quietDate],3+award.completion.points+historical.points);
+  const score=(await scoresForMetricEvidence(page)).totals[quietDate];
+  assert.equal(score,3+award.completion.points+historical.points);
   const today=await openScoringPage(context,'today.html');
   await assert.rejects(commitCompletion(today,await prepareCompletion(today,'today')),/owned_completion_already_awarded/);
 
+  // Wait for the acknowledged Log edit to reach the asynchronous Home score
+  // cache before checking that corrupt evidence causes no new writes.
+  await page.waitForFunction(expected=>localStorage.getItem('tpTodayScore')===expected,(Math.round(score*10)/10).toFixed(1));
   const original=await completionWriteEvidence(page);
   await page.evaluate(receipt=>new Promise((resolve,reject)=>{
     const request=indexedDB.open(TaskPointsStateRuntimeV2.DB_NAME);
@@ -7561,9 +7565,9 @@ test('V2 standalone concurrent legacy admissions keep one independent calorie en
 
 const collectionFixtureKey='taskpoints_isolated_task_fixture_v1';
 const collectionJournalKey='taskpoints_pending_task_mutations_v1';
-async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false}={}) {
+async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false}={}) {
   const result=await fixture(t,context);
-  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,marker,journalKey})=>{
+  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey})=>{
     const core=TaskPointsCore,snapshot=core.readTaskPointsStoredState();
     const reward=(id,taskId,title,points,completedAtISO='2026-11-16T17:00:00.000Z')=>
       ({id,taskId,title,points,completedAtISO,unknownReward:{keep:id}});
@@ -7620,10 +7624,11 @@ async function stageTaskCollection(t,context,{large=false,withMatchups=false,res
     localStorage.setItem(journalKey,JSON.stringify(journal));
     const fixture={id:crypto.randomUUID(),syntheticOnly:true,taskCollection:true,phase:'prepared',
       completionRead:true,completionWrite:true,completionControls:true,completionEvidence:true,taskCreate:true,weekControls:true,logControls:true};
+    if (automaticNativeBackups) fixture.automaticNativeBackups=true;
     localStorage.setItem('taskpoints_isolated_task_scoring_read_v1',fixture.id);
     localStorage.setItem(marker,JSON.stringify(fixture));
     return {fixture,journal};
-  },{quietDate,large,withMatchups,resettable,marker:collectionFixtureKey,journalKey:collectionJournalKey});
+  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey});
   return {...result,...seed};
 }
 const admitCollection=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.initializeIsolatedTaskCollection());
@@ -8436,13 +8441,162 @@ const profileImage=page=>page.evaluate(async()=>{
 });
 const fullProfileStatus=page=>page.locator('#collectionRecoveryStatus');
 
+test('Authoritative recovery reattaches a reward already reflected in the registered settled history',async t=>{
+  const {page,context}=await stageTaskCollection(t,undefined,{resettable:true});
+  await admitCollection(page);
+  await page.reload();
+  await waitCollectionHome(page);
+  const prepared=await page.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCompletion('home','alpha'));
+  const {receipt:earned}=await commitCompletion(page,prepared);
+  const write=history=>page.evaluate(history=>{
+    const core=TaskPointsCore,state=core.parseTaskPointsStorageJson(localStorage.getItem(core.STORAGE_KEY));
+    return core.runWithVerifiedTaskScoring(()=>core.writeTaskPointsStoredState({...state,...history}));
+  },history);
+  const history={gameHistory:[{id:'settled-game',dateKey:quietDate,playerId:'YOU',score:earned.completion.points}],
+    matchups:[{id:'settled-matchup',dateKey:quietDate,playerAId:'YOU',playerBId:'SYN',scoreA:earned.completion.points,scoreB:3,
+      goldOutcome:{settled:true,winnerId:'YOU',adjustmentRevision:0}}],
+    seasonHistory:[{id:'settled-season'}],goldLedger:[{id:'settled-opening',type:'opening_balance',dateKey:quietDate,playerId:'YOU',amount:3,balanceAfter:3}],
+    goldEconomy:{version:1,launchDateKey:quietDate,balances:{YOU:3}}};
+  await write(history);
+  await settleRollbackSourceMirror(page);
+  const archive=await page.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(false,true));
+  const log=await openScoringPage(context,'log.html');
+  await deleteLogEntry(log,earned.completion.id);
+  await waitHistory(page,1);
+  await log.close();
+  await write(history);
+  const snapshot=await canonicalSnapshot(page);
+  const intent=await recoveryPrepare(page,'restore-task-reward',archive);
+  const result=await recoveryCommit(page,intent);
+  assert.equal(result.confirmedDurable,true);
+  assert.deepEqual((await verifiedRewards(page)).filter(row=>row.id===earned.completion.id),[earned.completion]);
+  for (const key of Object.keys(history)) assert.deepEqual((await canonicalSnapshot(page))[key],snapshot[key],key);
+  assert.deepEqual((await recoveryCommit(page,intent)).receipt,result.receipt);
+});
+
+test('Native recovery automatically seals the verified-secondary writer without blocking its own acknowledgement',async t=>{
+  const {page,context}=await stageTaskCollection(t,undefined,{resettable:true,automaticNativeBackups:true});
+  await admitCollection(page);
+  const loader=await rollbackLoader(context);
+  const archive=async caption=>{
+    const until=Date.now()+12000;
+    do {
+      try {
+        const checkpoint=await loader.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedNativeProfileBackup('secondary:latest'));
+        if (checkpoint.snapshot.syntheticNativeCaption===caption) return checkpoint;
+      } catch (_) { /* The native writer may still be promoting its copy. */ }
+      await new Promise(resolve=>setTimeout(resolve,30));
+    } while (Date.now()<until);
+    assert.fail('Expected a verified automatic companion for '+caption);
+  };
+  // A native writer has to publish a new copy after ownership is sealed.
+  await page.evaluate(async()=>{
+    const core=TaskPointsCore,state=core.parseTaskPointsStorageJson(localStorage.getItem(core.STORAGE_KEY));
+    core.writeTaskPointsStoredState({...state,syntheticNativeCaption:'automatic seal'});
+    core.queuePhase5CVerifiedSecondaryWrite();
+    await core.flushPhase5CVerifiedSecondaryWrites();
+  });
+  const first=await archive('automatic seal');
+  // Rotation keeps the current native companion and releases only the old
+  // automatic registration after the replacement has been verified.
+  await page.evaluate(async()=>{
+    const core=TaskPointsCore,state=core.parseTaskPointsStorageJson(localStorage.getItem(core.STORAGE_KEY));
+    core.writeTaskPointsStoredState({...state,syntheticNativeCaption:'rotated seal'});
+    core.queuePhase5CVerifiedSecondaryWrite();
+    await core.flushPhase5CVerifiedSecondaryWrites();
+  });
+  assert.notEqual(first.checksum,(await archive('rotated seal')).checksum);
+  await assert.rejects(fullProfileWrite(page,'restore-full-profile',first),/backup_lineage_unverified/);
+  assert.equal((await owned(page)).meta.mode,'owned');
+});
+
+test('Native recovery automatically seals the actual safety vault writer',async t=>{
+  const {page,context}=await stageTaskCollection(t,undefined,{large:true,automaticNativeBackups:true});
+  await admitCollection(page);
+  const settings=await openScoringPage(context,'settings.html');
+  await settings.evaluate(()=>TaskPointsCore.flushTaskPointsSafetyVault());
+  const loader=await rollbackLoader(context);
+  const until=Date.now()+12000;
+  let archived;
+  do {
+    try {archived=await loader.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedNativeProfileBackup('vault:latest'));}
+    catch (_) {await new Promise(resolve=>setTimeout(resolve,50));}
+  } while (!archived && Date.now()<until);
+  assert.equal(archived?.nativeSource.kind,'vault',JSON.stringify(await settings.evaluate(()=>TaskPointsCore.getTaskPointsDataLossGuardStatus())));
+  assert.equal(archived.completions.length,454);
+  assert.equal((await owned(page)).meta.mode,'owned');
+});
+
+test('Authoritative recovery restores a registered ancestor across generations and retains newer sidecar schemas',async t=>{
+  const {page,context}=await stageTaskCollection(t,undefined,{resettable:true});
+  await admitCollection(page);
+  await page.reload();
+  await waitCollectionHome(page);
+  const updateSidecar=(page,version)=>page.evaluate(version=>new Promise((resolve,reject)=>{
+    const request=indexedDB.open('synthetic-versioned-profile-sidecar',version);
+    request.onupgradeneeded=()=>request.result.createObjectStore(version===1 ? 'original' : 'added');
+    request.onerror=()=>reject(request.error);
+    request.onsuccess=()=>{
+      const db=request.result,tx=db.transaction(Array.from(db.objectStoreNames),'readwrite');
+      tx.objectStore('original').put({bytes:version},'old');
+      if (version===2) tx.objectStore('added').put({unknown:'preserve'},'new');
+      tx.oncomplete=()=>{db.close();resolve();};tx.onabort=()=>{db.close();reject(tx.error);};
+    };
+  }),version);
+  await updateSidecar(page,1);
+  await settleRollbackSourceMirror(page);
+  const archive=await page.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(false,true));
+  const loader=await rollbackLoader(context);
+  await fullProfileResume(loader,await fullProfileWrite(page,'restore-full-profile',archive));
+  const newer=await openScoringPage(context,'index.html');
+  await waitCollectionHome(newer);
+  await updateSidecar(newer,2);
+  await settleRollbackSourceMirror(newer);
+  await assert.rejects(fullProfileWrite(newer,'restore-full-profile',archive),/backup_lineage_unverified/);
+  const action=await fullProfileWrite(newer,'restore-historical-profile',archive);
+  const blocked=await newer.evaluate(()=>new Promise(resolve=>{
+    const request=indexedDB.open('synthetic-versioned-profile-sidecar',3);
+    request.onsuccess=()=>{request.result.close();resolve('unexpected upgrade');};
+    request.onerror=()=>resolve(request.error.name);
+  }));
+  assert.equal(blocked,'AbortError');
+  const finished=await fullProfileResume(loader,action);
+  assert.equal(finished.receipt.intent.source.generation,archive.generation);
+  const reopened=await openScoringPage(context,'index.html');
+  const latest=await owned(reopened);
+  assert.equal(latest.sourceDrift,false);
+  assert.notEqual(latest.meta.generation,archive.generation);
+  const after=await reopened.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(false,true));
+  const db=after.databases.find(row=>row.name==='synthetic-versioned-profile-sidecar');
+  assert.equal(db.version,2);
+  assert.deepEqual(Object.fromEntries(db.stores.map(store=>[store.name,store.rows[0].value])),
+    {original:{bytes:1},added:{unknown:'preserve'}});
+  // Storage's browser-native named-property setter bypasses setItem hooks.
+  // The authority must detect the resulting shadow conflict before a write.
+  const changed=await newer.evaluate(()=>{
+    const core=TaskPointsCore,state=core.parseTaskPointsStorageJson(localStorage.getItem(core.STORAGE_KEY));
+    state.tasks.find(row=>row.id==='alpha').title='Synthetic obsolete named-property write';
+    localStorage[core.STORAGE_KEY]=core.serializeTaskPointsStoredState(state);
+    return localStorage.getItem(core.STORAGE_KEY);
+  });
+  await assert.rejects(fullProfileWrite(reopened,'reset-full-profile'),/source_unverified/);
+  const blockedOwner=await owned(reopened);
+  assert.equal(blockedOwner.sourceDrift,true);
+  assert.deepEqual(blockedOwner.rows,latest.rows);
+  assert.equal(await reopened.evaluate(()=>localStorage.getItem(TaskPointsCore.STORAGE_KEY)),changed);
+});
+
 test('Native recovery seals the real verified secondary and restores through its recovery page',async t=>{
   const profile=await completionProfile(t);
   const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true});
   await admitCollection(page);
   await page.reload();
   await waitCollectionHome(page);
-  await page.evaluate(()=>localStorage.setItem('native-profile-sidecar','sealed value'));
+  await page.evaluate(()=>{
+    const core=TaskPointsCore,state=core.parseTaskPointsStorageJson(localStorage.getItem(core.STORAGE_KEY));
+    core.writeTaskPointsStoredState({...state,youImageId:'synthetic-image'});
+    localStorage.setItem('native-profile-sidecar','sealed value');
+  });
   await settleRollbackSourceMirror(page);
   const secondary=await openScoringPage(context,'verified_secondary_restore.html');
   await secondary.locator('#reviewSealedSecondary').click();
@@ -8454,6 +8608,11 @@ test('Native recovery seals the real verified secondary and restores through its
   await settings.locator('#applyNativeRecovery').click();
   await fullProfileStatus(settings).getByText('Native copy and full-profile checkpoint verified.').waitFor();
   const checkpoint=await settings.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedNativeProfileBackup('secondary:latest'));
+  const legacy={exportType:'taskpoints_full_backup',version:2,exportedAtISO:'2026-11-18T17:00:00.000Z',state:checkpoint.snapshot};
+  assert.equal((await page.evaluate(legacy=>TaskPointsStateRuntimeV2.resolveIsolatedLegacyProfileBackup(legacy),legacy)).checksum,
+    checkpoint.checksum);
+  await assert.rejects(page.evaluate(legacy=>TaskPointsStateRuntimeV2.resolveIsolatedLegacyProfileBackup({
+    ...legacy,state:{...legacy.state,notes:'synthetic lookalike'}}),legacy),/legacy_archive_unverified/);
   await page.evaluate(async()=>{
     localStorage.setItem('native-profile-sidecar','newer evidence');
     await TaskPointsCore.saveImageBlob('synthetic-image',new Blob([new Uint8Array([7])],{type:'image/png'}));
@@ -8495,6 +8654,20 @@ test('Native recovery seals the real verified secondary and restores through its
   const verified=await owned(home);
   assert.equal(verified.meta.revision,checkpoint.revision+2);
   assert.equal(collectionTask(verified,'alpha').title,'Synthetic title newer than the native archive');
+  await assert.rejects(home.evaluate(legacy=>TaskPointsStateRuntimeV2.resolveIsolatedLegacyProfileBackup(legacy,
+    [{id:'synthetic-image',type:'image/png',bytes:[0,1]}]),legacy),/legacy_archive_unverified/);
+  const zip=await home.evaluate(async legacy=>Array.from(new Uint8Array(await (await buildZipBlobFallback([
+    {path:'manifest.json',blob:new Blob([JSON.stringify(legacy)])},
+    {path:'images/synthetic-image.png',blob:new Blob([new Uint8Array([0,17,254,255])],{type:'image/png'})}
+  ])).arrayBuffer())),legacy);
+  await assert.rejects(home.evaluate(bytes=>readZipEntriesFallback(Uint8Array.from(bytes.slice(0,-22)).buffer,true),zip),
+    /Zip directory is incomplete/);
+  await settleRollbackSourceMirror(home);
+  allowRecoveryDialogs(home);
+  await home.locator('#importInput').setInputFiles({name:'sealed-legacy.zip',mimeType:'application/zip',buffer:Buffer.from(zip)});
+  await home.waitForURL(/rollback\.html\?profile=/);
+  await fullProfileStatus(home).getByText('Full profile verified.').waitFor();
+  assert.deepEqual(await profileImage(home),[0,17,254,255]);
 });
 
 test('Native recovery seals rolling and vault formats and recreates a missing supported image database',async t=>{
@@ -8662,6 +8835,15 @@ test('Off-origin recovery binds one archive to one origin and restores a readmit
   const recovered=await openScoringPage(restarted,'index.html',otherOrigin);
   await waitCollectionHome(recovered);
   assert.equal((await owned(recovered)).sourceDrift,false);
+  const resetAction=await fullProfileWrite(recovered,'reset-full-profile');
+  const reset=await fullProfileResume(loader,resetAction);
+  assert.equal(reset.receipt.intent.profile.retiredHandoff,true);
+  const afterReset=await openScoringPage(restarted,'index.html',otherOrigin);
+  const retired=await owned(afterReset);
+  assert.deepEqual(retired.tasks,[]);
+  assert.deepEqual(await verifiedRewards(afterReset),[]);
+  assert.ok(retired.permanentIds.includes(task.id));
+  assert.equal(retired.sourceDrift,false);
   assert.equal((await owned(page)).meta.mode,'rollback-frozen');
   const archived=await page.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));
   assert.equal(archived.checksum,checkpoint.checksum);

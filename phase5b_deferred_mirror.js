@@ -282,6 +282,7 @@
         phase5cHomeNativeRevision: promotion.revision || '',
         phase5cHomeNativeLastError: null
       });
+      if (current) global.TaskPointsStateRuntimeV2?.queueIsolatedNativeProfileBackup?.('secondary:latest',raw);
       return true;
     } catch (error) {
       status({
