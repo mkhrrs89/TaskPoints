@@ -528,7 +528,14 @@
         tasks.push(clone(patch));
       }
     }
-    state.tasks = tasks;
+    const created=record.detachedEvidence?.events.filter(event=>event.operation==='create' && !retired.has(event.taskId));
+    if (created?.length) {
+      const ids=new Set(created.map(event=>event.taskId));
+      const rows=new Map(tasks.filter(row=>ids.has(row.id)).map(row=>[row.id,row]));
+      state.tasks=[...created.slice().reverse().map(event=>rows.get(event.taskId)).filter(Boolean),...tasks.filter(row=>!ids.has(row.id))];
+    } else {
+      state.tasks = tasks;
+    }
 
     const deleteIds = new Set(record.completionDeletes.map(String));
     const completions = (Array.isArray(state.completions) ? state.completions : [])

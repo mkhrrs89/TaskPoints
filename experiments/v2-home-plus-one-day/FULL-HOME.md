@@ -966,13 +966,34 @@ and one TODO on both commits.
   writes. The separate localStorage hold and generation fence participating
   writers while recovery replaces and verifies the stores. The loader can
   resume a partially applied operation or release an already-committed one.
-- [ ] Native verified-secondary, emergency, vault, manual and rolling V1
-  copies still lack the full-profile inventory and registered Task lineage
-  needed for this transition. General legacy JSON/ZIP files, schema-changing
-  imports and full-profile recovery after a detached V1 readmission remain
-  held. Reset with ambiguous held rows still requires individual review.
-  Reward merges that require changes to persisted Game, Matchup, Season or
-  Gold history and unsupported historical metric evidence remain held.
+- [x] Settings can seal a full-profile checkpoint with a matching native
+  verified-secondary, vault or rolling slot. This captures the full profile
+  at the time of sealing. It verifies the native snapshot against the current
+  canonical V1 copy, then records its identity and the exact checkpoint in
+  the V2 authority database. The native copy stays intact. Verified-secondary
+  and Emergency Data Recovery can open these checkpoints using the same
+  full-profile loader and confirmation. An unsealed copy or a changed slot
+  cannot authorize recovery. The browser test uses the actual verified-secondary
+  writer and native-format fixtures for vault and rolling copies.
+- [x] A registered ancestor can restore an older profile while preserving
+  the latest V2 Task edits. The journal prefix must match exactly, the Task
+  shadow and stored scoring history must agree, and newer V2 receipts may
+  only have changed title, importance, tags or configured points. Native
+  recovery from before a later title edit preserves that title. Newer
+  completion, schedule, deletion or generation changes still require review.
+- [x] Full-profile replacement works after signed detached readmission when
+  the local Task journal, destination identity, restore receipt and deletion
+  evidence match. A missing supported database can be recreated from the
+  exact registered schema. The loader retains the hold if records cannot be
+  written and can finish with the same checkpoint after restart. Stale
+  participating storage aliases also refuse IndexedDB database deletion.
+- [ ] Automatic full-profile capture by native writers, old native copies
+  without a matching seal, general legacy JSON/ZIP, version-changing or
+  removed databases, and Reset All after detached readmission remain open.
+  Reset with ambiguous held rows still requires individual review. Reward
+  merges that would affect persisted Game, Matchup, Season or Gold history
+  still refuse. Existing score and ledger records remain intact, including
+  when there is sufficient evidence to recover the original earned reward.
 - [ ] In-place recovery preserves newer independent V1 data, including the
   tested Notes edit. The detached handoff below narrows the remaining 5C work
   to unsupported V1 edits and live backups. Physical iPhone and old-client
@@ -1025,26 +1046,53 @@ and one TODO on both commits.
   the same path. A stale Calories draft cannot add a second entry after Home
   completes the linked Task. A second detached V1 rollback keeps the
   permanent deletion and restores the surviving historical reward once.
+- [x] Home and Week Add Task record the original UUID and Task at the same
+  V1 journal write as creation in a detached profile. A quota failure before
+  that write leaves an intent the original submission can retry. A Task created and permanently
+  deleted without ever earning points retains its retirement at readmission.
 - [ ] Untagged changes to linked rewards or a Task missing without deletion
   evidence still stop readmission. So do incomplete pending actions,
   conflicting snapshots, unsupported historical metrics and ambiguous Trash
-  lineage. A new Task that passed through a verified award and Log deletion
-  can be retired before readmission. A new Task permanently deleted without
-  verifiable creation evidence remains held. Earlier checkpoints
+  lineage. A new Task permanently deleted without verifiable creation
+  evidence remains held. Earlier checkpoints
   lack the new journal evidence and retain their original rules.
-- [ ] An off-origin live backup lacks proof that the source has released
-  ownership and that the destination can accept its generation. The signed
-  path continues to require a frozen source. A future off-origin profile
-  transfer must prove the source is durably frozen at the package's exact
-  generation and revision, bind a single signed authorization to the complete
-  archive and a verified destination identity, and issue a successor generation
-  only after the destination checks both stores. An authorized source stays
-  frozen. Physical iPhone and
-  uninstrumented old-client handoff still need separate qualification.
+- [x] Two distinct loopback origins verified the frozen-source handoff. The
+  source signs the exact archive checksum, destination origin and random
+  profile ID. Its durable checkpoint authorizes one destination and remains
+  frozen. A copy at the other origin with the same ID cannot use the grant.
+  Source writes remain fenced once the handoff is authorized. The destination
+  checks both stores and issues a verified successor generation. A retry
+  after a source seal quota failure or a destination restart returns the
+  same authorization or the same successor receipt, respectively.
+- [ ] Profiles that still have live ownership cannot authorize their old
+  off-origin backups. Supporting a lost or inaccessible source requires an
+  independently verified authority-release mechanism. Physical iPhone
+  handoff and uninstrumented old-client qualification remain separate.
 
-Package 5B still needs native recovery lineage, downstream persisted score
-repairs, schema-changing and detached-profile imports, and qualification of
-remaining raw writers. M02's production status is unchanged.
+**Remaining M02 work**
+
+1. Capture full-profile lineage with native backup writers and qualify
+   historical and legacy manual imports with sufficient evidence.
+2. Verify intended rewind across Task generations, schema upgrades and Reset
+   All after detached readmission. Keep unsupported records and restore
+   evidence available for review.
+3. Recover rewards that affect settled Game, Matchup, Season and Gold
+   history only once their original transaction relationships and V1 rules
+   can be verified. Qualify the remaining storage aliases and sidecars,
+   including direct property writes outside the checked storage methods.
+4. Establish a way to prove authority release for off-origin archives when
+   the source profile cannot be reached. Keep ambiguous archives held.
+5. Qualify the controlled handoff in the existing iPhone Home Screen storage
+   and the old-client transition procedure before approving real-data use.
+
+Against `3e48f3f5`, the baseline passed 38 of 38 scoped Chromium tests
+and the final candidate passed 41 of 41. Earlier candidate runs hit one
+rollback source conflict and a mobile Work test focus race. The focused
+test passed on both revisions. The test now waits for the editor focus
+and verifies both input values before Save. The rollback and scoring
+assertions are unchanged. The 19 component tests and 47 focused contracts
+passed. The 1,759-test Main, Gold, journal, recovery and V2 batch matched
+the baseline with 1,732 passes, 26 failures and one TODO.
 
 Against `eb2c04b7`, the candidate passed all 38 scoped browser tests. The
 baseline passed 35 of 36, and the source-mirror verification failure passed

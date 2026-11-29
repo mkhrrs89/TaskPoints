@@ -176,16 +176,16 @@
       });
     }
 
-    async function openExistingShadowDb() {
+    async function openExistingRecoveryDb(name) {
       if (!window.indexedDB) return null;
       if (typeof indexedDB.databases === 'function') {
         try {
           const databases = await indexedDB.databases();
-          if (!databases.some((entry) => entry?.name === SHADOW_DB)) return null;
+          if (!databases.some((entry) => entry?.name === name)) return null;
         } catch (_) {}
       }
       return new Promise((resolve, reject) => {
-        const request = indexedDB.open(SHADOW_DB);
+        const request = indexedDB.open(name);
         let created = false;
         request.onupgradeneeded = () => { created = true; try { request.transaction?.abort(); } catch (_) {} };
         request.onsuccess = () => {
@@ -198,7 +198,7 @@
     }
 
     async function scanIndexedDbCandidates() {
-      const db = await openExistingShadowDb();
+      const db = await openExistingRecoveryDb(SHADOW_DB);
       if (!db) return;
       try {
         if (db.objectStoreNames.contains('metadata')) {
@@ -249,6 +249,29 @@
       }
     }
 
+    function isolatedNativeReview() {
+      return window.isTaskPointsCollectionRecoveryHeld?.()
+        && location.pathname === '/experiments/v2-home-plus-one-day/full/emergency_recovery.html'
+        && window.__TASKPOINTS_OWNED_TASK_SYNTHETIC__ === true;
+    }
+
+    async function scanNativeVaultCandidates() {
+      const db = await openExistingRecoveryDb('taskpoints_safety_vault_v1');
+      if (!db) return;
+      try {
+        if (!db.objectStoreNames.contains('snapshots')) return;
+        const tx = db.transaction('snapshots', 'readonly'), finished = transactionDone(tx);
+        const records = await requestResult(tx.objectStore('snapshots').getAll());
+        await finished;
+        for (const record of records) {
+          if (!['latest','prev1','prev2','prev3'].includes(record.id)) continue;
+          addCandidate({id:`vault-${record.id}`,source:`Safety vault — ${record.id}`,kind:'vault',
+            nativeSource:`vault:${record.id}`,timestamp:record.createdAtISO,reason:record.reason,
+            state:parseStoredRaw(record.raw)});
+        }
+      } finally { db.close(); }
+    }
+
     function escapeHtml(value) {
       return String(value ?? '').replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
     }
@@ -280,6 +303,8 @@
       }
 
       candidates.forEach((candidate) => {
+        const nativeSource=candidate.nativeSource || (candidate.kind==='rolling-backup'
+          ? 'rolling:'+candidate.slotKey.slice('taskpoints_backup_'.length) : null);
         const recommended = best?.id === candidate.id;
         const card = document.createElement('article');
         card.className = `candidate${recommended ? ' recommended' : ''}`;
@@ -304,6 +329,8 @@
             ${candidate.id !== 'current-mirror' && candidate.counts.majorTotal > 0
               ? `<button type="button" class="btn btn-teal btn-toolbar" data-restore="${escapeHtml(candidate.id)}">Restore this copy</button>`
               : ''}
+            ${nativeSource && isolatedNativeReview()
+              ? `<a class="btn btn-teal btn-toolbar" href="rollback.html?native=${encodeURIComponent(nativeSource)}">Review sealed checkpoint</a>` : ''}
           </div>`;
         list.appendChild(card);
       });
@@ -431,6 +458,9 @@
       const errors = [];
       try { scanLocalCandidates(); } catch (error) { errors.push(`Local scan: ${error?.message || error}`); }
       try { await scanIndexedDbCandidates(); } catch (error) { errors.push(`IndexedDB scan: ${error?.message || error}`); }
+      if (isolatedNativeReview()) {
+        try { await scanNativeVaultCandidates(); } catch (error) { errors.push(`Vault scan: ${error?.message || error}`); }
+      }
       renderCandidates();
       renderDiagnostic(errors);
       const candidates = sortedCandidates();

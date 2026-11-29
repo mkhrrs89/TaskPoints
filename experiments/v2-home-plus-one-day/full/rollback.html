@@ -26,6 +26,21 @@
       <button id="resumeProfileRecovery" type="button">Resume full-profile recovery</button>
       <a id="openRecoveredHome" href="index.html" hidden>Open verified profile</a>
     </section>
+    <section id="nativeRecovery" hidden>
+      <label id="nativeSourceLabel" for="nativeSource">Native backup slot</label>
+      <select id="nativeSource">
+        <option value="secondary:latest">Verified secondary</option>
+        <option value="vault:latest">Latest vault copy</option>
+        <option value="vault:prev1">Previous vault copy 1</option>
+        <option value="vault:prev2">Previous vault copy 2</option>
+        <option value="vault:prev3">Previous vault copy 3</option>
+        <option value="rolling:latest">Latest rolling backup</option>
+        <option value="rolling:prev1">Previous rolling backup 1</option>
+        <option value="rolling:prev2">Previous rolling backup 2</option>
+        <option value="rolling:prev3">Previous rolling backup 3</option>
+      </select>
+      <button id="applyNativeRecovery" type="button">Seal full-profile checkpoint</button>
+    </section>
     <section id="forwardCollection" hidden>
       <button id="showDestinationCode" type="button">Show destination code</button>
       <output id="destinationCode" aria-live="polite"></output>

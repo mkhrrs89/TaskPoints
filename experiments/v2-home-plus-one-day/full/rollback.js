@@ -15,7 +15,43 @@
     return;
   }
   const resume=document.getElementById('resumeProfileRecovery');
-  const requested=new URL(window.location.href).searchParams.get('profile');
+  const params=new URL(window.location.href).searchParams;
+  const requested=params.get('profile');
+  const native=params.get('native');
+  if (!requested && (native || params.get('sealNative')==='1')) {
+    input.disabled=true;
+    document.getElementById('nativeRecovery').hidden=false;
+    const source=document.getElementById('nativeSource');
+    const apply=document.getElementById('applyNativeRecovery');
+    let verified;
+    if (native) {
+      source.value=native;
+      source.disabled=true;
+      apply.textContent='Restore verified native profile';
+      apply.disabled=true;
+      runtime.readIsolatedNativeProfileBackup(native).then(checkpoint=>{
+        verified=checkpoint;
+        status.textContent=`Verified native checkpoint at Task revision ${checkpoint.revision}.`;
+        apply.disabled=false;
+      }).catch(error=>{status.textContent=`Native recovery stopped. ${error.message}`;});
+    }
+    apply.addEventListener('click',async()=>{
+      if (native && !confirm(`Restore the full synthetic profile sealed with “${source.selectedOptions[0].textContent}”? Images and other storage will be restored. A verified pre-recovery checkpoint is retained.`)) return;
+      if (native && prompt('Final confirmation: type RESTORE in all capital letters.')!=='RESTORE') return;
+      apply.disabled=true;
+      try {
+        if (native) {
+          const id=await runtime.startIsolatedNativeProfileRecovery(native,verified.checksum);
+          window.location.replace('rollback.html?profile='+encodeURIComponent(id));
+        } else {
+          await runtime.captureIsolatedNativeProfileBackup(source.value);
+          status.textContent='Native copy and full-profile checkpoint verified.';
+        }
+      } catch (error) { status.textContent=`Native recovery stopped. ${error.message}`; }
+      finally {apply.disabled=false;}
+    });
+    return;
+  }
   Promise.resolve(requested || runtime.readIsolatedFullProfileRecovery()).then(actionId=>{
     if (!actionId) return;
     document.getElementById('profileRecovery').hidden=false;

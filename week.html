@@ -1369,6 +1369,10 @@ function deleteTask(id, rendered){
   t.deletedAt = nowISO;
   t.deletedFrom = 'WeekScreen';
   t.updatedAtISO = nowISO;
+  if (window.TaskPointsStateRuntimeV2?.usesIsolatedDetachedTaskEvidence?.()) {
+    try { TaskPointsCore.journalTaskMutation({task:t}); }
+    catch (error) { return alert(error.message); }
+  }
   st = saveMerged(st);
   state = st;
   renderAll(currentBaseDate);
@@ -1736,6 +1740,8 @@ async function addOwnedWeekTask(owner, fields) {
   } finally { weekAddWriting = false; }
 }
 
+let pendingDetachedWeekTask;
+let detachedWeekAddWriting=false;
 function addTask(){
   const title = $('titleInput').value.trim();
   if(!title) return alert('Enter a task name');
@@ -1782,6 +1788,23 @@ function addTask(){
     createdAtISO: new Date().toISOString(),
     postponedDays: 0
   };
+
+  const runtime=window.TaskPointsStateRuntimeV2;
+  if (runtime?.usesIsolatedDetachedTaskEvidence?.()) {
+    if (detachedWeekAddWriting) return;
+    const draft=JSON.stringify(fields);
+    if (pendingDetachedWeekTask?.draft!==draft) pendingDetachedWeekTask={draft,task};
+    detachedWeekAddWriting=true;
+    return runtime.runIsolatedDetachedTaskOperation({operation:'create',source:'week',created:pendingDetachedWeekTask.task})
+      .then(()=>{
+        invalidatePageStateCache();
+        state=saveMerged(load());
+        pendingDetachedWeekTask=null;
+        clearAddTaskForm();
+        renderAll(currentBaseDate);
+        closeAddTaskModal();
+      }).catch(error=>alert(error.message)).finally(()=>{detachedWeekAddWriting=false;});
+  }
 
   const st = load();
   st.tasks.unshift(task);

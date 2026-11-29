@@ -14724,6 +14724,8 @@ async function addOwnedHomeTask(owner, fields) {
   } finally { ownedAddTaskWriting = false; }
 }
 
+let pendingDetachedHomeTask;
+let detachedHomeAddWriting=false;
 function addTask(){
   const title = $('titleInput').value.trim();
   if(!title) return alert('Enter a task name');
@@ -14777,6 +14779,22 @@ const task = {
   postponedDays: 0
 };
 
+  const runtime=window.TaskPointsStateRuntimeV2;
+  if (runtime?.usesIsolatedDetachedTaskEvidence?.()) {
+    if (detachedHomeAddWriting) return;
+    const draft=JSON.stringify(fields);
+    if (pendingDetachedHomeTask?.draft!==draft) pendingDetachedHomeTask={draft,task};
+    detachedHomeAddWriting=true;
+    return runtime.runIsolatedDetachedTaskOperation({operation:'create',source:'home',created:pendingDetachedHomeTask.task})
+      .then(({after})=>{
+        if (!state.tasks.some(row=>row.id===after.id)) state.tasks.unshift(after);
+        save();
+        pendingDetachedHomeTask=null;
+        clearForm();
+        renderTasks();
+        closeAddTaskModal();
+      }).catch(error=>alert(error.message)).finally(()=>{detachedHomeAddWriting=false;});
+  }
 
   state.tasks.unshift(task);
 

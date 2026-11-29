@@ -420,7 +420,13 @@
   }
 
   async function initialize() {
-    if (global.isTaskPointsCollectionRecoveryHeld?.()) return reportCollectionHold();
+    if (global.isTaskPointsCollectionRecoveryHeld?.()) {
+      reportCollectionHold();
+      if (['localhost','127.0.0.1'].includes(global.location?.hostname)
+        && global.location.pathname==='/experiments/v2-home-plus-one-day/full/verified_secondary_restore.html'
+        && global.__TASKPOINTS_OWNED_TASK_SYNTHETIC__===true) $('reviewSealedSecondary').hidden=false;
+      return;
+    }
     try {
       const result = await validate();
       renderCounts(candidate.counts);

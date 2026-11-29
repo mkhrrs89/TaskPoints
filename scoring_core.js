@@ -12,6 +12,10 @@
   const ISOLATED_SCORING_KEY = 'taskpoints_isolated_task_scoring_read_v1';
   const ISOLATED_ROLLBACK_TOMBSTONES_KEY = 'taskpoints_isolated_rollback_tombstones_v1';
   const ISOLATED_PROFILE_GENERATION_KEY = 'taskpoints_isolated_profile_generation_v1';
+  const ISOLATED_PROFILE_HANDOFF_SOURCE_KEY = 'taskpoints_isolated_profile_handoff_source_v1';
+  const ISOLATED_NATIVE_BACKUP_DATABASES = Object.freeze({
+    secondary:'taskpoints_verified_secondary_v1',vault:'taskpoints_safety_vault_v1'
+  });
   const ISOLATED_RECOVERY_LOCK_KEY = 'taskpoints_recovery_write_lock_v1';
   const isolatedCompletionOrigin = ['localhost', '127.0.0.1'].includes(global.location?.hostname);
   const isolatedCompletionPage = isolatedCompletionOrigin &&
@@ -58,7 +62,8 @@
     if (!isolatedCompletionOrigin || checkedProfileWrite) return false;
     const storage=global.localStorage;
     const hold=storage.getItem(ISOLATED_RECOVERY_LOCK_KEY);
-    return storage.getItem(ISOLATED_PROFILE_GENERATION_KEY)!==profileGenerationAtOpen
+    return storage.getItem(ISOLATED_PROFILE_HANDOFF_SOURCE_KEY)!==null
+      || storage.getItem(ISOLATED_PROFILE_GENERATION_KEY)!==profileGenerationAtOpen
       || (hold?.includes('"isolatedFullProfile"') && JSON.parse(hold)?.isolatedFullProfile===true);
   }
 
@@ -106,6 +111,14 @@
       indexedDatabase.transaction=function collectionCheckedTransaction(stores,mode){
         if (this.name!=='taskpoints_state_v2' && mode==='readwrite' && isolatedProfileWriteBlocked()) throw refused();
         return transaction.apply(this,arguments);
+      };
+    }
+    const factory=global.IDBFactory?.prototype;
+    if (factory) {
+      const deleteDatabase=factory.deleteDatabase;
+      factory.deleteDatabase=function collectionCheckedDeleteDatabase(){
+        if (isolatedProfileWriteBlocked() || isIsolatedCollectionRecoveryHeld()) throw refused();
+        return deleteDatabase.apply(this,arguments);
       };
     }
   }
@@ -11785,6 +11798,8 @@ return Number(cappedScore.toFixed(1));
     normalizeCompletion,
     allowsIsolatedDetachedEvidence: () => isolatedCompletionPage && global.__TASKPOINTS_OWNED_TASK_SYNTHETIC__===true,
     ISOLATED_PROFILE_GENERATION_KEY,
+    ISOLATED_PROFILE_HANDOFF_SOURCE_KEY,
+    ISOLATED_NATIVE_BACKUP_DATABASES,
     withIsolatedProfileRecoveryWrite,
     isolatedTaskCollectionShadow,
     assertIsolatedCollectionJournalWrite,

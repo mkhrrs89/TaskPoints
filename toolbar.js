@@ -3472,7 +3472,7 @@ async function runCollectionRecovery(operation, checkpoint) {
     const reset=operation==='reset-full-profile';
     const message=reset
       ? 'Erase all active TaskPoints data in this synthetic profile, including Tasks, scores, settings and images? A verified pre-reset checkpoint is retained.'
-      : 'Restore the full synthetic profile, including scores, settings, images, journals and backups? A verified pre-import checkpoint is retained.';
+      : 'Restore the full synthetic profile, including scores, settings, images, journals and backups? Verified Task ownership is preserved and a pre-import checkpoint is retained.';
     if (!confirm(message)) return;
     const runtime=window.TaskPointsStateRuntimeV2;
     const id=await runtime.startIsolatedFullProfileRecovery(reset ? operation : 'restore-full-profile',checkpoint);
@@ -3534,6 +3534,9 @@ document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('[data-full-profile-export]').forEach(btn=>{
     btn.hidden=!window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.();
     btn.addEventListener('click',()=>downloadCollectionPackage(false,true));
+  });
+  document.querySelectorAll('[data-native-profile-backup]').forEach(link=>{
+    link.hidden=!window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.();
   });
   document.querySelectorAll('[data-collection-forward-key]').forEach(btn=>{
     btn.hidden=!window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.();
