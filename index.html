@@ -5596,6 +5596,8 @@ function save(savePath, extraOptions = {}) {
 
 
 function resetAll(){
+  if (window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.())
+    return window.runCollectionRecovery('reset-full-profile').catch(error=>alert(`Profile reset stopped. ${error.message}`));
   if (window.TaskPointsCore?.isIsolatedCollectionRecoveryHeld?.())
     return alert('Use a verified detached rollback before resetting this collection.');
   const msg = [

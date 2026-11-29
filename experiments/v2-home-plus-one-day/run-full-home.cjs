@@ -7914,11 +7914,11 @@ test('V2 collection holds malformed or conflicting source evidence before admiss
   await assert.rejects(settings.evaluate(()=>applyImportedState({})),/verified detached rollback/);
   await assert.rejects(settings.evaluate(()=>importBackupZip(null)),/verified detached rollback/);
   for (const [view,func] of [[page,'resetAll'],[settings,'handleSettingsReset'],[settings,'handleMergeBackupFile']]) {
-    const reports=await view.evaluate(func=>{
+    const reports=await view.evaluate(async func=>{
       const messages=[];
-      const previous=window.alert;
-      try { window.alert=message=>messages.push(message); window[func]({target:{}}); }
-      finally { window.alert=previous; }
+      const {alert,confirm}=window;
+      try { window.alert=message=>messages.push(message);window.confirm=()=>true;await window[func]({target:{}}); }
+      finally {Object.assign(window,{alert,confirm});}
       return messages;
     },func);
     assert.match(reports[0],/verified detached rollback/);
@@ -8343,7 +8343,13 @@ test('Authoritative recovery merges several verified deleted rewards atomically 
   const mood=await saveCreateForm(page);
   await putCreateForm(page,{title:'Sleep Score (86) — Rest 2',due:quietDate});
   const sleep=await saveCreateForm(page);
-  for (const id of ['alpha','bravo',mood,sleep]) {
+  await putCreateForm(page,{title:'Work Score (8) — Hours 4',due:quietDate});
+  const work=await saveCreateForm(page);
+  await putCreateForm(page,{title:'Calories (2200)',due:quietDate});
+  const calories=await saveCreateForm(page);
+  await putCreateForm(page,{title:'Calories (2350)',due:quietDate});
+  const secondCalories=await saveCreateForm(page);
+  for (const id of ['alpha','bravo',mood,sleep,work,calories,secondCalories]) {
     const request=await page.evaluate(id=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCompletion('home',id),id);
     earned.push((await commitCompletion(page,request)).receipt);
   }
@@ -8351,13 +8357,27 @@ test('Authoritative recovery merges several verified deleted rewards atomically 
   const checkpoint=await collectionBackup(page);
   const log=await openScoringPage(context,'log.html');
   for (const [index,{completion}] of earned.entries()) {
-    await deleteLogEntry(log,completion.id);
+    if (index<4) await deleteLogEntry(log,completion.id);
+    else await log.evaluate(id=>TaskPointsStateRuntimeV2.readIsolatedTaskScoring(proof=>proof.historyBasis(id))
+      .then(basis=>TaskPointsStateRuntimeV2.commitIsolatedTaskHistory({...basis,actionId:crypto.randomUUID(),
+        operation:'log-delete-completion',completionId:id,zone:Intl.DateTimeFormat().resolvedOptions().timeZone})),completion.id);
     await waitHistory(page,index+1);
   }
   const before=await owned(page);
   const rewards=await verifiedRewards(page);
   const intent=await recoveryPrepare(page,'restore-task-reward',checkpoint);
   assert.deepEqual(intent.rewardIds,earned.map(row=>row.completion.id).sort());
+  const extraCalorie=enabled=>page.evaluate(enabled=>{
+    const core=TaskPointsCore,state=core.parseTaskPointsStorageJson(localStorage.getItem(core.STORAGE_KEY));
+    state.completions=state.completions.filter(row=>row.id!=='competing-calorie');
+    if (enabled) state.completions.push({id:'competing-calorie',title:'Calories (1950)',points:2.5,
+      completedAtISO:'2026-11-18T17:00:00.000Z',source:'metric'});
+    core.writeTaskPointsStoredState(state);
+  },enabled);
+  await extraCalorie(true);
+  await assert.rejects(recoveryCommit(page,intent),/owned_metric_dependencies_unverified/);
+  assert.deepEqual(await verifiedRewards(page),rewards);
+  await extraCalorie(false);
   await page.evaluate(id=>{
     const add=IDBObjectStore.prototype.add;
     IDBObjectStore.prototype.add=function(row){
@@ -8379,6 +8399,187 @@ test('Authoritative recovery merges several verified deleted rewards atomically 
   const byId=rows=>[...rows].sort((a,b)=>a.id.localeCompare(b.id));
   assert.deepEqual(byId(await verifiedRewards(home)),byId(checkpoint.completions));
   assert.deepEqual((await owned(home)).tasks,before.tasks);
+  const bonus=await home.evaluate(rows=>TaskPointsCore.computeCalLogBonusPoints(rows,TaskPointsCore.readTaskPointsStoredState()),
+    (await verifiedRewards(home)).filter(row=>[calories,secondCalories].includes(row.taskId)));
+  assert.ok(bonus>0);
+  assert.equal(bonus,earned.at(-1).intent.metric.bonus.after);
+});
+
+const fullProfileWrite=(page,operation,checkpoint)=>page.evaluate(([operation,checkpoint])=>
+  TaskPointsStateRuntimeV2.startIsolatedFullProfileRecovery(operation,checkpoint),[operation,checkpoint]);
+const fullProfileResume=(page,action)=>page.evaluate(action=>TaskPointsStateRuntimeV2.resumeIsolatedFullProfileRecovery(action),action);
+const profileImage=page=>page.evaluate(async()=>{
+  const image=await TaskPointsCore.getImageBlob('synthetic-image');
+  return image && Array.from(new Uint8Array(await image.arrayBuffer()));
+});
+const fullProfileStatus=page=>page.locator('#collectionRecoveryStatus');
+
+test('Authoritative recovery full-profile JSON and ZIP restore raw storage, images and journals after an interrupted write',async t=>{
+  const profile=await completionProfile(t);
+  const {page,context,journal}=await stageTaskCollection(t,profile.context,{resettable:true});
+  await admitCollection(page);
+  await page.reload();
+  await waitCollectionHome(page);
+  await page.evaluate(([key,journal])=>{
+    localStorage.setItem(key,JSON.stringify(journal));
+    localStorage.setItem('synthetic_profile_sidecar','original profile evidence');
+    localStorage.setItem('taskpoints_backup_prev3','opaque synthetic backup');
+  },[collectionJournalKey,journal]);
+  const settings=await openScoringPage(context,'settings.html');
+  const exportReports=[];
+  allowRecoveryDialogs(settings,exportReports);
+  await settings.locator('#dataManagementSection > summary').click();
+  const backup=await readCollectionDownload(settings,settings.locator('[data-full-profile-export]'))
+    .catch(error=>assert.fail(`${error.message}\n${exportReports.join('\n')}`));
+  assert.equal(backup.profileRecoveryVersion,1);
+  assert.equal(new Map(backup.currentLegacySource).get(collectionJournalKey),JSON.stringify(journal));
+  const forged=await settings.evaluate(async backup=>{
+    const {checksum,...payload}=backup;
+    payload.currentLegacySource.find(([key])=>key==='synthetic_profile_sidecar')[1]='tampered synthetic profile';
+    const bytes=new TextEncoder().encode(JSON.stringify(payload));
+    const digest=await crypto.subtle.digest('SHA-256',bytes);
+    return {...payload,checksum:`sha256:${Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('')}:${bytes.length}`};
+  },backup);
+  await assert.rejects(fullProfileWrite(settings,'restore-full-profile',forged),/backup_lineage_unverified/);
+  const mutate=tab=>tab.evaluate(async()=>{
+    localStorage.setItem('synthetic_profile_sidecar','newer independent edit');
+    localStorage.setItem('synthetic_post_export_key','recoverable in pre-import checkpoint');
+    localStorage.setItem('taskpoints_backup_prev3','newer backup');
+    await TaskPointsCore.saveImageBlob('synthetic-image',new Blob([new Uint8Array([1,8,3])],{type:'image/png'}));
+  });
+  await mutate(settings);
+  assert.deepEqual(await profileImage(settings),[1,8,3]);
+  await context.addInitScript(()=>{
+    if (!location.pathname.endsWith('/rollback.html')) return;
+    const set=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(key,value){
+      if (key==='synthetic_profile_sidecar') throw new DOMException('Synthetic profile quota','QuotaExceededError');
+      return set.call(this,key,value);
+    };
+  });
+  allowRecoveryDialogs(page);
+  await page.locator('#importInput').setInputFiles({name:'full-profile.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(backup))});
+  await page.waitForURL(/rollback\.html\?profile=/);
+  await fullProfileStatus(page).getByText(/Synthetic profile quota/).waitFor();
+  const action=new URL(page.url()).searchParams.get('profile');
+  assert.deepEqual(await profileImage(page),[0,17,254,255]);
+  assert.equal(await page.evaluate(()=>localStorage.getItem('synthetic_profile_sidecar')),'newer independent edit');
+  await assert.rejects(settings.evaluate(()=>localStorage.setItem('stale_sidecar','unsafe')),/verified detached rollback/);
+  await assert.rejects(settings.evaluate(()=>TaskPointsCore.saveImageBlob('synthetic-image',new Blob(['stale']))),/verified detached rollback/);
+  await assert.rejects(fullProfileWrite(settings,'restore-full-profile',backup),/recovery/);
+  assert.equal(await page.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery()),action);
+  // Chromium can restore the previous query URL on launch. Close it to test
+  // discovery and manual resumption from a newly opened recovery page.
+  await page.close();
+  const fresh=await profile.restart();
+  const loader=await rollbackLoader(fresh);
+  assert.equal(await loader.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery()),action);
+  await loader.locator('#resumeProfileRecovery').click();
+  await fullProfileStatus(loader).getByText('Full profile verified.').waitFor();
+  assert.equal(await loader.evaluate(key=>localStorage.getItem(key),collectionRecoveryHold),null);
+  assert.equal(await loader.evaluate(key=>localStorage.getItem(key),collectionJournalKey),JSON.stringify(journal));
+  const restored=await openScoringPage(fresh,'index.html');
+  await waitCollectionHome(restored);
+  const read=await owned(restored);
+  assert.equal(read.journal.at(-1).intent.operation,'restore-full-profile');
+  assert.equal(read.journal.at(-1).intent.actionId,action);
+  assert.deepEqual(await verifiedRewards(restored),backup.completions);
+  assert.deepEqual(await profileImage(restored),[0,17,254,255]);
+  assert.equal(await restored.evaluate(()=>localStorage.getItem('taskpoints_backup_prev3')),'opaque synthetic backup');
+  assert.equal(await restored.evaluate(()=>localStorage.getItem('synthetic_post_export_key')),null);
+  const before=await restored.evaluate(action=>new Promise((resolve,reject)=>{
+    const open=indexedDB.open('taskpoints_state_v2');
+    open.onerror=()=>reject(open.error);
+    open.onsuccess=()=>{
+      const db=open.result;
+      const read=db.transaction('meta').objectStore('meta').get('isolated-full-profile-recovery:'+action);
+      read.onsuccess=()=>{db.close();resolve(read.result.evidence.before);};
+      read.onerror=()=>{db.close();reject(read.error);};
+    };
+  }),action);
+  assert.equal(new Map(before.entries).get('synthetic_post_export_key'),'recoverable in pre-import checkpoint');
+  const peer=await rollbackLoader(fresh);
+  assert.equal((await fullProfileResume(peer,action)).replayed,true);
+  await assert.rejects(fullProfileWrite(restored,'restore-full-profile',backup),/backup_lineage_unverified/);
+
+  const freshSettings=await openScoringPage(fresh,'settings.html');
+  await freshSettings.locator('#dataManagementSection > summary').click();
+  const zipped=await readCollectionDownload(freshSettings,freshSettings.locator('[data-full-profile-export]'));
+  const zip=await freshSettings.evaluate(async backup=>Array.from(new Uint8Array(await (await TaskPointsResponsiveExport.buildZipBlob([
+    {path:'checkpoint.json',data:new TextEncoder().encode(JSON.stringify(backup))}
+  ])).arrayBuffer())),zipped);
+  await mutate(freshSettings);
+  allowRecoveryDialogs(freshSettings);
+  await freshSettings.locator('#settingsImportInput').setInputFiles({name:'full-profile.zip',mimeType:'application/zip',buffer:Buffer.from(zip)});
+  await freshSettings.waitForURL(/rollback\.html\?profile=/);
+  await fullProfileStatus(freshSettings).getByText('Full profile verified.').waitFor();
+  assert.deepEqual(await profileImage(freshSettings),[0,17,254,255]);
+  await assert.rejects(fullProfileResume(peer,action),/profile_recovery_request_stale/);
+  await assert.rejects(restored.evaluate(()=>localStorage.setItem('synthetic_profile_sidecar','stale')),/verified detached rollback/);
+  const finalHome=await openScoringPage(fresh,'index.html');
+  await waitCollectionHome(finalHome);
+  await finalHome.evaluate(()=>localStorage.setItem('synthetic_profile_sidecar','new ordinary save'));
+  const saveReports=[];
+  finalHome.on('console',msg=>{if (['error','warning'].includes(msg.type())) saveReports.push(msg.text());});
+  assert.equal(await finalHome.evaluate(()=>TaskPointsCore.runWithVerifiedTaskScoring(
+    ()=>save('profile-recovery-score-settle',{userInitiated:true}))),true,saveReports.join('\n'));
+  assert.equal(await finalHome.evaluate(()=>save('profile-recovery-ordinary-save',{immediateWrite:true,userInitiated:true})),true,saveReports.join('\n'));
+  assert.equal((await owned(finalHome)).sourceDrift,false);
+  assert.equal(await finalHome.evaluate(()=>localStorage.getItem('synthetic_profile_sidecar')),'new ordinary save');
+});
+
+test('Authoritative recovery Reset All retires the collection, empties the supported stores and fences stale tabs',async t=>{
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true});
+  await admitCollection(page);
+  await page.reload();
+  await waitCollectionHome(page);
+  await settleRollbackSourceMirror(page);
+  await page.evaluate(()=>localStorage.setItem('synthetic_full_reset_sidecar','retain in the pre-reset checkpoint'));
+  const stale=await page.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCompletion('home','alpha'));
+  await context.addInitScript(key=>{
+    if (!location.pathname.endsWith('/rollback.html')) return;
+    const remove=Storage.prototype.removeItem;
+    Storage.prototype.removeItem=function(name){
+      if (name===key) throw Error('Synthetic reset interruption before release');
+      return remove.call(this,name);
+    };
+  },collectionRecoveryHold);
+  const settings=await openScoringPage(context,'settings.html');
+  allowRecoveryDialogs(settings);
+  await settings.locator('#settingsResetBtn').dispatchEvent('click');
+  await settings.waitForURL(/rollback\.html\?profile=/);
+  await fullProfileStatus(settings).getByText(/Synthetic reset interruption before release/).waitFor();
+  const action=new URL(settings.url()).searchParams.get('profile');
+  assert.equal(await settings.evaluate(()=>localStorage.getItem('synthetic_full_reset_sidecar')),null);
+  assert.equal(await profileImage(settings),null);
+  assert.equal(await settings.evaluate(key=>JSON.parse(localStorage.getItem(key)).token,collectionRecoveryHold),action);
+  await assert.rejects(page.evaluate(()=>localStorage.setItem('synthetic_full_reset_sidecar','stale')),/verified detached rollback/);
+  const fresh=await profile.restart();
+  const recoveries=await Promise.all([rollbackLoader(fresh),rollbackLoader(fresh)]);
+  const [first,second]=await Promise.all(recoveries.map(loader=>fullProfileResume(loader,action)));
+  assert.deepEqual(first,second);
+  assert.equal(first.replayed,true);
+  const restarted=await openScoringPage(fresh,'index.html');
+  const proof=await owned(restarted);
+  assert.deepEqual(proof.tasks,[]);
+  assert.deepEqual(await verifiedRewards(restarted),[]);
+  assert.ok(proof.permanentIds.includes('alpha'));
+  assert.equal(proof.journal.at(-1).intent.actionId,action);
+  await assert.rejects(commitCompletion(restarted,stale),/generation_conflict/);
+  assert.equal((await fullProfileResume(recoveries[0],action)).replayed,true);
+  await putCreateForm(restarted,{title:'Synthetic Task in the new profile generation',due:quietDate});
+  const added=await saveCreateForm(restarted);
+  assert.notEqual(added,'alpha');
+  assert.deepEqual((await owned(restarted)).tasks.map(row=>row.id),[added]);
+  const checkpoint=await restarted.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));
+  const destination=await browser.newContext({serviceWorkers:'block',timezoneId:'America/New_York'});
+  t.after(()=>destination.close());
+  await configureContext(destination);
+  const detached=await rollbackLoader(destination);
+  assert.deepEqual(await restoreCompletionCheckpoint(detached,checkpoint),{verified:true,checksum:checkpoint.checksum});
+  assert.deepEqual((await canonicalSnapshot(detached)).tasks.map(row=>row.id),[added]);
+  assert.ok(await detached.evaluate(()=>JSON.parse(localStorage.getItem(TaskPointsCore.ISOLATED_ROLLBACK_TOMBSTONES_KEY)).ids.includes('alpha')));
 });
 
 test('Detached V1 re-admission verifies the frozen source, retains newer Notes and resumes a committed handoff',async t=>{
@@ -8654,6 +8855,28 @@ test('Detached V1 re-admission verifies the frozen source, retains newer Notes a
   const moodEntry=otherMetricAwards.find(row=>row.formula==='mood');
   assert.equal(settingsMood.prior.id,moodEntry.id);
   moodEntry.points=settingsMood.metric.points;
+  const transientWeek=await openScoringPage(profile.context,'week.html');
+  const transientTitle='Synthetic detached Task retired before readmission';
+  await putCreateForm(transientWeek,{title:transientTitle,due:quietDate});
+  await addButton(transientWeek).click();
+  await transientWeek.locator('#addTaskModal').waitFor({state:'hidden'});
+  const transient=(await canonicalSnapshot(transientWeek)).tasks.find(row=>row.title===transientTitle);
+  assert.ok(transient);
+  await weekAction(transientWeek,quietDate,'done',transient.id).click();
+  const transientAward=await awaitEvidence(17);
+  assert.equal(transientAward.taskId,transient.id);
+  const transientLog=await openScoringPage(profile.context,'log.html');
+  await deleteLogEntry(transientLog,transientAward.actionId);
+  const transientDeletion=await awaitEvidence(18);
+  assert.equal(transientDeletion.operation,'delete-completion');
+  assert.equal(transientDeletion.taskId,transient.id);
+  const transientTrash=await openScoringPage(profile.context,'trash.html');
+  const trashProof=await transientTrash.evaluate(id=>({pending:TaskPointsCore.readPendingTaskMutations?.().record.tasks.find(row=>row.id===id),
+    saved:TaskPointsCore.readTaskPointsStoredState()?.tasks.find(row=>row.id===id),visible:document.getElementById('trashList').textContent}),transient.id);
+  assert.match(trashProof.visible,/Synthetic detached Task retired before readmission/,JSON.stringify(trashProof));
+  allowRecoveryDialogs(transientTrash);
+  await foreverButton(transientTrash,transient.id).click();
+  assert.equal((await awaitEvidence(19)).operation,'delete-forever');
   const downstream=({gameHistory,matchups,seasonHistory,goldLedger,goldEconomy})=>
     ({gameHistory,matchups,seasonHistory,goldLedger,goldEconomy});
   const downstreamBefore=downstream(await canonicalSnapshot(loader));
@@ -8716,7 +8939,11 @@ test('Detached V1 re-admission verifies the frozen source, retains newer Notes a
   assert.equal(recovered.deletions.find(row=>row.taskId==='declined-row').type,'sealed-v1-trash');
   assert.equal(recovered.deletions.some(row=>row.taskId==='old-trash'),false);
   assert.ok(recovered.permanentIds.includes('done-row'));
+  assert.ok(recovered.permanentIds.includes(transient.id));
+  assert.ok(recovered.ownedIds.includes(transient.id));
   assert.equal(collectionTask(recovered,'done-row'),undefined);
+  assert.equal(collectionTask(recovered,transient.id),undefined);
+  assert.equal(actualRewards.some(row=>row.id===transientAward.actionId),false);
   assert.ok(recovered.ownedIds.includes(created.id));
   assert.equal(collectionTask(recovered,created.id).points,3.75);
   assert.deepEqual(await checkIndependent(home),independent);
@@ -8740,6 +8967,8 @@ test('Detached V1 re-admission verifies the frozen source, retains newer Notes a
   assert.equal((await canonicalSnapshot(again)).tasks.find(row=>row.id==='alpha').title,'Synthetic edit after handoff');
   assert.equal((await canonicalSnapshot(again)).tasks.filter(row=>row.id===created.id).length,1);
   assert.equal((await canonicalSnapshot(again)).tasks.some(row=>row.id==='done-row'),false);
+  assert.equal((await canonicalSnapshot(again)).tasks.some(row=>row.id===transient.id),false);
+  assert.equal((await canonicalSnapshot(again)).completions.some(row=>row.id===transientAward.actionId),false);
   assert.equal((await canonicalSnapshot(again)).completions.some(row=>row.id==='history-b'),false);
   assert.deepEqual((await canonicalSnapshot(again)).completions.find(row=>row.id==='history-a'),corrected);
   assert.deepEqual(await checkIndependent(again),independent);

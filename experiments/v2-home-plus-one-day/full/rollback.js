@@ -14,6 +14,27 @@
     status.textContent = 'This page requires the isolated synthetic environment.';
     return;
   }
+  const resume=document.getElementById('resumeProfileRecovery');
+  const requested=new URL(window.location.href).searchParams.get('profile');
+  Promise.resolve(requested || runtime.readIsolatedFullProfileRecovery()).then(actionId=>{
+    if (!actionId) return;
+    document.getElementById('profileRecovery').hidden=false;
+    input.disabled=true;
+    resume.addEventListener('click',async()=>{
+      resume.disabled=true;
+      status.textContent='Verifying full-profile recovery…';
+      try {
+        const result=await runtime.resumeIsolatedFullProfileRecovery(actionId);
+        if (!result.confirmedDurable) throw new Error('Profile receipt could not be verified.');
+        status.textContent='Full profile verified.';
+        document.getElementById('openRecoveredHome').hidden=false;
+      } catch (error) {
+        status.textContent=`Profile recovery is paused. ${error.message}`;
+        resume.disabled=false;
+      }
+    });
+    if (requested) resume.click();
+  }).catch(error=>{if (requested) status.textContent=`Profile recovery is paused. ${error.message}`;});
   input.addEventListener('change', async () => {
     checkpoint = null;
     restore.disabled = true;

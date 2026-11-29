@@ -3428,17 +3428,18 @@ function exportBackupWithImages() {
   return exportBackupWithImagesFallback();
 }
 
-async function downloadCollectionPackage(freeze) {
+async function downloadCollectionPackage(freeze, fullProfile = false) {
   try {
     if (!/\/(index|settings)\.html$/.test(location.pathname)) throw new Error('Open Home or Settings to export the collection.');
     if (freeze && !confirm('Freeze Task editing in this synthetic profile and download a checkpoint for a fresh V1 profile?')) return;
     const runtime=window.TaskPointsStateRuntimeV2;
-    const checkpoint=await runtime.prepareIsolatedTaskCollectionPackage(freeze);
+    const checkpoint=await runtime.prepareIsolatedTaskCollectionPackage(freeze,fullProfile);
     const proof=await runtime.verifyIsolatedCollectionPackage(checkpoint);
     const url=URL.createObjectURL(new Blob([JSON.stringify(checkpoint)],{type:'application/json'}));
     const anchor=document.createElement('a');
     anchor.href=url;
-    anchor.download=proof.restorable ? 'taskpoints-collection-recovery.json' : 'taskpoints-collection-backup.json';
+    anchor.download=fullProfile ? 'taskpoints-full-profile.json'
+      : proof.restorable ? 'taskpoints-collection-recovery.json' : 'taskpoints-collection-backup.json';
     try { anchor.click(); }
     finally { setTimeout(()=>URL.revokeObjectURL(url),0); }
   } catch (error) { alert(`Collection export could not be verified. ${error.message}`); }
@@ -3467,6 +3468,17 @@ async function importCollectionRecoveryFile(ev) {
 }
 
 async function runCollectionRecovery(operation, checkpoint) {
+  if (operation==='reset-full-profile' || (operation==='restore-task-fields' && checkpoint?.profileRecoveryVersion===1)) {
+    const reset=operation==='reset-full-profile';
+    const message=reset
+      ? 'Erase all active TaskPoints data in this synthetic profile, including Tasks, scores, settings and images? A verified pre-reset checkpoint is retained.'
+      : 'Restore the full synthetic profile, including scores, settings, images, journals and backups? A verified pre-import checkpoint is retained.';
+    if (!confirm(message)) return;
+    const runtime=window.TaskPointsStateRuntimeV2;
+    const id=await runtime.startIsolatedFullProfileRecovery(reset ? operation : 'restore-full-profile',checkpoint);
+    window.location.assign('rollback.html?profile='+encodeURIComponent(id));
+    return;
+  }
   const reset=operation==='reset-task-collection';
   if (!reset && !isCollectionRecoveryPackage(checkpoint))
     throw new Error('Use a verified detached rollback before importing this backup into the collection.');
@@ -3518,6 +3530,10 @@ document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('[data-collection-recovery-export]').forEach(btn=>{
     btn.hidden=!window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.();
     btn.addEventListener('click',()=>downloadCollectionPackage(true));
+  });
+  document.querySelectorAll('[data-full-profile-export]').forEach(btn=>{
+    btn.hidden=!window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.();
+    btn.addEventListener('click',()=>downloadCollectionPackage(false,true));
   });
   document.querySelectorAll('[data-collection-forward-key]').forEach(btn=>{
     btn.hidden=!window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.();

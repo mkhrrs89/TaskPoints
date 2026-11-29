@@ -22,6 +22,10 @@
     <label for="collectionPackage">Collection package</label>
     <input id="collectionPackage" type="file" accept=".json,application/json">
     <button id="restoreCollection" type="button" disabled>Restore checkpoint</button>
+    <section id="profileRecovery" hidden>
+      <button id="resumeProfileRecovery" type="button">Resume full-profile recovery</button>
+      <a id="openRecoveredHome" href="index.html" hidden>Open verified profile</a>
+    </section>
     <section id="forwardCollection" hidden>
       <button id="showDestinationCode" type="button">Show destination code</button>
       <output id="destinationCode" aria-live="polite"></output>

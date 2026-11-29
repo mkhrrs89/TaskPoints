@@ -11,6 +11,8 @@
   const ISOLATED_TASK_SCHEDULE_PENDING_KEY = 'taskpoints_isolated_task_schedule_pending_v1';
   const ISOLATED_SCORING_KEY = 'taskpoints_isolated_task_scoring_read_v1';
   const ISOLATED_ROLLBACK_TOMBSTONES_KEY = 'taskpoints_isolated_rollback_tombstones_v1';
+  const ISOLATED_PROFILE_GENERATION_KEY = 'taskpoints_isolated_profile_generation_v1';
+  const ISOLATED_RECOVERY_LOCK_KEY = 'taskpoints_recovery_write_lock_v1';
   const isolatedCompletionOrigin = ['localhost', '127.0.0.1'].includes(global.location?.hostname);
   const isolatedCompletionPage = isolatedCompletionOrigin &&
     global.location.pathname?.startsWith('/experiments/v2-home-plus-one-day/full/');
@@ -50,17 +52,40 @@
   // Raw aliases have no authority to replace the collection. The checked
   // writer admits a snapshot synchronously after its scoring and shadow checks.
   let checkedCollectionWrite = 0;
+  let checkedProfileWrite = 0;
+  let profileGenerationAtOpen = null;
+  function isolatedProfileWriteBlocked() {
+    if (!isolatedCompletionOrigin || checkedProfileWrite) return false;
+    const storage=global.localStorage;
+    const hold=storage.getItem(ISOLATED_RECOVERY_LOCK_KEY);
+    return storage.getItem(ISOLATED_PROFILE_GENERATION_KEY)!==profileGenerationAtOpen
+      || (hold?.includes('"isolatedFullProfile"') && JSON.parse(hold)?.isolatedFullProfile===true);
+  }
+
+  function withIsolatedProfileRecoveryWrite(expectedHold,write) {
+    if (!isolatedCompletionPage || global.__TASKPOINTS_OWNED_TASK_SYNTHETIC__!==true
+      || global.location.pathname!=='/experiments/v2-home-plus-one-day/full/rollback.html'
+      || global.localStorage.getItem(ISOLATED_RECOVERY_LOCK_KEY)!==expectedHold
+      || JSON.parse(expectedHold)?.isolatedFullProfile!==true)
+      throw new Error('profile_recovery_write_unverified');
+    checkedProfileWrite++;
+    try {return write();}
+    finally {checkedProfileWrite--;}
+  }
+
   function installIsolatedCollectionStorageBoundary() {
     const storage=global.localStorage;
     const prototype=global.Storage?.prototype;
     if (!prototype || !storage) return;
+    profileGenerationAtOpen=storage.getItem(ISOLATED_PROFILE_GENERATION_KEY);
     const setItem=prototype.setItem;
     const removeItem=prototype.removeItem;
     const clear=prototype.clear;
     const refused=()=>new Error('Use a verified detached rollback before replacing this collection.');
     prototype.setItem=function collectionCheckedSetItem(key,value) {
+      if (this===storage && isolatedProfileWriteBlocked()) throw refused();
       if (this===storage && String(key)===STORAGE_KEY && isDetachedCollectionRecoveryPending()) throw refused();
-      if (this===storage && String(key)===STORAGE_KEY && !checkedCollectionWrite && isIsolatedTaskCollectionSelected(true)) {
+      if (this===storage && String(key)===STORAGE_KEY && !checkedProfileWrite && !checkedCollectionWrite && isIsolatedTaskCollectionSelected(true)) {
         const previous=parseTaskPointsStorageJson(storage.getItem(STORAGE_KEY),null);
         const candidate=parseTaskPointsStorageJson(String(value),null);
         if (!Array.isArray(previous?.tasks) || !Array.isArray(previous.completions) || !deepEqual(previous,candidate)) throw refused();
@@ -68,13 +93,21 @@
       return setItem.call(this,key,value);
     };
     prototype.removeItem=function collectionCheckedRemoveItem(key) {
-      if (this===storage && String(key)===STORAGE_KEY && isIsolatedCollectionRecoveryHeld()) throw refused();
+      if (this===storage && (isolatedProfileWriteBlocked() || (!checkedProfileWrite && String(key)===STORAGE_KEY && isIsolatedCollectionRecoveryHeld()))) throw refused();
       return removeItem.call(this,key);
     };
     prototype.clear=function collectionCheckedClear() {
-      if (this===storage && isIsolatedCollectionRecoveryHeld()) throw refused();
+      if (this===storage && (isolatedProfileWriteBlocked() || isIsolatedCollectionRecoveryHeld())) throw refused();
       return clear.call(this);
     };
+    const indexedDatabase=global.IDBDatabase?.prototype;
+    if (indexedDatabase) {
+      const transaction=indexedDatabase.transaction;
+      indexedDatabase.transaction=function collectionCheckedTransaction(stores,mode){
+        if (this.name!=='taskpoints_state_v2' && mode==='readwrite' && isolatedProfileWriteBlocked()) throw refused();
+        return transaction.apply(this,arguments);
+      };
+    }
   }
   if (isolatedCompletionOrigin) {
     try {
@@ -11751,6 +11784,8 @@ return Number(cappedScore.toFixed(1));
     protectsIsolatedLegacyReward,
     normalizeCompletion,
     allowsIsolatedDetachedEvidence: () => isolatedCompletionPage && global.__TASKPOINTS_OWNED_TASK_SYNTHETIC__===true,
+    ISOLATED_PROFILE_GENERATION_KEY,
+    withIsolatedProfileRecoveryWrite,
     isolatedTaskCollectionShadow,
     assertIsolatedCollectionJournalWrite,
     usesIsolatedStandaloneMetrics,

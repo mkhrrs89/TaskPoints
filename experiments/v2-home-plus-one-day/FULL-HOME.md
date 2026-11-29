@@ -944,22 +944,35 @@ and one TODO on both commits.
   One transaction keeps their original IDs, earned points and timestamps
   while preserving current Task status. A quota failure on the second reward
   leaves the entire batch unchanged. A restart and retry use the same intent.
-- [x] The same batch can include Mood and Sleep rewards verified from their
-  original scoring and calendar receipts. It retains the points
-  originally recorded and keeps the current Task status. Work, Calories and
-  records without enough scoring evidence remain held for reward recovery.
+- [x] The same batch can include Mood, Sleep, Work and Calories rewards
+  verified from their original scoring and calendar receipts. Recovery keeps
+  the earned values and Task statuses. Two Calories rewards on one day
+  restore the original daily bonus once. Changed same-day Calories inputs
+  refuse the batch before any reward is restored.
 - [x] The scoped synthetic reset retires admitted Tasks and their rewards and
   verifies the successor generation. A quota abort retains the former owner
   and records. The reset refuses collections with held records or downstream
   history that needs independent recovery. Unrelated storage and the source
   shadows remain untouched. Detached rollback keeps the retired IDs deleted.
-- [ ] 5B still needs full-profile Home/Settings JSON and ZIP imports (including
-  files with image or other sidecars), a cross-store Reset All, and recovery
-  from verified-secondary, emergency, vault, and rolling V1 sources. Those
-  formats need authoritative revision and deletion lineage for overlapping
-  Task data. Full reward-history merges still need the remaining metrics and
-  downstream Game, Matchup, Season and Gold handling. The remaining raw
-  and sidecar writer paths and uninstrumented clients remain unqualified.
+- [x] Home and Settings can restore a full profile archive registered by
+  that same profile at its current Task generation and revision. JSON and
+  stored ZIP carrying the registered package restore the original persistent
+  storage bytes, images, pending journals, backup slots and unknown fields.
+  A checksum alone gives no admission. Older generation packages and
+  unmatched database schemas stay intact under a refusal.
+- [x] Reset All uses the same transition to retire Task identities and
+  rewards, clear the active profile and empty supported databases. The
+  IndexedDB intent retains the exact pre-operation profile and fences V2
+  writes. The separate localStorage hold and generation fence participating
+  writers while recovery replaces and verifies the stores. The loader can
+  resume a partially applied operation or release an already-committed one.
+- [ ] Native verified-secondary, emergency, vault, manual and rolling V1
+  copies still lack the full-profile inventory and registered Task lineage
+  needed for this transition. General legacy JSON/ZIP files, schema-changing
+  imports and full-profile recovery after a detached V1 readmission remain
+  held. Reset with ambiguous held rows still requires individual review.
+  Reward merges that require changes to persisted Game, Matchup, Season or
+  Gold history and unsupported historical metric evidence remain held.
 - [ ] In-place recovery preserves newer independent V1 data, including the
   tested Notes edit. The detached handoff below narrows the remaining 5C work
   to unsupported V1 edits and live backups. Physical iPhone and old-client
@@ -1015,17 +1028,31 @@ and one TODO on both commits.
 - [ ] Untagged changes to linked rewards or a Task missing without deletion
   evidence still stop readmission. So do incomplete pending actions,
   conflicting snapshots, unsupported historical metrics and ambiguous Trash
-  lineage. A Task created and permanently deleted before any verifiable
-  creation or award evidence is a remaining example. Earlier checkpoints
+  lineage. A new Task that passed through a verified award and Log deletion
+  can be retired before readmission. A new Task permanently deleted without
+  verifiable creation evidence remains held. Earlier checkpoints
   lack the new journal evidence and retain their original rules.
 - [ ] An off-origin live backup lacks proof that the source has released
   ownership and that the destination can accept its generation. The signed
-  path continues to require a frozen source. Physical iPhone and
+  path continues to require a frozen source. A future off-origin profile
+  transfer must prove the source is durably frozen at the package's exact
+  generation and revision, bind a single signed authorization to the complete
+  archive and a verified destination identity, and issue a successor generation
+  only after the destination checks both stores. An authorized source stays
+  frozen. Physical iPhone and
   uninstrumented old-client handoff still need separate qualification.
 
-Package 5B's full-profile import/reset, broader reward recovery, native
-secondary/emergency/vault/rolling recovery and raw sidecar writer work remain
-open. M02's production status is unchanged.
+Package 5B still needs native recovery lineage, downstream persisted score
+repairs, schema-changing and detached-profile imports, and qualification of
+remaining raw writers. M02's production status is unchanged.
+
+Against `eb2c04b7`, the candidate passed all 38 scoped browser tests. The
+baseline passed 35 of 36, and the source-mirror verification failure passed
+on a focused rerun. The final full-profile import and Reset All tests also
+passed together with the stale-request and detached rollback assertions.
+All 19 component tests and 47 focused contracts passed. The 1,759-test
+Main, Gold, journal, recovery and V2 batch had 1,732 passes, the same 26
+failures and one TODO on both revisions.
 
 Against `aa6ac054`, 36 scoped browser tests passed on both revisions.
 The two expanded recovery cases passed again with the final controls,
