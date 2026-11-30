@@ -29,6 +29,8 @@
   let isolatedProjectsSelected = false;
   let isolatedNotesSelected = false;
   let isolatedGamePreferencesSelected = false;
+  let isolatedMatchupCorrectionSelected = false;
+  let isolatedGamePhotoSelected = false;
   let isolatedCollectionDeletedRewards = new Set();
 
   function rememberIsolatedCollection(raw) {
@@ -116,6 +118,26 @@
         && fixture.gamePreferencesCollection===true;
     } catch (_) { /* Retain the owner if an already-observed marker is damaged. */ }
     return isolatedGamePreferencesSelected;
+  }
+
+  function usesIsolatedMatchupCorrection() {
+    if (!isolatedCompletionOrigin) return false;
+    try {
+      const fixture=JSON.parse(global.localStorage.getItem(ISOLATED_TASK_FIXTURE_KEY));
+      isolatedMatchupCorrectionSelected ||= fixture?.syntheticOnly===true && fixture.taskCollection===true
+        && fixture.matchupSettlementCorrection===true;
+    } catch (_) { /* Retain the owner already observed by this document. */ }
+    return isolatedMatchupCorrectionSelected;
+  }
+
+  function usesIsolatedGamePhoto() {
+    if (!isolatedCompletionOrigin) return false;
+    try {
+      const fixture=JSON.parse(global.localStorage.getItem(ISOLATED_TASK_FIXTURE_KEY));
+      isolatedGamePhotoSelected ||= fixture?.syntheticOnly===true && fixture.taskCollection===true
+        && fixture.gamePhotoChanges===true;
+    } catch (_) { /* Retain the owner already observed by this document. */ }
+    return isolatedGamePhotoSelected;
   }
 
   function isolatedGamePreferenceWriteBlocked(key) {
@@ -719,6 +741,7 @@
     if (fields.every(key=>JSON.stringify(previous[key])===JSON.stringify(candidate[key]))) return;
     if (!verifiedScoringWrite || verifiedScoringWrite.read !== verifiedCompletionRead)
       throw new Error('Scoring write requires freshly verified Task completions.');
+    verifiedCompletionRead.assertGameResultCandidate?.(candidate);
     // Also check the legacy evidence at the point of storage replacement.
     readScoringCompletions(candidate.completions);
     if (isolatedScoringSource(verifiedCompletionRead) !== verifiedScoringWrite.source)
@@ -1687,6 +1710,16 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
   function replaceCheckedTaskPointsStorage(storageKey, serializedCandidate) {
     let collection=false;
     if (storageKey === STORAGE_KEY) {
+      if (usesIsolatedGamePhoto()) {
+        const links=raw=>{
+          const snapshot=parseTaskPointsStorageJson(raw,null);
+          if (!Array.isArray(snapshot?.players)) throw Error('Game photo links cannot be verified.');
+          return [snapshot.youImageId || '',snapshot.players.filter(row=>row?.imageId)
+            .map(row=>[row.id,row.imageId]).sort()];
+        };
+        if (!deepEqual(links(localStorage.getItem(STORAGE_KEY)),links(serializedCandidate)))
+          throw Error('Use a verified Game photo change before replacing an image reference.');
+      }
       if (usesIsolatedNotesCollection() || usesDetachedNotesCollection()) {
         const before=parseTaskPointsStorageJson(localStorage.getItem(STORAGE_KEY),null);
         const after=parseTaskPointsStorageJson(serializedCandidate,null);
@@ -1878,6 +1911,7 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
 
   async function saveImageBlob(imageId, blob) {
     if (!imageId || !blob) return;
+    if (usesIsolatedGamePhoto()) throw Error('Use a verified Game photo change before saving an image.');
     const db = await openImageDb();
     const tx = db.transaction(IMAGE_STORE_NAME, 'readwrite');
     const store = tx.objectStore(IMAGE_STORE_NAME);
@@ -1895,6 +1929,7 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
 
   async function deleteImageBlob(imageId) {
     if (!imageId) return;
+    if (usesIsolatedGamePhoto()) throw Error('Use a verified Game photo change before removing an image.');
     const db = await openImageDb();
     const tx = db.transaction(IMAGE_STORE_NAME, 'readwrite');
     const store = tx.objectStore(IMAGE_STORE_NAME);
@@ -8815,6 +8850,8 @@ return { state: merged, storageKey };
   }
 
   function saveStateSnapshot(state, options = {}) {
+    if (usesIsolatedMatchupCorrection() && options.savePath==='matchups-edit-result')
+      throw new Error('Use the verified matchup correction before changing a settled result.');
     // A mergeAndSaveState call may supply its already-decoded storage snapshot.
     // Reuse is permitted only after rechecking the exact current storage value.
     const verifiedMergeSource = state && typeof state === 'object'
@@ -12203,6 +12240,9 @@ return Number(cappedScore.toFixed(1));
     usesDetachedProjectsCollection,
     usesIsolatedNotesCollection,
     usesIsolatedGamePreferences,
+    usesIsolatedMatchupCorrection,
+    usesIsolatedGamePhoto,
+    assertRecordedNpcHistoryPreserved,
     usesDetachedNotesCollection,
     withDetachedNotesWrite,
     withDetachedProjectsWrite,

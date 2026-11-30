@@ -241,6 +241,7 @@
 </section>
     
     <!-- Where we render daily matchup groups -->
+    <p id="matchupCorrectionStatus" role="status"></p>
     <section id="matchupsChronological" class="space-y-4"></section>
     <section id="matchupsByPlayer" class="space-y-4 hidden"></section>
   </div>
@@ -1082,8 +1083,48 @@ const matchup = {
         renderMatchups();
       }
 
+      let savingLinkedMatchup = false;
+      function showPendingMatchupCorrection(id) {
+        const status = $("matchupCorrectionStatus");
+        if (!status) return;
+        const link = document.createElement("a");
+        link.href = "rollback.html?profile=" + encodeURIComponent(id);
+        link.textContent = "Resume matchup correction";
+        status.replaceChildren(link);
+      }
+
+      async function editLinkedMatchupScores(matchup) {
+        if (savingLinkedMatchup) return;
+        if (!matchup.id || [matchup.playerAId,matchup.playerBId].includes("YOU")) {
+          alert("This settled matchup needs review before it can be corrected.");
+          return;
+        }
+        const expected = structuredClone(matchup);
+        const a = requestScoreInput(getName(matchup.playerAId,matchup),matchup.scoreA);
+        if (a === null) return;
+        const b = requestScoreInput(getName(matchup.playerBId,matchup),matchup.scoreB);
+        if (b === null) return;
+        const status = $("matchupCorrectionStatus");
+        savingLinkedMatchup = true;
+        status.textContent = "Verifying the matchup and its original payout…";
+        try {
+          const id = await TaskPointsStateRuntimeV2.startIsolatedMatchupSettlement(matchup.id,expected,[a,b]);
+          window.location.href = "rollback.html?profile=" + encodeURIComponent(id);
+        } catch (error) {
+          status.textContent = "Matchup correction paused. " + error.message;
+          const pending = await TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery("matchups").catch(()=>null);
+          if (pending) showPendingMatchupCorrection(pending);
+        } finally {
+          savingLinkedMatchup = false;
+        }
+      }
+
       function editMatchupScores(matchup) {
         if (!matchup) return;
+        if (window.TaskPointsCore?.usesIsolatedMatchupCorrection?.()) {
+          void editLinkedMatchupScores(matchup);
+          return;
+        }
         const key = getMatchupDateKey(matchup);
         if (!key) {
           alert("This matchup is missing a date.");
@@ -1591,6 +1632,10 @@ function save(nextState, savePath = 'matchups-save') {
     document.addEventListener("DOMContentLoaded", () => {
       renderMatchups();
       window.TaskPointsCore?.watchIsolatedTaskDone?.(renderMatchups);
+      if (window.TaskPointsCore?.usesIsolatedMatchupCorrection?.())
+        window.TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery("matchups")
+          .then(id=>{ if (id) showPendingMatchupCorrection(id); })
+          .catch(error=>{ $("matchupCorrectionStatus").textContent = "Matchup recovery could not be verified. " + error.message; });
     });
     document.addEventListener("DOMContentLoaded", () => {
       const tabs = document.querySelectorAll("#matchupTabs [data-tab]");

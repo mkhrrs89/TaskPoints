@@ -1241,6 +1241,7 @@ textarea{
       </div>
 
       <!-- NOTE: we’ll control the grid classes from JS now -->
+      <p id="gamePhotoStatus" role="status"></p>
       <div id="playersList" class="grid gap-4 gallery-view"></div>
 
       <div id="noPlayersMsg" class="text-sm opacity-60 mt-3 hidden">
@@ -1701,6 +1702,42 @@ async function saveImageFromDataUrl(dataUrl, existingImageId) {
   }
 
   return imageId;
+}
+
+function usesVerifiedGamePhotos() {
+  return window.TaskPointsCore?.usesIsolatedGamePhoto?.();
+}
+
+function showPendingGamePhoto(id) {
+  const status = $("gamePhotoStatus");
+  if (!status) return;
+  const link = document.createElement("a");
+  link.href = "rollback.html?profile=" + encodeURIComponent(id);
+  link.textContent = "Resume photo change";
+  status.replaceChildren(link);
+}
+
+let savingGamePhoto = false;
+async function changeVerifiedGamePhoto(playerId,beforeId,dataUrl) {
+  if (savingGamePhoto) return;
+  const status = $("gamePhotoStatus");
+  const blob = dataUrl === null ? null : TaskPointsCore.dataUrlToBlob(dataUrl);
+  if (dataUrl !== null && !blob) {
+    status.textContent = "The selected photo could not be read.";
+    return;
+  }
+  savingGamePhoto = true;
+  status.textContent = "Verifying the player photo…";
+  try {
+    const id = await TaskPointsStateRuntimeV2.startIsolatedGamePhoto(playerId,beforeId || "",blob);
+    window.location.href = "rollback.html?profile=" + encodeURIComponent(id);
+  } catch (error) {
+    status.textContent = "Photo change paused. " + error.message;
+    const pending = await TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery("game").catch(()=>null);
+    if (pending) showPendingGamePhoto(pending);
+  } finally {
+    savingGamePhoto = false;
+  }
 }
 
 async function deleteImageById(imageId) {
@@ -3777,6 +3814,10 @@ function wirePlayerColorEditors(root = document) {
         if (!dataUrl) return;
 
         const previousImageId = state.youImageId || "";
+        if (usesVerifiedGamePhotos()) {
+          await changeVerifiedGamePhoto("YOU",previousImageId,dataUrl);
+          return;
+        }
         youImagePreviewUrl = dataUrl;
 
         const nextImageId = await saveImageFromDataUrl(dataUrl, previousImageId);
@@ -3847,6 +3888,10 @@ function wirePlayerColorEditors(root = document) {
 
       if (act === "delete"){
         const player = state.players.find(p => p.id === id);
+        if (usesVerifiedGamePhotos() && player?.imageId) {
+          alert("Removing a player and their photo together needs review.");
+          return;
+        }
         const name = player && player.name ? `"${player.name}"` : "this player";
         if (!confirm(`Delete ${name}? This cannot be undone.`)) return;
         const idx = state.players.findIndex(p => p.id === id);
@@ -3872,12 +3917,17 @@ function wirePlayerColorEditors(root = document) {
       if (act === "recrop"){
         const player = state.players.find(p => p.id === id);
         if (!player || !player.imageId) return;
+        const previousImageId = player.imageId;
         const { getImageBlob } = getImageHelper();
         if (typeof getImageBlob !== "function") return;
         const blob = await getImageBlob(player.imageId);
         if (!blob) return;
         openImageCropperFromBlob(blob, async (dataUrl)=>{
           if (dataUrl){
+            if (usesVerifiedGamePhotos()) {
+              await changeVerifiedGamePhoto(id,previousImageId,dataUrl);
+              return;
+            }
             const nextImageId = await saveImageFromDataUrl(dataUrl, player.imageId);
             player.imageId = nextImageId || "";
             state = saveState(state);
@@ -3899,6 +3949,10 @@ function wirePlayerColorEditors(root = document) {
         if (!player || !player.imageId) return;
 
         if (!confirm("Remove this player's photo? You can add a new one later.")) return;
+        if (usesVerifiedGamePhotos()) {
+          await changeVerifiedGamePhoto(id,player.imageId,null);
+          return;
+        }
 
         await deleteImageById(player.imageId);
         player.imageId = "";
@@ -3913,6 +3967,10 @@ function wirePlayerColorEditors(root = document) {
 
   // --- Clear YOU photo ---
 if (act === "clear-you-photo") {
+  if (usesVerifiedGamePhotos()) {
+    await changeVerifiedGamePhoto("YOU",state.youImageId,null);
+    return;
+  }
   await deleteImageById(state.youImageId);
   state.youImageId = "";
   youImagePreviewUrl = "";
@@ -4075,6 +4133,10 @@ player.rivalId = rivalId && rivalId !== player.id ? rivalId : "";
 
         const file = fileInput.files && fileInput.files[0];
         if (file){
+if (usesVerifiedGamePhotos()) {
+  alert("Saving player details and a new photo together needs review.");
+  return;
+}
 openImageCropperFromFile(file, async (dataUrl) => {
   await applyUpdate(dataUrl);
 }, {
@@ -4111,6 +4173,10 @@ $("createPlayerForm").addEventListener("submit", (e)=>{
   const name = ($("playerName").value || "").trim();
   const notes = ($("playerNotes").value || "").trim();
   const file = $("playerImage").files && $("playerImage").files[0];
+  if (file && usesVerifiedGamePhotos()) {
+    alert("Creating a player with a photo needs review.");
+    return;
+  }
   const isActive = $("playerActive").checked;
   const rivalId = String($("playerRivalId")?.value || "").trim();
 
@@ -4483,6 +4549,10 @@ playerProfiles.init();
 setupPlayerEditorModal();
 setupCreatePlayerModal();
 setupMobileCollapsibles();
+if (usesVerifiedGamePhotos())
+  TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery("game")
+    .then(id=>{ if (id) showPendingGamePhoto(id); })
+    .catch(error=>{ $("gamePhotoStatus").textContent = "Photo recovery could not be verified. " + error.message; });
 
 
 async function fileToDataUrl(file) {

@@ -7567,9 +7567,9 @@ test('V2 standalone concurrent legacy admissions keep one independent calorie en
 
 const collectionFixtureKey='taskpoints_isolated_task_fixture_v1';
 const collectionJournalKey='taskpoints_pending_task_mutations_v1';
-async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false,todaySeed,projectsSeed,notesSeed,gamePreferences}={}) {
+async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos=false}={}) {
   const result=await fixture(t,context);
-  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey,todaySeed,projectsSeed,notesSeed,gamePreferences})=>{
+  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos})=>{
     const core=TaskPointsCore,snapshot=core.readTaskPointsStoredState();
     const reward=(id,taskId,title,points,completedAtISO='2026-11-16T17:00:00.000Z')=>
       ({id,taskId,title,points,completedAtISO,unknownReward:{keep:id}});
@@ -7619,6 +7619,8 @@ async function stageTaskCollection(t,context,{large=false,withMatchups=false,res
       snapshot.goldEconomy=null;
     }
     if (projectsSeed) snapshot.tasks[0].projectId='project-a';
+    if (settlementSeed) Object.assign(snapshot,settlementSeed);
+    if (gamePhotos) snapshot.youImageId='synthetic-image';
     if (notesSeed) snapshot.notes=notesSeed.snapshot;
     if (notesSeed?.moodNote) snapshot.completions.push({id:'owned-mood-notes',taskId:'alpha',title:'Mood Score (6)',points:6,
       completedAtISO:quietDate+'T17:00:00.000Z',moodNotes:notesSeed.moodNote});
@@ -7631,6 +7633,8 @@ async function stageTaskCollection(t,context,{large=false,withMatchups=false,res
     const fixture={id:crypto.randomUUID(),syntheticOnly:true,taskCollection:true,phase:'prepared',
       completionRead:true,completionWrite:true,completionControls:true,completionEvidence:true,taskCreate:true,weekControls:true,logControls:true};
     if (automaticNativeBackups) fixture.automaticNativeBackups=true;
+    if (settlementSeed) fixture.matchupSettlementCorrection=true;
+    if (gamePhotos) fixture.gamePhotoChanges=true;
     if (todaySeed!==undefined) {
       fixture.todayCollection=true;
       if (todaySeed!==null) localStorage.setItem('taskpoints_today_view_v1',JSON.stringify(todaySeed));
@@ -7655,7 +7659,7 @@ async function stageTaskCollection(t,context,{large=false,withMatchups=false,res
     localStorage.setItem('taskpoints_isolated_task_scoring_read_v1',fixture.id);
     localStorage.setItem(marker,JSON.stringify(fixture));
     return {fixture,journal};
-  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey,todaySeed,projectsSeed,notesSeed,gamePreferences});
+  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos});
   return {...result,...seed};
 }
 const admitCollection=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.initializeIsolatedTaskCollection());
@@ -10592,4 +10596,317 @@ test('M06 Game preferences wait for readback and reopen a lost response from JSO
     await settings.close();
     await recovered.close();
   }
+});
+
+const settledGameId='m06-synthetic-settlement';
+const settledDay='2026-11-15';
+const settledAt=settledDay+'T18:00:00.000Z';
+const settledGameRow={
+  id:settledGameId,matchupId:settledGameId,date: settledDay,dateKey:settledDay,
+  playerAId:'GP-A',playerBId:'GP-B',scoreA:50,playerAScore:50,scoreB:40,playerBScore:40,
+  playerAEffects:{greedRating:100},playerBEffects:{greedRating:50},futureField:{keep:true},
+  goldOutcome:{settled:true,tie:false,winnerId:'GP-A',loserId:'GP-B',
+    winnerPregameGold:10,loserPregameGold:20,winnerEffectiveGreed:100,theftRate:0.1,
+    marginGoldAwarded:1,theftGoldStolen:2,settledAtISO:settledAt}
+};
+const goldEntry=(id,type,playerId,amount,balanceAfter,extra={})=>({
+  id,type,playerId,amount,balanceAfter,dateKey:settledDay,createdAtISO:settledAt,...extra
+});
+function settlementFixture(){
+  return {
+    players:[{id:'GP-A',name:'Synthetic Gold Alpha',greed:100,active:true,pid:'',streaky:50},
+      {id:'GP-B',name:'Synthetic Gold Beta',greed:50,active:true,pid:'',streaky:50}],
+    matchups:[settledGameRow],
+    gameHistory:[
+      {id:'m06-game-a',date:settledDay,playerId:'GP-A',score:50,unknown:'preserve'},
+      {id:'m06-game-b',date:settledDay,playerId:'GP-B',score:40},
+      {id:'m06-older-game',date:'2026-11-14',playerId:'GP-B',score:35}
+    ],
+    schedule:[{date:settledDay,matchups:[settledGameRow],unknownSettings:{keep:true}}],
+    opponentDripSchedules:[],currentSeason:null,seasonHistory:[],
+    goldEconomy:{version:1,launchDateKey:'2026-11-13',settledMatchupKeys:['id:'+settledGameId],
+      ignoredSameDayMatchupKeys:[],settledChampionKeys:[],ignoredChampionKeys:[]},
+    goldLedger:[
+      goldEntry('m06-open-a','opening_balance','GP-A',10,10,{dateKey:'2026-11-13',createdAtISO:'2026-11-13T12:00:00.000Z'}),
+      goldEntry('m06-open-b','opening_balance','GP-B',20,20,{dateKey:'2026-11-13',createdAtISO:'2026-11-13T12:00:00.000Z'}),
+      goldEntry('m06-margin-a','matchup_margin','GP-A',1,11,{matchupId:settledGameId,opponentId:'GP-B'}),
+      goldEntry('m06-theft-b','matchup_theft','GP-B',-2,18,{matchupId:settledGameId,opponentId:'GP-A'}),
+      goldEntry('m06-theft-a','matchup_theft','GP-A',2,13,{matchupId:settledGameId,opponentId:'GP-B'})
+    ]
+  };
+}
+async function startSettlementFixture(t){
+  const profile=await completionProfile(t);
+  const f=await stageTaskCollection(t,profile.context,{resettable:true,gamePreferences:gamePreferenceSeed,settlementSeed:settlementFixture()});
+  await admitCollection(f.page);
+  const game=await openScoringPage(profile.context,'matchups.html');
+  await game.locator('#matchupsChronological .matchup-item').filter({hasText:'Synthetic Gold Alpha'}).waitFor({state:'attached'});
+  await settleRollbackSourceMirror(game);
+  return {...f,profile,game};
+}
+const savedSettlement=async page=>{
+  const profile=await canonicalSnapshot(page);
+  return {row:profile.matchups.find(row=>row.id===settledGameId),history:profile.gameHistory,ledger:profile.goldLedger,
+    schedule:profile.schedule,players:profile.players,goldEconomy:profile.goldEconomy};
+};
+const startSettlement=(page,before,scores)=>page.evaluate(([before,scores])=>
+  TaskPointsStateRuntimeV2.startIsolatedMatchupSettlement(before.id,before,scores),[before,scores]);
+const settlementStatus=page=>fullProfileStatus(page).getByText('Matchup and Gold adjustment verified.');
+function verifyFlippedSettlement(before,after,{allowNewToday=false}={}){
+  assert.deepEqual([after.row.scoreA,after.row.playerAScore,after.row.scoreB,after.row.playerBScore],[38,38,40,40]);
+  assert.equal(after.row.goldOutcome.winnerId,'GP-B');
+  assert.equal(after.row.goldOutcome.adjustmentRevision,1);
+  assert.deepEqual(after.row.futureField,before.row.futureField);
+  assert.deepEqual(after.ledger.slice(0,before.ledger.length),before.ledger);
+  const additions=after.ledger.slice(before.ledger.length);
+  const linked=allowNewToday ? additions.filter(row=>row.matchupId===settledGameId) : additions;
+  assert.deepEqual(linked.map(row=>[row.playerId,row.amount,row.balanceAfter]).sort(),
+    [['GP-A',-3.5,9.5],['GP-B',2.7,20.7]]);
+  assert.equal(new Set(after.ledger.map(row=>row.id)).size,after.ledger.length);
+  const beforeIds=new Set(before.history.map(row=>row.id));
+  const observed=allowNewToday ? after.history.filter(row=>row.date!==quietDate || beforeIds.has(row.id)) : after.history;
+  assert.deepEqual(observed,before.history.map(row=>row.id==='m06-game-a' ? {...row,score:38} : row));
+  assert.deepEqual(after.players,before.players);
+  if (allowNewToday) {
+    assert.ok(before.goldEconomy.settledMatchupKeys.every(key=>after.goldEconomy.settledMatchupKeys.includes(key)));
+    assert.equal(after.goldEconomy.launchDateKey,before.goldEconomy.launchDateKey);
+  } else assert.deepEqual(after.goldEconomy,before.goldEconomy);
+  if (!allowNewToday) {
+    const day=after.schedule.find(row=>(row.dateKey || row.date)===settledDay);
+    const scheduled=day?.matchups.find(row=>row.id===settledGameId);
+    assert.equal(scheduled?.goldOutcome?.winnerId,'GP-B');
+    assert.equal(scheduled.playerAScore,38);
+    assert.deepEqual(day.unknownSettings,before.schedule[0].unknownSettings);
+  }
+}
+
+test('M06 settlement flips an actual historical Matchups edit and payout exactly once with a detached rollback',async t=>{
+  const {page,context,game}=await startSettlementFixture(t);
+  const before=await savedSettlement(game);
+  game.removeAllListeners('dialog');
+  let prompts=0;
+  game.on('dialog',dialog=>dialog.type()==='prompt' ? dialog.accept(['38','40'][prompts++]) : dialog.dismiss());
+  const historical=game.locator('#matchupsChronological .matchup-item').filter({hasText:'Synthetic Gold Alpha'});
+  await game.locator('#matchupsChronological > section').filter({hasText:'Synthetic Gold Alpha'})
+    .locator('.matchup-collapsible-header').click();
+  await historical.getByRole('button',{name:'Edit scores'}).click();
+  await game.waitForURL(/rollback\.html\?profile=/);
+  await settlementStatus(game).waitFor();
+  assert.equal(prompts,2);
+  const correction=new URL(game.url()).searchParams.get('profile');
+  const replay=await fullProfileResume(game,correction);
+  assert.equal(replay.replayed,true);
+  assert.deepEqual(replay.receipt.intent.profile.settlement.adjustments,(await savedSettlement(game)).ledger.slice(before.ledger.length));
+  await game.locator('#openCorrectedMatchups').click();
+  await game.waitForURL(/matchups\.html$/);
+  verifyFlippedSettlement(before,await savedSettlement(game));
+  await assert.rejects(startSettlement(page,before.row,[37,40]),/matchup_settlement_not_selected|profile_recovery_request_stale/);
+  const source=await openScoringPage(context,'settings.html');
+  assert.deepEqual(await profileImage(source),[0,17,254,255]);
+  await settleRollbackSourceMirror(source);
+  const frozen=await source.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));
+  assert.ok(frozen.receipts.some(row=>row.id===replay.receipt.id));
+  const destination=await completionProfile(t);
+  await configureContext(destination.context);
+  const target=await rollbackLoader(destination.context);
+  await restoreCompletionCheckpoint(target,frozen);
+  const frozenRead=await savedSettlement(target);
+  assert.deepEqual(frozenRead.schedule,frozen.snapshot.schedule);
+  verifyFlippedSettlement(before,frozenRead,{allowNewToday:true});
+  const detached=await openScoringPage(destination.context,'matchups.html');
+  verifyFlippedSettlement(before,await savedSettlement(detached),{allowNewToday:true});
+  const code=await target.evaluate(checkpoint=>TaskPointsStateRuntimeV2.getIsolatedCollectionDestination(checkpoint),frozen);
+  const grant=await source.evaluate(code=>TaskPointsStateRuntimeV2.authorizeIsolatedCollectionDestination(code),code);
+  assert.equal((await target.evaluate(([checkpoint,grant])=>TaskPointsStateRuntimeV2.readmitIsolatedDetachedCollection(checkpoint,grant),[frozen,grant])).confirmedDurable,true);
+  const readmitted=await openScoringPage(await destination.restart(),'matchups.html');
+  verifyFlippedSettlement(before,await savedSettlement(readmitted),{allowNewToday:true});
+});
+
+test('M06 settlement recovers from storage quota and interruption on either side of the payout',async t=>{
+  const {context,profile,game}=await startSettlementFixture(t);
+  const before=await savedSettlement(game);
+  const id=await startSettlement(game,before.row,[38,40]);
+  const loader=await rollbackLoader(context);
+  assert.equal(await game.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery('matchups')),id);
+  assert.deepEqual(await savedSettlement(loader),before);
+  await loader.evaluate(()=>{
+    const write=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(key,value){
+      if (key===TaskPointsCore.STORAGE_KEY) throw new DOMException('Synthetic settlement snapshot quota','QuotaExceededError');
+      return write.call(this,key,value);
+    };
+  });
+  await assert.rejects(fullProfileResume(loader,id),/Synthetic settlement snapshot quota/);
+  assert.deepEqual(await savedSettlement(loader),before);
+  const resumed=await profile.restart();
+  const reopened=await rollbackLoader(resumed);
+  await reopened.evaluate(()=>{
+    const add=IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add=function(row) {
+      if (row?.intent?.operation==='correct-settled-matchup') throw new DOMException('Synthetic settlement receipt quota','QuotaExceededError');
+      return add.apply(this,arguments);
+    };
+  });
+  await assert.rejects(fullProfileResume(reopened,id),/Synthetic settlement receipt quota/);
+  verifyFlippedSettlement(before,await savedSettlement(reopened));
+  assert.equal(await reopened.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery()),id);
+  const lastContext=await profile.restart();
+  const last=await rollbackLoader(lastContext);
+  const r=await fullProfileResume(last,id);
+  assert.equal(r.confirmedDurable,true);
+  verifyFlippedSettlement(before,await savedSettlement(last));
+  const afterResponseLoss=await rollbackLoader(await profile.restart());
+  const retry=await fullProfileResume(afterResponseLoss,id);
+  assert.equal(retry.replayed,true);
+  assert.deepEqual(retry.receipt,r.receipt);
+  verifyFlippedSettlement(before,await savedSettlement(afterResponseLoss));
+});
+
+test('M06 settlement rejects stale and competing inputs, preserves ambiguous evidence, and fences legacy saves',async t=>{
+  const {context,game}=await startSettlementFixture(t);
+  const before=await savedSettlement(game);
+  const peer=await openScoringPage(context,'matchups.html');
+  await peer.locator('#matchupsChronological .matchup-item').filter({hasText:'Synthetic Gold Alpha'}).waitFor({state:'attached'});
+  await settleRollbackSourceMirror(game);
+  await assert.rejects(startSettlement(peer,{...before.row,scoreB:39},[38,40]),/matchup_settlement_stale/);
+  await assert.rejects(peer.evaluate(()=>{
+    const core=TaskPointsCore,raw=core.parseTaskPointsStorageJson(localStorage.getItem(core.STORAGE_KEY));
+    return core.saveStateSnapshot(raw,{savePath:'matchups-edit-result',immediateWrite:true});
+  }),/Use the verified matchup correction/);
+  await game.evaluate(()=>{
+    const add=IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add=function(row) {
+      if (row?.intent?.operation==='correct-settled-matchup') throw new DOMException('Synthetic settlement intent quota','QuotaExceededError');
+      return add.apply(this,arguments);
+    };
+    window.restoreSettlementAdd=()=>{IDBObjectStore.prototype.add=add;};
+  });
+  await assert.rejects(startSettlement(game,before.row,[38,40]),/Synthetic settlement intent quota/);
+  await game.evaluate(()=>window.restoreSettlementAdd());
+  assert.equal(await game.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery('matchups')),null);
+  assert.deepEqual(await savedSettlement(peer),before);
+  const attempts=await Promise.allSettled([startSettlement(game,before.row,[38,40]),startSettlement(peer,before.row,[37,40])]);
+  assert.equal(attempts.filter(result=>result.status==='fulfilled').length,1);
+  const id=attempts.find(result=>result.status==='fulfilled').value;
+  const loader=await rollbackLoader(context);
+  assert.equal((await fullProfileResume(loader,id)).confirmedDurable,true);
+  const current=await openScoringPage(context,'matchups.html');
+  const saved=await savedSettlement(current);
+  await assert.rejects(startSettlement(current,saved.row,[36,40]),/matchup_settlement_source_unverified/);
+  assert.deepEqual(await savedSettlement(current),saved);
+});
+
+test('M06 settlement keeps a margin-only adjustment through JSON, ZIP, native restore and Reset All',async t=>{
+  const {context,game}=await startSettlementFixture(t);
+  const before=await savedSettlement(game);
+  const id=await startSettlement(game,before.row,[52,40]);
+  const loader=await rollbackLoader(context);
+  const receipt=(await fullProfileResume(loader,id)).receipt;
+  const applied=await savedSettlement(loader);
+  assert.equal(applied.row.goldOutcome.winnerId,'GP-A');
+  assert.deepEqual(applied.ledger.slice(0,before.ledger.length),before.ledger);
+  assert.deepEqual(applied.ledger.slice(before.ledger.length).map(row=>[row.playerId,row.amount]),[['GP-A',0.2]]);
+  for (const name of ['settlement.json','settlement.zip']) {
+    const source=await openScoringPage(context,'settings.html');
+    await settleRollbackSourceMirror(source);
+    const saved=await source.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(false,true));
+    assert.ok(saved.receipts.some(row=>row.id===receipt.id));
+    const bytes=name.endsWith('.zip') ? Buffer.from(await source.evaluate(async checkpoint=>
+      Array.from(new Uint8Array(await (await TaskPointsResponsiveExport.buildZipBlob([
+        {path:'checkpoint.json',blob:new Blob([JSON.stringify(checkpoint)])}
+      ])).arrayBuffer())),saved)) : Buffer.from(JSON.stringify(saved));
+    await source.close();
+    const settings=await openScoringPage(context,'settings.html');
+    allowRecoveryDialogs(settings);
+    await settings.locator('#settingsImportInput').setInputFiles({
+      name,mimeType:name.endsWith('.zip')?'application/zip':'application/json',buffer:bytes
+    });
+    await settings.waitForURL(/rollback\.html\?profile=/);
+    await fullProfileStatus(settings).getByText('Full profile verified.').waitFor();
+    const restored=await savedSettlement(settings);
+    assert.deepEqual(restored.row,applied.row);
+    assert.deepEqual(restored.ledger,applied.ledger);
+    await settings.close();
+  }
+  const native=await rollbackLoader(context);
+  await native.evaluate(()=>{
+    const core=TaskPointsCore,state=core.parseTaskPointsStorageJson(localStorage.getItem(core.STORAGE_KEY));
+    localStorage.setItem('taskpoints_backup_latest',JSON.stringify({timestamp:new Date().toISOString(),reason:'Synthetic settled rolling',
+      storageKey:core.STORAGE_KEY,summary:{tasks:state.tasks.length,completions:state.completions.length},state}));
+  });
+  assert.equal((await native.evaluate(()=>TaskPointsStateRuntimeV2.captureIsolatedNativeProfileBackup('rolling:latest'))).verified,true);
+  const restore=await native.evaluate(async()=>{
+    const runtime=TaskPointsStateRuntimeV2,checkpoint=await runtime.readIsolatedNativeProfileBackup('rolling:latest');
+    return runtime.startIsolatedNativeProfileRecovery('rolling:latest',checkpoint.checksum);
+  });
+  assert.equal((await fullProfileResume(native,restore)).confirmedDurable,true);
+  assert.deepEqual((await savedSettlement(native)).ledger,applied.ledger);
+  const settings=await openScoringPage(context,'settings.html');
+  const reset=await fullProfileWrite(settings,'reset-full-profile');
+  assert.equal((await fullProfileResume(await rollbackLoader(context),reset)).confirmedDurable,true);
+  const after=await canonicalSnapshot(await rollbackLoader(context));
+  assert.deepEqual(after.matchups ?? [],[]);
+  assert.deepEqual(after.goldLedger ?? [],[]);
+});
+
+const photoBytes=(page,id)=>page.evaluate(async id=>{
+  const blob=await TaskPointsCore.getImageBlob(id);
+  return blob && Array.from(new Uint8Array(await blob.arrayBuffer()));
+},id);
+
+test('M06 Game photo stages replacement bytes before the link, recovers, and clears through the real control',async t=>{
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,gamePhotos:true});
+  await admitCollection(page);
+  const game=await openScoringPage(context,'game.html');
+  await game.locator('#playersList [data-player-id="YOU"]').first().waitFor();
+  await settleRollbackSourceMirror(game);
+  assert.deepEqual(await photoBytes(game,'synthetic-image'),[0,17,254,255]);
+  await assert.rejects(game.evaluate(()=>TaskPointsCore.deleteImageBlob('synthetic-image')),/Use a verified Game photo change/);
+  const plan=await game.evaluate(async()=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=16; canvas.height=16;
+    const draw=canvas.getContext('2d');
+    draw.fillStyle='#ac135a'; draw.fillRect(0,0,16,16);
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+    const id=await TaskPointsStateRuntimeV2.startIsolatedGamePhoto('YOU','synthetic-image',blob);
+    return {id,bytes:Array.from(new Uint8Array(await blob.arrayBuffer()))};
+  });
+  const newId='img_v2_'+plan.id;
+  assert.equal(await photoBytes(game,newId),null);
+  const loader=await rollbackLoader(context);
+  await loader.evaluate(()=>{
+    const write=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(key,value) {
+      if (key===TaskPointsCore.STORAGE_KEY) throw new DOMException('Synthetic photo link quota','QuotaExceededError');
+      return write.call(this,key,value);
+    };
+  });
+  await assert.rejects(fullProfileResume(loader,plan.id),/Synthetic photo link quota/);
+  assert.equal((await canonicalSnapshot(loader)).youImageId,'synthetic-image');
+  assert.deepEqual(await photoBytes(loader,newId),plan.bytes);
+  assert.deepEqual(await photoBytes(loader,'synthetic-image'),[0,17,254,255]);
+  const restarted=await profile.restart();
+  const recovered=await rollbackLoader(restarted);
+  assert.equal((await fullProfileResume(recovered,plan.id)).confirmedDurable,true);
+  assert.equal((await canonicalSnapshot(recovered)).youImageId,newId);
+  const players=await openScoringPage(restarted,'game.html');
+  await players.locator('#viewCardBtn').click();
+  await players.locator('[data-act="edit"][data-id="YOU"]').click();
+  await players.locator('[data-act="clear-you-photo"][data-id="YOU"]').click();
+  await players.waitForURL(/rollback\.html\?profile=/);
+  await fullProfileStatus(players).getByText('Player photo verified.').waitFor();
+  assert.equal((await canonicalSnapshot(players)).youImageId,'');
+  assert.deepEqual(await photoBytes(players,newId),plan.bytes);
+  assert.deepEqual(await photoBytes(players,'synthetic-image'),[0,17,254,255]);
+  const home=await openScoringPage(restarted,'index.html');
+  await waitCollectionHome(home);
+  await settleRollbackSourceMirror(home);
+  const frozen=await home.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));
+  const destination=await completionProfile(t);
+  await configureContext(destination.context);
+  const target=await rollbackLoader(destination.context);
+  await restoreCompletionCheckpoint(target,frozen);
+  assert.equal((await canonicalSnapshot(target)).youImageId,'');
+  assert.deepEqual(await photoBytes(target,newId),plan.bytes);
 });

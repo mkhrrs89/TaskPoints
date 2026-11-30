@@ -22153,7 +22153,13 @@
         if (snapshot.sourceDrift || meta.mode !== 'owned') throw new Error('isolated_completion_source_conflict');
         const rewards = snapshot.completionRewards;
         if (!rewards) throw new Error('isolated_completion_rows_unverified');
-        const assertCurrent = () => ownedScoringSource(fixture, marker, meta, snapshot.completionOrigins, snapshot.ownedIds);
+        const assertGameResultCandidate=fixture.matchupSettlementCorrection===true
+          ? state=>assertLinkedMatchupSettlements(state,snapshot.journal) : null;
+        const assertCurrent = () => {
+          if (assertGameResultCandidate)
+            assertGameResultCandidate(core.parseTaskPointsStorageJson(global.localStorage.getItem(core.STORAGE_KEY),null));
+          return ownedScoringSource(fixture, marker, meta, snapshot.completionOrigins, snapshot.ownedIds);
+        };
         assertCurrent();
         const tasks = rows.filter(row=>snapshot.ownedIds.includes(row.id)).sort((a,b)=>a.legacyIndex-b.legacyIndex);
         let settingsSource,settings;
@@ -22171,7 +22177,7 @@
         };
         if (meta.completionEvidence) scoringSettings();
         const proof = {taskId:meta.homeTaskId,ownedIds:snapshot.ownedIds,tasks:tasks.map(row=>clone(row.value)),generation:meta.generation,
-          revision:meta.revision,completions:clone(rewards),deletions:clone(snapshot.deletions),permanentIds:snapshot.permanentIds,assertCurrent,
+          revision:meta.revision,completions:clone(rewards),deletions:clone(snapshot.deletions),permanentIds:snapshot.permanentIds,assertCurrent,assertGameResultCandidate,
           ...(meta.collection ? {heldTasks:clone(snapshot.heldTasks),heldCompletions:clone(snapshot.heldCompletions)} : {}),
           ...(meta.completionEvidence ? {scoringSettings} : {}),
           completionMembershipDays(completion) {
@@ -23178,7 +23184,9 @@
     const restore=operation==='restore-task-fields' || reward;
     const forward=operation===DETACHED_COLLECTION_READMISSION;
     const historical=operation==='restore-historical-profile';
-    const full=historical || operation==='restore-full-profile' || operation==='reset-full-profile';
+    const settlement=operation===MATCHUP_SETTLEMENT_CORRECTION;
+    const photo=operation===GAME_PHOTO_CHANGE;
+    const full=settlement || photo || historical || operation==='restore-full-profile' || operation==='reset-full-profile';
     const validRewardSelection=rewardIds===undefined ? typeof rewardId==='string' && Boolean(rewardId)
       : rewardId===undefined && Array.isArray(rewardIds) && rewardIds.length>=2
         && rewardIds.every((id,index)=>typeof id==='string' && id && (index===0 || rewardIds[index-1]<id));
@@ -23191,6 +23199,8 @@
       || (full ? profile?.epoch!=='isolated-recovery-'+actionId || !Array.isArray(profile.shadow?.tasks)
         || !Array.isArray(profile.shadow?.completions) || !/^sha256:[0-9a-f]{64}:\d+$/.test(profile.planDigest)
         || (profile.retiredHandoff!==undefined && (operation!=='reset-full-profile' || profile.retiredHandoff!==true))
+        || (settlement ? !validMatchupSettlement(profile.settlement) : profile.settlement!==undefined)
+        || (photo ? !validGamePhoto(profile.photo) : profile.photo!==undefined)
         : profile!==undefined)
       || (forward ? !/^sha256:[0-9a-f]{64}:\d+$/.test(handoff?.checksum) || !core.isIsolatedCreatedTaskId('v2-task-'+handoff.destination)
         || (handoff.destinationOrigin!==undefined && !parseHandoffDestination({authority:{destinationOriginVersion:1}},
@@ -23330,7 +23340,8 @@
       changes:ordered.map(([id,row])=>({id,before:row.value,after:null})),
       removedRewards:[...ledger.rows.values()].map(row=>row.value)
     };
-    if (intent.operation==='restore-full-profile') return {changes:[],removedRewards:[]};
+    if ([MATCHUP_SETTLEMENT_CORRECTION,GAME_PHOTO_CHANGE,'restore-full-profile'].includes(intent.operation))
+      return {changes:[],removedRewards:[]};
     if (!historical || historical.generation!==intent.source.generation) throw new Error('owned_collection_recovery_lineage_conflict');
     if (intent.operation==='restore-historical-profile') return {changes:[],removedRewards:[]};
     if (intent.operation==='restore-task-reward') {
@@ -23700,6 +23711,8 @@
         throw new Error('owned_projects_checkpoint_unverified');
       }
     }
+    assertLinkedMatchupSettlements(payload.snapshot,payload.receipts ?? []);
+    assertGamePhotoReceipts(payload.snapshot,payload.databases,payload.receipts ?? []);
     if (payload.v2Frozen && (payload.projectsAuthority || payload.notesAuthority || payload.gamePreferencesAuthority)) {
       const {fixture,meta,rows,completionRows}=payload.authority || {};
       if (!fixture || meta?.generation!==payload.generation || meta?.revision!==payload.revision)
@@ -23741,6 +23754,7 @@
     const pending = core.readPendingTaskMutations().record;
     const legacyEntries = new Map(currentLegacySource);
     const canonical = core.parseTaskPointsStorageJson(legacyEntries.get(core.STORAGE_KEY));
+    assertLinkedMatchupSettlements(canonical,journal);
     if (meta.taskCreate && currentLegacySource.some(([key])=>key.startsWith(core.ISOLATED_TASK_CREATE_PENDING_PREFIX)))
       throw new Error('rollback_pending_task_create_requires_recovery');
     const rollbackBase=meta.collection ? core.applyPendingTaskMutations(canonical,pending) : canonical;
@@ -23780,6 +23794,7 @@
     if (stableJson(core.parseTaskPointsStorageJson(raw)) !== stableJson(snapshot))
       throw new Error('rollback_snapshot_roundtrip_unverified');
     const databases = await captureRollbackDatabases();
+    assertGamePhotoReceipts(canonical,databases,journal);
     const native=nativeSource ? await nativeProfileBackupIdentity(nativeSource,currentLegacySource,databases,canonical) : null;
     const retained=[];
     if (automatic && native) {
@@ -24063,13 +24078,199 @@
       isolatedFullProfile:true,token:intent.actionId});
   }
 
-  async function stageIsolatedFullProfileRecovery(operation,checkpoint,nativeSource) {
-    const fixture=nativeSource ? ownedTaskContext(false,true,true) : collectionRecoveryContext();
+  const MATCHUP_SETTLEMENT_CORRECTION='correct-settled-matchup';
+  const GAME_PHOTO_CHANGE='change-player-photo';
+
+  function validGamePhoto(photo) {
+    return typeof photo?.playerId==='string' && Boolean(photo.playerId) && typeof photo.beforeId==='string'
+      && typeof photo.afterId==='string' && photo.beforeId!==photo.afterId
+      && (photo.afterId ? validGamePhotoBytes(photo.image) : photo.image===null);
+  }
+
+  function validGamePhotoBytes(image) {
+    return ['image/jpeg','image/png','image/webp'].includes(image?.type)
+      && Array.isArray(image.bytes) && image.bytes.length>0 && image.bytes.length<=2*1024*1024
+      && image.bytes.every(value=>Number.isInteger(value) && value>=0 && value<=255);
+  }
+
+  function gamePhotoLink(state,playerId) {
+    const players=state?.players?.filter(row=>row?.id===playerId);
+    if (playerId!=='YOU' && players?.length!==1) throw Error('game_photo_player_unverified');
+    const target=playerId==='YOU' ? state : players[0], field=playerId==='YOU' ? 'youImageId' : 'imageId';
+    if (!target || (target[field]!==undefined && typeof target[field]!=='string')
+      || target[playerId==='YOU' ? 'youImage' : 'image']) throw Error('game_photo_link_unverified');
+    return {target,field,id:target[field] || ''};
+  }
+
+  function gameImageStore(databases) {
+    return databases.find(db=>db.name==='taskpoints')?.stores.find(store=>store.name==='images' && store.keyPath===null);
+  }
+
+  function verifyGamePhoto(state,databases,photo) {
+    const {id}=gamePhotoLink(state,photo.playerId);
+    if (id!==photo.afterId || (photo.afterId && stableJson(gameImageStore(databases)?.rows.find(row=>row.key===id)?.blob)
+      !==stableJson(photo.image))) throw Error('game_photo_readback_unverified');
+  }
+
+  function assertGamePhotoReceipts(state,databases,journal) {
+    const photos=new Map();
+    for (const {intent} of journal) {
+      if (intent?.operation==='reset-full-profile') photos.clear();
+      else if (intent?.operation===GAME_PHOTO_CHANGE) photos.set(intent.profile.photo.playerId,intent.profile.photo);
+    }
+    for (const photo of photos.values()) verifyGamePhoto(state,databases,photo);
+  }
+
+  function planGamePhotoChange(before,databases,{playerId,beforeId,image,actionId}) {
+    if (core.readPendingPlayerEdits().length) throw Error('game_photo_pending_player_edits');
+    const after=clone(before), copy=clone(databases);
+    const link=gamePhotoLink(after,playerId);
+    const store=gameImageStore(copy);
+    if (link.id!==beforeId) throw Error('game_photo_stale_reference');
+    if ((beforeId && !store?.rows.some(row=>row.key===beforeId && row.blob)) || (image!==null && !validGamePhotoBytes(image))
+      || (!beforeId && image===null)) throw Error('game_photo_source_unverified');
+    const afterId=image ? 'img_v2_'+actionId : '';
+    if (image) {
+      if (!store || store.rows.some(row=>row.key===afterId)) throw Error('game_photo_store_unverified');
+      store.rows.push({key:afterId,blob:image});
+      store.rows.sort((a,b)=>a.key<b.key?-1:a.key>b.key?1:0);
+    }
+    // Keep prior bytes available to the pre-transition checkpoint.
+    link.target[link.field]=afterId;
+    const photo={playerId,beforeId,afterId,image};
+    if (!validGamePhoto(photo)) throw Error('game_photo_plan_unverified');
+    verifyGamePhoto(after,copy,photo);
+    return {after,databases:copy,photo};
+  }
+
+  function validMatchupSettlement(evidence) {
+    return typeof evidence?.id==='string' && Boolean(evidence.id)
+      && Number.isFinite(taskDueDateMillis(evidence.day))
+      && Array.isArray(evidence.history) && evidence.history.length===2
+      && evidence.history.every(row=>typeof row.id==='string' && Number.isFinite(row.score))
+      && Array.isArray(evidence.originalPayout) && evidence.originalPayout.length>0
+      && Array.isArray(evidence.adjustments) && evidence.adjustments.length>0
+      && [...evidence.originalPayout,...evidence.adjustments].every(row=>typeof row.id==='string'
+        && [evidence.id,'id:'+evidence.id].includes(row.matchupId) && Number.isFinite(row.amount))
+      && evidence.ref?.goldOutcome?.settled===true && evidence.ref.id===evidence.id;
+  }
+
+  function verifyLinkedMatchupSettlement(state,evidence) {
+    const {id,day,ref,history,adjustments,originalPayout}=evidence;
+    const actual=state?.matchups?.filter(row=>row.id===id);
+    const exact=(rows,expected)=>expected.every(row=>{
+      const found=rows?.filter(candidate=>candidate.id===row.id);
+      return found?.length===1 && stableJson(found[0])===stableJson(row);
+    });
+    if (actual?.length!==1 || stableJson(actual[0])!==stableJson(ref) || (ref.dateKey || ref.date)!==day
+      || !exact(state.gameHistory,history) || !exact(state.goldLedger,[...originalPayout,...adjustments]))
+      throw Error('matchup_settlement_readback_unverified');
+  }
+
+  function assertLinkedMatchupSettlements(state,journal) {
+    const lastReset=journal.findLastIndex(row=>row.intent?.operation==='reset-full-profile');
+    for (const {intent} of journal.slice(lastReset+1)) {
+      if (intent?.operation===MATCHUP_SETTLEMENT_CORRECTION)
+        verifyLinkedMatchupSettlement(state,intent.profile.settlement);
+    }
+  }
+
+  function planMatchupSettlement(before,{id,expected,scores,at}) {
+    const gold=global.TaskPointsRetroactiveGoldScoreAdjustments;
+    const unverified=()=>Error('matchup_settlement_source_unverified');
+    const matches=before?.matchups?.filter(row=>row?.id===id);
+    const prior=matches?.[0], outcome=prior?.goldOutcome;
+    if (!prior || matches.length!==1 || stableJson(expected)!==stableJson(prior))
+      throw Error('matchup_settlement_stale');
+    const day=prior.dateKey || prior.date, players=[prior.playerAId,prior.playerBId];
+    const ids=new Set(players);
+    const ledger=before.goldLedger;
+    const attached=(before.seasonHistory || []).some(season=>season?.tournamentMatchupResults?.some(row=>row?.id===id));
+    const conflictingCopy=(before.schedule || []).some(slot=>slot?.matchups?.some(row=>
+      (row.id===id || row.matchupId===id) && row.goldOutcome && stableJson(row.goldOutcome)!==stableJson(outcome)));
+    const outcomeFields=['settled','tie','winnerId','loserId','winnerPregameGold','loserPregameGold','winnerEffectiveGreed',
+      'theftRate','marginGoldAwarded','theftGoldStolen','scoreA','scoreB','settledAtISO','adjustmentRevision',
+      'adjustedAtISO','adjustmentReason'];
+    if (!gold?.reconcileEditedGold || !core.synchronizeChangedEditedScores || !Number.isFinite(taskDueDateMillis(day))
+      || typeof id!=='string' || !id || (prior.matchupId && prior.matchupId!==id)
+      || ids.size!==2 || players.some(player=>typeof player!=='string' || !player || player==='YOU')
+      || prior.seasonId || prior.seriesId || prior.seasonSeriesId || prior.tournamentId || before.currentSeason || attached || conflictingCopy
+      || !Array.isArray(scores) || scores.length!==2 || scores.some(score=>!Number.isFinite(score))
+      || !Number.isFinite(prior.scoreA) || !Number.isFinite(prior.scoreB)
+      || prior.scoreA!==prior.playerAScore || prior.scoreB!==prior.playerBScore
+      || (scores[0]===prior.scoreA && scores[1]===prior.scoreB)
+      || outcome?.settled!==true || outcome.tie || (outcome.adjustmentRevision ?? 0)!==0
+      || Object.keys(outcome).some(field=>!outcomeFields.includes(field))
+      || !players.includes(outcome.winnerId) || !players.includes(outcome.loserId) || outcome.winnerId===outcome.loserId
+      || outcome.winnerId!==players[prior.scoreA>prior.scoreB ? 0 : 1] || prior.scoreA===prior.scoreB
+      || !Number.isFinite(Date.parse(outcome.settledAtISO))
+      || before.goldEconomy?.version!==1 || !before.goldEconomy.settledMatchupKeys?.includes('id:'+id)
+      || !Array.isArray(ledger) || new Set(ledger.map(row=>row?.id)).size!==ledger.length) throw unverified();
+    const wallet=new Map();
+    for (const row of ledger) {
+      if (typeof row?.id!=='string' || !row.id || typeof row.playerId!=='string' || !row.playerId
+        || !Number.isFinite(row.amount) || !Number.isFinite(row.balanceAfter)
+        || Math.abs(row.amount*10-Math.round(row.amount*10))>1e-7) throw unverified();
+      const units=(wallet.get(row.playerId) ?? 0)+Math.round(row.amount*10);
+      if (Math.abs(units/10-row.balanceAfter)>1e-7) throw unverified();
+      wallet.set(row.playerId,units);
+    }
+    const originalPayout=ledger.filter(row=>row.matchupId===id || row.matchupId==='id:'+id);
+    const requiredPayout=[
+      ['matchup_margin',outcome.winnerId,outcome.marginGoldAwarded],
+      ['matchup_theft',outcome.winnerId,outcome.theftGoldStolen],
+      ['matchup_theft',outcome.loserId,-outcome.theftGoldStolen]
+    ].filter(([, ,amount])=>amount!==0);
+    if (!Number.isFinite(outcome.marginGoldAwarded) || !Number.isFinite(outcome.theftGoldStolen)
+      || outcome.marginGoldAwarded<0 || outcome.theftGoldStolen<0
+      || originalPayout.length!==requiredPayout.length || originalPayout.some(row=>row.dateKey!==day)
+      || requiredPayout.some(([type,player,amount])=>originalPayout.filter(row=>row.type===type
+        && row.playerId===player && row.amount===amount).length!==1)) throw unverified();
+
+    const after=clone(before), next=after.matchups.find(row=>row.id===id);
+    const history=players.map((player,index)=>{
+      const rows=after.gameHistory?.filter(row=>row?.date===day && row.playerId===player);
+      if (rows?.length!==1 || typeof rows[0].id!=='string' || !rows[0].id
+        || rows[0].score!==[prior.scoreA,prior.scoreB][index]) throw unverified();
+      rows[0].score=scores[index];
+      if (Array.isArray(after.opponentDripSchedules)) after.opponentDripSchedules=after.opponentDripSchedules
+        .filter(row=>!(row?.date===day && row.playerId===player));
+      return rows[0];
+    });
+    [next.scoreA,next.scoreB]=scores;
+    core.synchronizeChangedEditedScores(after,before);
+    const proof=gold.reconcileEditedGold(after,before,completionInstant(at));
+    const adjustments=after.goldLedger.slice(ledger.length);
+    const paid=(winner,player)=>winner.winnerId===player ? winner.marginGoldAwarded+winner.theftGoldStolen
+      : winner.loserId===player ? -winner.theftGoldStolen : 0;
+    const changedGold=Object.fromEntries(players.map(player=>[player,
+      Math.round((paid(next.goldOutcome,player)-paid(outcome,player))*10)]).filter(([,units])=>units!==0));
+    if (proof.adjustedMatchups!==1 || !adjustments.length || proof.adjustmentEntries!==adjustments.length
+      || adjustments.some(row=>row.matchupId!==id || !ids.has(row.playerId) || row.balanceAfter<0
+        || row.balanceAfter!==(wallet.get(row.playerId)+changedGold[row.playerId])/10
+        || row.meta?.reason!=='retroactive_score_edit')
+      || stableJson(Object.fromEntries(adjustments.map(row=>[row.playerId,Math.round(row.amount*10)])))!==stableJson(changedGold)
+      || stableJson(after.goldLedger.slice(0,ledger.length))!==stableJson(ledger)) throw unverified();
+    core.assertRecordedNpcHistoryPreserved(before,after,{savePath:'matchups-edit-result'});
+    const settlement={id,day,ref:next,history,adjustments,originalPayout};
+    if (!validMatchupSettlement(settlement)) throw unverified();
+    verifyLinkedMatchupSettlement(after,settlement);
+    return {after,settlement};
+  }
+
+  async function stageIsolatedFullProfileRecovery(operation,checkpoint,nativeSource,gameChange) {
+    const correction=operation===MATCHUP_SETTLEMENT_CORRECTION ? gameChange : null;
+    const photo=operation===GAME_PHOTO_CHANGE ? gameChange : null;
+    const fixture=gameChange ? ownedTaskContext(false,true)
+      : nativeSource ? ownedTaskContext(false,true,true) : collectionRecoveryContext();
     if (!fixture.taskCollection) throw new Error('profile_recovery_source_unverified');
+    if (correction && (fixture.matchupSettlementCorrection!==true || operation!==MATCHUP_SETTLEMENT_CORRECTION
+      || !global.location.pathname.endsWith('/matchups.html'))) throw Error('matchup_settlement_not_selected');
+    if (photo && (fixture.gamePhotoChanges!==true || !global.location.pathname.endsWith('/game.html'))) throw Error('game_photo_not_selected');
     if (core.isIsolatedProfileWriteBlocked()) throw new Error('profile_recovery_request_stale');
     const reset=operation==='reset-full-profile';
     const historical=operation==='restore-historical-profile';
-    if (!reset && ((!historical && operation!=='restore-full-profile') || checkpoint?.profileRecoveryVersion!==1))
+    if (!gameChange && !reset && ((!historical && operation!=='restore-full-profile') || checkpoint?.profileRecoveryVersion!==1))
       throw new Error('profile_recovery_requires_verified_backup');
     if (checkpoint) {
       checkpoint=clone(checkpoint);
@@ -24097,9 +24298,16 @@
         Object.assign(before,await inspectOwnedSidecars(db,fixture,prior));
         if (nativeSource && stableJson(await nativeProfileBackupIdentity(nativeSource,before.entries,before.databases))!==stableJson(checkpoint.nativeSource))
           throw new Error('profile_recovery_native_source_unverified');
-        const actionId=global.crypto.randomUUID(),epoch='isolated-recovery-'+actionId;
-        const entries=new Map(reset ? [[core.STORAGE_KEY,core.serializeTaskPointsStoredState({tasks:[],completions:[]})],
+        const actionId=gameChange?.actionId ?? global.crypto.randomUUID(),epoch='isolated-recovery-'+actionId;
+        const entries=new Map(gameChange ? before.entries : reset ? [[core.STORAGE_KEY,core.serializeTaskPointsStoredState({tasks:[],completions:[]})],
           [OWNED_TASK_SCORING,fixture.id]] : checkpoint.currentLegacySource);
+        const original=gameChange ? core.parseTaskPointsStorageJson(entries.get(core.STORAGE_KEY),null) : null;
+        const planned=correction ? planMatchupSettlement(original,correction)
+          : photo ? planGamePhotoChange(original,before.databases,photo) : null;
+        if (planned) {
+          if (correction && planned.settlement.day>=core.todayKey()) throw Error('matchup_settlement_requires_historical_date');
+          entries.set(core.STORAGE_KEY,core.serializeTaskPointsStoredState(planned.after));
+        }
         if (entries.has(ROLLBACK_HOLD) || entries.has(OWNED_TASK_FIXTURE) || entries.get(OWNED_TASK_SCORING)!==fixture.id)
           throw new Error('profile_recovery_source_unverified');
         if (meta.detachedHandoff && !reset) {
@@ -24111,11 +24319,14 @@
         entries.set(core.ISOLATED_PROFILE_GENERATION_KEY,epoch);
         entries.set(GENERATION_KEY,epoch);
         const after={entries:[...entries].sort(([a],[b])=>a<b?-1:a>b?1:0),
-          databases:reset ? before.databases.map(database=>({...database,stores:database.stores.map(store=>({...store,rows:[]}))}))
+          databases:gameChange ? planned.databases ?? before.databases : reset ? before.databases.map(database=>({...database,stores:database.stores.map(store=>({...store,rows:[]}))}))
             : historical ? historicalProfileDatabases(before.databases,checkpoint.databases) : checkpoint.databases};
         for (const sidecar of sidecars) {
           if (reset) after[sidecar.name]={present:false,payload:sidecar.empty()};
-          else {
+          else if (gameChange) {
+            const proof=verifySidecarArchive(sidecar,before[sidecar.name],fixture,prior,readSidecarRaw(sidecar,entries));
+            after[sidecar.name]={present:proof.owner.present,payload:proof.payload};
+          } else {
             const archived=checkpoint[sidecarArchive(sidecar)];
             const proof=verifySidecarArchive(sidecar,archived,fixture,prior,readSidecarRaw(sidecar,entries));
             if (stableJson(proof.journal)!==stableJson(before[sidecar.name].journal.slice(0,proof.journal.length)))
@@ -24128,6 +24339,8 @@
           throw new Error('profile_recovery_database_schema_changed');
         const state=isolatedCollectionSource(after.entries).effective;
         const shadow=core.isolatedTaskCollectionShadow(state,meta.collection.legacyDeletes);
+        if (planned && stableJson(core.parseTaskPointsStorageJson(entries.get(core.STORAGE_KEY),null))!==stableJson(planned.after))
+          throw Error('game_change_serialization_unverified');
         if (checkpoint) {
           const current=isolatedCollectionSource(before.entries).effective;
           if (stableJson(shadow)!==stableJson(core.isolatedTaskCollectionShadow(current,meta.collection.legacyDeletes)))
@@ -24146,12 +24359,13 @@
               throw new Error('profile_recovery_newer_history_needs_review');
           }
         }
-        const evidence={marker,before,after,backup:checkpoint?.checksum ?? null};
+        const evidence={marker,before,after,backup:checkpoint?.checksum ?? null,...(gameChange ? {gameChange} : {})};
         const planDigest=await previewRecoveryFingerprint(evidence);
         if (stableJson(before.databases)!==stableJson(await captureRollbackDatabases())) throw new Error('profile_recovery_source_changed');
         const intent=collectionRecoveryIntent({operation,actionId,generation:meta.generation,expectedRevision:meta.revision,
           ...(historical ? {source:{generation:checkpoint.generation,revision:checkpoint.revision,checksum:checkpoint.checksum}} : {}),
-          profile:{epoch,shadow,planDigest,...(retiredHandoff ? {retiredHandoff:true} : {})}});
+          profile:{epoch,shadow,planDigest,...(retiredHandoff ? {retiredHandoff:true} : {}),
+            ...(correction ? {settlement:planned.settlement} : {}),...(photo ? {photo:planned.photo} : {})}});
         const tx=db.transaction(sidecarStores(sidecars),'readwrite',{durability:'strict'}),store=tx.objectStore('meta');
         await withOwnedRecords(tx,(current,tasks,mutations,rewards,registered,pending,...values)=>{
           assertNotesDraftsSettled(fixture);
@@ -24160,7 +24374,7 @@
             || storage.getItem(ROLLBACK_HOLD)!==null || core.isIsolatedProfileWriteBlocked()) throw new Error('profile_recovery_source_changed');
           assertArchivedSidecars(sidecars,before,values,mutations);
           if (pending?.generation===meta.generation) throw new Error('profile_recovery_resume_previous_request');
-          if (!reset && (!registered || registered.generation!==checkpoint.generation || registered.revision!==checkpoint.revision
+          if (!gameChange && !reset && (!registered || registered.generation!==checkpoint.generation || registered.revision!==checkpoint.revision
             || stableJson(checkpoint.receipts)!==stableJson(prior.journal.slice(0,checkpoint.revision))))
             throw new Error('profile_recovery_backup_lineage_unverified');
           store.add({id:fullProfilePlanKey(actionId),intent,evidence});
@@ -24180,6 +24394,27 @@
 
   function startIsolatedFullProfileRecovery(operation, checkpoint) {
     return stageIsolatedFullProfileRecovery(operation,checkpoint);
+  }
+
+  function startIsolatedMatchupSettlement(id,expected,scores) {
+    return stageIsolatedFullProfileRecovery(MATCHUP_SETTLEMENT_CORRECTION,undefined,undefined,
+      {id,expected,scores,at:nowIso(),actionId:global.crypto.randomUUID()});
+  }
+
+  async function startIsolatedGamePhoto(playerId,beforeId,blob) {
+    if (blob!==null && (!(blob instanceof global.Blob) || !blob.size || blob.size>2*1024*1024))
+      throw Error('game_photo_file_unverified');
+    let image=null;
+    if (blob!==null) {
+      image={type:blob.type,bytes:Array.from(new Uint8Array(await blob.arrayBuffer()))};
+      if (!validGamePhotoBytes(image)) throw Error('game_photo_file_unverified');
+      const bitmap=await global.createImageBitmap(blob);
+      try {
+        if (!bitmap.width || !bitmap.height || bitmap.width*bitmap.height>16000000) throw Error('game_photo_file_unverified');
+      } finally {bitmap.close();}
+    }
+    return stageIsolatedFullProfileRecovery(GAME_PHOTO_CHANGE,undefined,undefined,
+      {playerId,beforeId,image,actionId:global.crypto.randomUUID()});
   }
 
   function assertProfileEntriesAllowed(before,after,current) {
@@ -24208,15 +24443,25 @@
     } finally {db.close();}
   }
 
-  async function readIsolatedFullProfileRecovery() {
-    requireDetachedRecoveryPage();
+  async function readIsolatedFullProfileRecovery(originPage) {
+    const isMatchups=originPage==='matchups';
+    const gameOperation=isMatchups ? MATCHUP_SETTLEMENT_CORRECTION : originPage==='game' ? GAME_PHOTO_CHANGE : null;
+    if (gameOperation) {
+      requireIsolatedTaskExperiment();
+      if (isMatchups ? !global.location.pathname.endsWith('/matchups.html') || !core.usesIsolatedMatchupCorrection()
+        : !global.location.pathname.endsWith('/game.html') || !core.usesIsolatedGamePhoto()) return null;
+    } else requireDetachedRecoveryPage();
     if (!(await global.indexedDB.databases()).some(database=>database.name===DB_NAME)) return null;
     const db=await openOwnedDatabase(false);
     try {
       const store=db.transaction('meta','readonly').objectStore('meta');
       const [pending,meta]=await Promise.all([requestPromise(store.get(FULL_PROFILE_RECOVERY)),requestPromise(store.get(OWNED_TASK_META))]);
-      return pending && (pending.generation===meta?.generation || global.localStorage.getItem(ROLLBACK_HOLD)!==null)
-        ? pending.actionId : null;
+      if (!pending || (pending.generation!==meta?.generation && global.localStorage.getItem(ROLLBACK_HOLD)===null)) return null;
+      if (gameOperation) {
+        const plan=await requestPromise(db.transaction('meta','readonly').objectStore('meta').get(fullProfilePlanKey(pending.actionId)));
+        if (plan?.intent?.operation!==gameOperation) return null;
+      }
+      return pending.actionId;
     } finally {db.close();}
   }
 
@@ -24232,6 +24477,24 @@
         if (!intent.profile || intent.actionId!==actionId || !evidence || await previewRecoveryFingerprint(evidence)!==intent.profile.planDigest
           || storage.getItem(OWNED_TASK_FIXTURE)!==evidence.marker) throw new Error('profile_recovery_plan_unverified');
         const {before,after,marker}=evidence,fixture=JSON.parse(marker),hold=profileRecoveryHold(intent);
+        const linked=intent.profile.settlement;
+        if (linked) {
+          const fromProfile=entries=>core.parseTaskPointsStorageJson(new Map(entries).get(core.STORAGE_KEY),null);
+          const previous=fromProfile(before.entries), target=fromProfile(after.entries);
+          verifyLinkedMatchupSettlement(target,linked);
+          if (fixture.matchupSettlementCorrection!==true || evidence.gameChange.actionId!==actionId
+            || stableJson(previous.matchups.find(row=>row.id===linked.id))!==stableJson(evidence.gameChange.expected)
+            || stableJson(target.goldLedger)!==stableJson([...previous.goldLedger,...linked.adjustments]))
+            throw Error('matchup_settlement_plan_unverified');
+        }
+        if (intent.profile.photo) {
+          const target=core.parseTaskPointsStorageJson(new Map(after.entries).get(core.STORAGE_KEY),null);
+          if (fixture.gamePhotoChanges!==true || evidence.gameChange.actionId!==actionId) throw Error('game_photo_plan_unverified');
+          verifyGamePhoto(target,after.databases,intent.profile.photo);
+        }
+        const verifyLinked=()=>{
+          if (linked) verifyLinkedMatchupSettlement(core.parseTaskPointsStorageJson(storage.getItem(core.STORAGE_KEY),null),linked);
+        };
         const sidecars=sidecarsFor(fixture);
         if (OWNED_SIDECARS.some(sidecar=>sidecars.includes(sidecar)!==Boolean(before[sidecar.name])
           || Boolean(before[sidecar.name])!==Boolean(after[sidecar.name]))) throw new Error('owned_sidecar_recovery_lineage_unverified');
@@ -24245,6 +24508,9 @@
           const archives=await inspectOwnedSidecars(db,fixture,initial);
           if (Object.values(archives).some(({journal})=>!journal.some(row=>row.actionId===actionId)))
             throw new Error('owned_sidecar_readback_unverified');
+          verifyLinked();
+          if (intent.profile.photo)
+            verifyGamePhoto(core.parseTaskPointsStorageJson(storage.getItem(core.STORAGE_KEY),null),await captureRollbackDatabases(),intent.profile.photo);
           return {confirmedDurable:true,replayed:true,receipt:existing};
         }
         if ((activeHold!==null && activeHold!==hold) || (existing ? initial.meta.mode!=='owned' || initial.meta.generation!==intent.profile.epoch
@@ -24277,6 +24543,7 @@
           for (const [name] of current) if (!target.has(name)) storage.removeItem(name);
           for (const [name,value] of after.entries) if (storage.getItem(name)!==value) storage.setItem(name,value);
           if (stableJson(fullProfileEntries())!==stableJson(after.entries)) throw new Error('profile_recovery_storage_readback_failed');
+          verifyLinked();
         },intent.profile.retiredHandoff===true);
         const tx=db.transaction(sidecarStores(sidecars),'readwrite',{durability:'strict'});
         const receipt=await withOwnedRecords(tx,(meta,rows,journal,rewards,...values)=>{
@@ -24319,6 +24586,7 @@
         if (verified.sourceDrift || !verified.journal.some(row=>stableJson(row)===stableJson(receipt))
           || stableJson(after.databases)!==stableJson(await captureRollbackDatabases())
           || stableJson(after.entries)!==stableJson(fullProfileEntries())) throw new Error('profile_recovery_readback_unverified');
+        verifyLinked();
         core.withIsolatedProfileRecoveryWrite(hold,()=>storage.removeItem(ROLLBACK_HOLD));
         if (storage.getItem(ROLLBACK_HOLD)!==null) throw new Error('profile_recovery_hold_unverified');
         return {confirmedDurable:true,replayed:Boolean(existing),receipt};
@@ -24489,6 +24757,8 @@
       const lock=storage.getItem(ROLLBACK_HOLD);
       const done=marker===sealed && lock===null;
       const {effective,journal}=isolatedCollectionSource();
+      assertLinkedMatchupSettlements(effective,payload.receipts);
+      if (fixture.gamePhotoChanges) assertGamePhotoReceipts(effective,await captureRollbackDatabases(),payload.receipts);
       const observed=core.isolatedTaskCollectionShadow(effective,meta.collection.legacyDeletes);
       const admitted=new Set(rows.filter(row=>core.normalizeTask(row.value).status!=='trashed').map(row=>row.id));
       const preserve=row=>admitted.has(row.id) ? Object.fromEntries(Object.entries(row)
@@ -24867,6 +25137,8 @@
     prepareIsolatedTaskRollback,
     prepareIsolatedTaskCollectionPackage,
     startIsolatedFullProfileRecovery,
+    startIsolatedMatchupSettlement,
+    startIsolatedGamePhoto,
     captureIsolatedNativeProfileBackup,
     queueIsolatedNativeProfileBackup,
     readIsolatedNativeProfileBackup,

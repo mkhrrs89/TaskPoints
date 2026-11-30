@@ -1393,22 +1393,32 @@ preferences are admitted under the signed destination handoff.
   profile and player journals, badges, images, schedules, results, ranking
   and season metadata. Qualify player creation, edits, deletion, image
   replacement, and every cross-page reader and writer together.
-- [ ] Establish a restart-safe Game result and Gold settlement relationship.
-  The existing Main result edit can correct score aliases, change a settled
-  outcome, and append Gold adjustments to a single V1 snapshot. A V2 Game
-  receipt alone cannot acknowledge that operation while Gold is still a
-  separately persisted V1 ledger. Keep its source checks and the
-  changed-settlement hold until the linked transaction is demonstrated.
+- [x] Prove the linked transaction for a first correction of a supported
+  settled historical NPC matchup. The real Matchups editor stages the V2
+  intent, including the original payout, corrected scores, copied results
+  and exact Gold adjustments. The existing V1 snapshot receives both
+  effects in one write. V2 verifies the result and ledger against that
+  intent before acknowledging the receipt. The shared recovery hold
+  preserves unfinished work across quota, restart and lost acknowledgment.
+- [x] Prove a staged player photo replacement and the real clear-photo
+  control in a synthetic profile. Verify the replacement bytes before the
+  live reference changes. Keep the old image available in recovery.
+- [ ] Qualify additional settlement cases. The supported route requires an
+  explicit unique matchup and historical source scores, matching original
+  ledger rows and balances, and a first adjustment with no season effects.
+  YOU, Season or tournament results, already adjusted matchups, ambiguous
+  payout history and changes that need unrelated corrections require
+  further verified transitions.
 - [ ] Qualify the entire Game bundle in profile recovery, including supported
   detached V1 roster or result edits and attachment replacement. Qualify
   the physical iPhone handoff, older clients, and production separately.
 
-M06 remains **Working**. The next implementation should use a single
-settled matchup correction to prove the shared boundary needed by M06 and
-M07. It needs the original outcome and Gold adjustment identities, exact
-source revisions, durable unfinished work, and verified restart and
-readback. Independent synthetic Gold work can use the existing recovery
-infrastructure. Gold settlement authority still needs this shared proof.
+M06 remains **Working**. The supported correction uses V2 authority for
+admission and recovery. The result and adjustment remain in the verified
+compatible snapshot for existing readers. General Gold ownership and the
+ordinary V1 payout process retain their current authority. Player creation,
+editing, deletion, activation, ratings and badges still need a safe roster
+transition. Combined roster and photo writes require their own evidence.
 
 The candidate passed all five M06 Chromium cases and all nine selected
 Task, Today, Projects, Notes, scoring, and recovery cases. The synchronized
@@ -1417,3 +1427,11 @@ reward-recovery checkpoint refused a concurrent source revision and passed
 the focused rerun. The Node comparison ran 3,183 tests per revision,
 including the separately run idle-maintenance file. Each revision had
 3,163 passes, the same 19 failures, and one TODO.
+
+The follow-up against `2365bf11` passed five new Chromium cases and the
+same 12 existing browser cases on the baseline and candidate. The new
+cases exercised the real score editor, original payout identities, a
+winner flip, margin-only adjustment, quota and restart, signed rollback and
+readmission, profile JSON and ZIP, registered rolling restore, and Reset
+All. The photo case interrupted the snapshot write after the image bytes
+were verified, then resumed and used the real clear-photo control.

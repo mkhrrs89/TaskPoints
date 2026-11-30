@@ -592,7 +592,7 @@
     });
   }
 
-  function reconcileOne(state, previousState, matchup, priorMatchup) {
+  function reconcileOne(state, previousState, matchup, priorMatchup, adjustedAtISO = new Date().toISOString()) {
     const priorOutcome = priorMatchup?.goldOutcome;
     if (!priorOutcome || priorOutcome.settled !== true) return false;
     const desired = desiredOutcome(state, previousState, matchup, priorMatchup, priorOutcome);
@@ -617,7 +617,6 @@
     if (!outcomeChanged) return false;
 
     const revision = Math.max(0, Math.trunc(Number(priorOutcome.adjustmentRevision) || 0)) + (financialChanged ? 1 : 0);
-    const adjustedAtISO = new Date().toISOString();
     const matchupId = String(matchup?.id || matchup?.matchupId || matchupKey(matchup));
     const date = rowDateKey(matchup) || rowDateKey(priorMatchup);
     const seasonId = String(matchup?.seasonId || priorMatchup?.seasonId || '');
@@ -663,7 +662,7 @@
     return true;
   }
 
-  function reconcileEditedGold(stateInput, previousStateInput) {
+  function reconcileEditedGold(stateInput, previousStateInput, adjustedAtISO) {
     const state = stateInput && typeof stateInput === 'object' ? stateInput : {};
     const previous = previousStateInput && typeof previousStateInput === 'object' ? previousStateInput : {};
     if (Number(state?.goldEconomy?.version) !== ECONOMY_VERSION || !Array.isArray(state?.goldLedger)) {
@@ -678,7 +677,7 @@
       if (!matchup) return;
       const prior = previousByKey.get(matchupKey(matchup, index));
       if (!prior) return;
-      if (reconcileOne(state, previous, matchup, prior)) adjustedMatchups += 1;
+      if (reconcileOne(state, previous, matchup, prior, adjustedAtISO)) adjustedMatchups += 1;
     });
 
     return {

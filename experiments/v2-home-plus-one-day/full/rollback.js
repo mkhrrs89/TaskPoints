@@ -68,8 +68,10 @@
       try {
         const result=await runtime.resumeIsolatedFullProfileRecovery(actionId);
         if (!result.confirmedDurable) throw new Error('Profile receipt could not be verified.');
-        status.textContent='Full profile verified.';
-        document.getElementById('openRecoveredHome').hidden=false;
+        const matchup=result.receipt.intent.operation==='correct-settled-matchup';
+        const photo=result.receipt.intent.operation==='change-player-photo';
+        status.textContent=matchup ? 'Matchup and Gold adjustment verified.' : photo ? 'Player photo verified.' : 'Full profile verified.';
+        document.getElementById(matchup ? 'openCorrectedMatchups' : photo ? 'openRecoveredGame' : 'openRecoveredHome').hidden=false;
       } catch (error) {
         status.textContent=`Profile recovery is paused. ${error.message}`;
         resume.disabled=false;
