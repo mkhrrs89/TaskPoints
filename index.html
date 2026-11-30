@@ -12613,6 +12613,9 @@ function getTaskRescheduleCalendar() {
         <button type="button" data-task-reschedule-action="today">Today</button>
         <button type="button" data-task-reschedule-action="tomorrow">Tomorrow</button>
       </div>
+      <div class="task-reschedule-shortcuts" style="margin-top:8px">
+        <button type="button" data-task-reschedule-action="remove-date">Remove Date</button>
+      </div>
     </div>`;
   document.body.appendChild(overlay);
 
@@ -12633,6 +12636,7 @@ function getTaskRescheduleCalendar() {
     if (action === 'close') return closeTaskRescheduleCalendar();
     if (action === 'today') return applyTaskRescheduleDate(todayKey());
     if (action === 'tomorrow') return applyTaskRescheduleDate(dateKey(addDays(new Date(), 1)));
+    if (action === 'remove-date') return applyTaskRescheduleDate(null);
     if (action === 'previous' || action === 'next') {
       const change = action === 'previous' ? -1 : 1;
       taskRescheduleDisplayMonth = new Date(
@@ -12736,9 +12740,10 @@ function closeTaskRescheduleCalendar(force = false) {
 function setTaskRescheduleFeedback(newDateKey, stage) {
   const overlay = $('taskRescheduleCalendar');
   if (!overlay) return;
-  const date = fromKey(newDateKey);
+  const removingDate = newDateKey === null;
+  const date = removingDate ? null : fromKey(newDateKey);
   if (stage === 'saving'
-    && taskRescheduleDisplayMonth
+    && date && taskRescheduleDisplayMonth
     && (date.getFullYear() !== taskRescheduleDisplayMonth.getFullYear()
       || date.getMonth() !== taskRescheduleDisplayMonth.getMonth())) {
     taskRescheduleDisplayMonth = new Date(date.getFullYear(), date.getMonth(), 1);
@@ -12747,13 +12752,19 @@ function setTaskRescheduleFeedback(newDateKey, stage) {
   overlay.dataset.stage = stage;
   const feedback = overlay.querySelector('#taskRescheduleFeedback');
   if (feedback) {
-    feedback.textContent = stage === 'saving'
-      ? 'Saving new date…'
-      : stage === 'saved'
-        ? '✓ Rescheduled!'
-        : stage === 'unchanged'
-          ? '✓ Date already selected'
-          : 'Could not save. Tap a date to try again.';
+    feedback.textContent = removingDate
+      ? (stage === 'saving' ? 'Removing date…'
+        : stage === 'saved' ? '✓ Date removed!'
+          : stage === 'unchanged' ? '✓ Already undated'
+            : 'Could not remove date. Try again.')
+      : (stage === 'saving' ? 'Saving new date…'
+        : stage === 'saved' ? '✓ Rescheduled!'
+          : stage === 'unchanged' ? '✓ Date already selected'
+            : 'Could not save. Tap a date to try again.');
+  }
+  if (removingDate) {
+    if (stage === 'saved') renderTaskRescheduleCalendar();
+    return;
   }
   const chosen = overlay.querySelector('[data-task-reschedule-date="' + newDateKey + '"]');
   if (!chosen) return;
@@ -12782,7 +12793,7 @@ function queueTaskRescheduleAfterPaint(callback) {
 }
 
 function applyTaskRescheduleDate(newDateKey) {
-  if (taskReschedulePending || !isTaskRescheduleDateKey(newDateKey) || !taskRescheduleTaskId) return false;
+  if (taskReschedulePending || (newDateKey !== null && !isTaskRescheduleDateKey(newDateKey)) || !taskRescheduleTaskId) return false;
   const task = state.tasks.find(item => item?.id === taskRescheduleTaskId);
   if (!task || task.completedAtISO || task.hidden || isTaskTrashed(task)
     || getTaskStatus(task) === 'wontdo') {
@@ -12793,9 +12804,10 @@ function applyTaskRescheduleDate(newDateKey) {
   const taskId = taskRescheduleTaskId;
   const revision = ++taskRescheduleRevision;
   taskReschedulePending = true;
-  setTaskRescheduleFeedback(newDateKey, task.dueDateISO === newDateKey ? 'unchanged' : 'saving');
+  const unchanged = newDateKey === null ? !task.dueDateISO : task.dueDateISO === newDateKey;
+  setTaskRescheduleFeedback(newDateKey, unchanged ? 'unchanged' : 'saving');
 
-  if (task.dueDateISO === newDateKey) {
+  if (unchanged) {
     // A tap on the already-selected date still gets an acknowledgement.
     taskRescheduleFeedbackTimer = setTimeout(() => {
       if (revision !== taskRescheduleRevision || taskRescheduleTaskId !== taskId) return;
@@ -12829,13 +12841,13 @@ function applyTaskRescheduleDate(newDateKey) {
     trackDueDatePush(liveTask, previous.dueDateISO, newDateKey);
     liveTask.updatedAtISO = new Date().toISOString();
     try {
-      persistTaskActionMutation(liveTask, 'swipe-right-reschedule');
+      persistTaskActionMutation(liveTask, newDateKey === null ? 'swipe-right-remove-date' : 'swipe-right-reschedule');
     } catch (error) {
       Object.assign(liveTask, previous);
       taskReschedulePending = false;
       setTaskRescheduleFeedback(newDateKey, 'error');
       console.warn('Failed to save the rescheduled task.', error);
-      alert('Could not save the new date. Please try again.');
+      alert(newDateKey === null ? 'Could not remove the date. Please try again.' : 'Could not save the new date. Please try again.');
       return;
     }
     // "Rescheduled!" only appears after the existing guarded journal succeeds.

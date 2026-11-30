@@ -31,7 +31,10 @@ function fixture() {
     addDays: (date,days) => new Date(date.getFullYear(),date.getMonth(),date.getDate()+days),
     isTaskTrashed:()=>false, getTaskStatus:()=> 'active',
     assertTaskActionMutationWritable:()=>calls.writable,
-    trackDueDatePush(t,oldDay,newDay) { if(newDay>oldDay) t.postponedDays+=5; },
+    trackDueDatePush(t,oldDay,newDay) {
+      if (!t.originalDueDateISO && (newDay || oldDay)) t.originalDueDateISO = newDay || oldDay || null;
+      if (oldDay && newDay && newDay>oldDay) t.postponedDays+=5;
+    },
     persistTaskActionMutation(t,action) {
       if(calls.throwSave)throw new Error('storage locked');
       calls.saves.push({action,date:t.dueDateISO});
@@ -176,4 +179,58 @@ test('unsaved selections do not show a success checkmark', () => {
  assert.doesNotMatch(style,/task-reschedule-day\.is-picking::after/);
  assert.match(source,/if \(stage === 'error'\) \{/);
  assert.match(source,/chosen\.classList\.remove\('is-picking', 'is-saved'\)/);
+});
+
+
+test('Remove Date uses the guarded journal, preserves task metadata and refreshes the list', () => {
+ const f=fixture();
+ Object.assign(f.task,{points:3,importance:'High',tags:['home'],postponedDays:7});
+ const before=JSON.parse(JSON.stringify(f.task));
+ assert.equal(f.context.applyTaskRescheduleDate(null),true);
+ assert.equal(f.task.dueDateISO,before.dueDateISO);
+ assert.equal(f.calls.saves.length,0);
+ assert.equal(f.context.applyTaskRescheduleDate(null),false);
+ f.flushFrame(); f.flushFrame();
+ assert.equal(f.task.dueDateISO,null);
+ assert.deepEqual({...f.task,updatedAtISO:before.updatedAtISO},{...before,dueDateISO:null});
+ assert.deepEqual(f.calls.saves,[{action:'swipe-right-remove-date',date:null}]);
+ assert.equal(f.calls.renders,1);
+ assert.equal(f.calls.critical,1);
+ f.flushTimers();
+ assert.equal(f.context.applyTaskRescheduleDate(null),false,'calendar is closed');
+});
+test('Remove Date on an undated task acknowledges without writing', () => {
+ for(const dueDateISO of [null,'',undefined]){
+  const f=fixture(); f.task.dueDateISO=dueDateISO;
+  assert.equal(f.context.applyTaskRescheduleDate(null),true);
+  f.flushFrame(); f.flushFrame();
+  assert.equal(f.calls.saves.length,0);
+  assert.equal(f.task.dueDateISO,dueDateISO);
+  f.flushTimers();
+ }
+});
+test('Remove Date respects the storage write lock and rolls back failed journals', () => {
+ for(const mode of ['locked','failure']){
+  const f=fixture(); f.task.postponedDays=7;
+  const before=JSON.parse(JSON.stringify(f.task));
+  if(mode==='locked') f.calls.writable=false;
+  else f.calls.throwSave=true;
+  assert.equal(f.context.applyTaskRescheduleDate(null),true);
+  f.flushFrame(); f.flushFrame();
+  assert.deepEqual(f.task,before);
+  assert.equal(f.calls.saves.length,0);
+  assert.equal(f.calls.renders,0);
+  assert.equal(f.calls.critical,0);
+ }
+});
+test('Remove Date is a distinct button and routes only explicit null to the undated action', () => {
+ assert.match(source,/data-task-reschedule-action="remove-date">Remove Date<\/button>/);
+ assert.match(source,/if \(action === 'remove-date'\) return applyTaskRescheduleDate\(null\)/);
+ assert.match(source,/Removing date…/);
+ assert.match(source,/Date removed!/);
+ for(const value of [undefined,'',false,0]){
+  const f=fixture();
+  assert.equal(f.context.applyTaskRescheduleDate(value),false);
+  assert.equal(f.calls.saves.length,0);
+ }
 });
