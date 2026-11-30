@@ -1332,3 +1332,39 @@ The final Chromium run passed all 18 cases, including the five M04 cases.
 The same 13 existing cases passed on `03691f8c`. The broader 1,760-case
 comparison had 1,730 passes, the same 29 failures, and the same one TODO on
 both revisions.
+
+## M05 Notes collection acceptance
+
+The synthetic authority uses the preview Notes bundle's source fields and the
+shared sidecar transaction, receipt and profile recovery paths. It keeps both
+original Notes copies and marker evidence at admission, including a shorter or
+empty marked cache. Text, line order, whitespace, Unicode, and JSON-shaped
+content are preserved. Completion-linked Mood Notes stay with their original
+reward records.
+
+- [x] Inventory General Notes, read-only Mood Notes, the two V1 copies and
+  flags, automatic save events, snapshot writers, and Settings restore routes.
+- [x] Save the first edit and rapid input with one recoverable draft per editor.
+  Display Saved only after a verified commit. Preserve conflicting drafts,
+  report quota failures and verify retries, navigation and Chromium restart.
+- [x] Keep Home and Settings snapshot saves from reverting owned Notes.
+  Exercise the real Settings recovery and supported backup merge controls.
+- [x] Verify Notes toolbar JSON export and import, Settings ZIP import, native
+  rolling backup recovery after interruption, and Reset All. Keep pending
+  drafts intact and hold profile recovery until they are settled.
+- [x] Restore into disposable V1, make a Notes edit, and readmit it through
+  the signed handoff. Confirm ordinary Notes still uses V1 when opted out.
+- [ ] Qualify real-device input timing, iPhone storage handoff, older-client
+  retirement, and full-app recovery. Contradictory or oversized sources,
+  unsaved or conflicting drafts, and backups without verified Notes lineage
+  need review. Other native backup formats still need their Notes-specific
+  production qualification.
+
+M05 remains **Working**. M06 Game can use the shared receipt and recovery
+boundary in synthetic storage. Existing M02–M04 safeguards still apply,
+including the open work on changes to settled scores and payouts.
+
+All seven new M05 Chromium cases and all 18 existing scoped Chromium cases
+passed. The same 18 existing cases passed on `856b9977`. The broader
+1,791-case comparison had 1,760 passes, the same 30 failures, and the same
+one TODO on both revisions.

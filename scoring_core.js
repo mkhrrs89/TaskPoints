@@ -26,6 +26,7 @@
   let isolatedCollectionSelected = false;
   let isolatedTodaySelected = false;
   let isolatedProjectsSelected = false;
+  let isolatedNotesSelected = false;
   let isolatedCollectionDeletedRewards = new Set();
 
   function rememberIsolatedCollection(raw) {
@@ -89,6 +90,35 @@
     } catch (_) { return false; }
   }
 
+  function usesIsolatedNotesCollection() {
+    if (!isolatedCompletionOrigin) return false;
+    try {
+      const fixture=JSON.parse(global.localStorage.getItem(ISOLATED_TASK_FIXTURE_KEY));
+      isolatedNotesSelected ||= fixture?.syntheticOnly===true && fixture.taskCollection===true && fixture.notesCollection===true;
+    } catch (_) { /* Retain the previously observed owner. */ }
+    return isolatedNotesSelected;
+  }
+
+  function usesDetachedNotesCollection() {
+    if (!isolatedCompletionPage || global.__TASKPOINTS_OWNED_TASK_SYNTHETIC__!==true || usesIsolatedNotesCollection()) return false;
+    try {
+      return JSON.parse(global.localStorage.getItem('taskpoints_isolated_collection_restore_receipt_v1'))?.notesAuthority===1;
+    } catch (_) { return false; }
+  }
+
+  let checkedDetachedNotesWrite = false;
+  function withDetachedNotesWrite(write) {
+    if (!usesDetachedNotesCollection() || isolatedProfileWriteBlocked()) throw new Error('Detached Notes are unavailable.');
+    checkedDetachedNotesWrite=true;
+    try {return write();} finally {checkedDetachedNotesWrite=false;}
+  }
+
+  function isolatedNotesWriteBlocked(key) {
+    if (checkedProfileWrite || ![NOTES_STORAGE_KEY,NOTES_DIRTY_KEY,NOTES_AUTHORITY_KEY].includes(String(key))) return false;
+    return usesIsolatedNotesCollection() || (usesDetachedNotesCollection()
+      && !(checkedDetachedNotesWrite && String(key)===NOTES_STORAGE_KEY));
+  }
+
   // Raw aliases have no authority to replace the collection. The checked
   // writer admits a snapshot synchronously after its scoring and shadow checks.
   let checkedCollectionWrite = 0;
@@ -143,6 +173,7 @@
     prototype.setItem=function collectionCheckedSetItem(key,value) {
       if (this===storage && isolatedProfileWriteBlocked()) throw refused();
       if (this===storage && isolatedProjectsWriteBlocked(key)) throw refused();
+      if (this===storage && isolatedNotesWriteBlocked(key)) throw refused();
       if (this===storage && String(key)===TODAY_LIST_KEY && !checkedProfileWrite && usesIsolatedTodayCollection()) throw refused();
       if (this===storage && String(key)===STORAGE_KEY && isDetachedCollectionRecoveryPending()) throw refused();
       if (this===storage && String(key)===STORAGE_KEY && !checkedProfileWrite && !checkedCollectionWrite && isIsolatedTaskCollectionSelected(true)) {
@@ -155,11 +186,13 @@
     prototype.removeItem=function collectionCheckedRemoveItem(key) {
       if (this===storage && (isolatedProfileWriteBlocked() || (!checkedProfileWrite && (
         (String(key)===STORAGE_KEY && isIsolatedCollectionRecoveryHeld())
-        || (String(key)===TODAY_LIST_KEY && usesIsolatedTodayCollection()) || isolatedProjectsWriteBlocked(key))))) throw refused();
+        || (String(key)===TODAY_LIST_KEY && usesIsolatedTodayCollection()) || isolatedProjectsWriteBlocked(key)
+        || isolatedNotesWriteBlocked(key))))) throw refused();
       return removeItem.call(this,key);
     };
     prototype.clear=function collectionCheckedClear() {
-      if (this===storage && (isolatedProfileWriteBlocked() || isIsolatedCollectionRecoveryHeld() || usesDetachedProjectsCollection())) throw refused();
+      if (this===storage && (isolatedProfileWriteBlocked() || isIsolatedCollectionRecoveryHeld()
+        || usesDetachedProjectsCollection() || usesDetachedNotesCollection())) throw refused();
       return clear.call(this);
     };
     const indexedDatabase=global.IDBDatabase?.prototype;
@@ -1592,6 +1625,13 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
       ? { ...candidateState }
       : candidateState;
     if (!next || typeof next !== 'object' || storageKey !== STORAGE_KEY) return next;
+    if (usesIsolatedNotesCollection() || usesDetachedNotesCollection()) {
+      const current=parseTaskPointsStorageJson(localStorage.getItem(STORAGE_KEY),null);
+      if (!current) throw new Error('The Notes snapshot is unreadable.');
+      if (Object.hasOwn(current,'notes')) next.notes=current.notes;
+      else delete next.notes;
+      return next;
+    }
     // Explicit destructive restore/import flows are allowed to replace Notes.
     // Their Notes import path updates the lightweight cache separately.
     if (options.allowDestructiveOverwrite === true) return next;
@@ -1630,6 +1670,12 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
   function replaceCheckedTaskPointsStorage(storageKey, serializedCandidate) {
     let collection=false;
     if (storageKey === STORAGE_KEY) {
+      if (usesIsolatedNotesCollection() || usesDetachedNotesCollection()) {
+        const before=parseTaskPointsStorageJson(localStorage.getItem(STORAGE_KEY),null);
+        const after=parseTaskPointsStorageJson(serializedCandidate,null);
+        if (!before || !after || Object.hasOwn(before,'notes')!==Object.hasOwn(after,'notes') || before.notes!==after.notes)
+          throw new Error('The legacy save cannot change the reserved Notes snapshot.');
+      }
       const guard = isolatedRollbackTombstones();
       if (guard) {
         const state = parseTaskPointsStorageJson(serializedCandidate,null);
@@ -11889,6 +11935,9 @@ return Number(cappedScore.toFixed(1));
     usesDetachedTodayCollection,
     usesIsolatedProjectsCollection,
     usesDetachedProjectsCollection,
+    usesIsolatedNotesCollection,
+    usesDetachedNotesCollection,
+    withDetachedNotesWrite,
     withDetachedProjectsWrite,
     isIsolatedProfileWriteBlocked: isolatedProfileWriteBlocked,
     OWNED_TODAY_DAY_MAPS,

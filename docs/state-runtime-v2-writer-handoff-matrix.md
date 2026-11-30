@@ -1134,3 +1134,19 @@ Tasks or reward history.
 | Projects toolbar, Home, and Settings import/export | The real mobile Projects toolbar exports verified full-profile JSON and accepts its JSON import. The Settings ZIP picker restores the same Project records. Authorized restore and Reset All advance the same generation as Tasks and Today. Stale tabs cannot stage a recovery plan, and legacy storage methods cannot replace the selected V2 list. |
 | Native backup and detached V1 | Native sealing carries Project rows and proof with the verified profile. The detached Projects page uses the existing rollback lock, and signed readmission admits supported edits, order, additions, and deletions. |
 | Older code and direct browser storage aliases | The frozen source check holds on unexpected raw changes. A browser-native property setter or an uncooperative old tab remains beyond the participating writer guard. |
+
+## M05 synthetic Notes writer handoff
+
+General Notes is one ordered text value. The V1 sources are the compressed
+snapshot's `notes` field, `taskpoints_notes_v1`, and its dirty and authority
+flags. Mood Notes groups the note fields on completion records. It has no
+independent text writer.
+
+| Route | Synthetic writer handoff |
+| --- | --- |
+| Notes input, debounce, change, visibility and page close | Each input saves the latest draft for that editor. The existing V2 transaction and receipts verify the settled text before the page displays Saved. A quota failure that leaves the latest input only in memory is shown and requests a browser navigation warning. |
+| Reload, abandoned drafts and competing tabs | Tabs use separate editor identities. The same receipt can be retried after restart. A stale draft stays available for explicit review instead of replacing another editor's acknowledged text. |
+| Home and Settings snapshot saves and legacy Notes keys | Ordinary snapshot saves preserve the frozen Notes field. Participating direct cache and marker writers are held while V2 owns Notes. Deliberate full-profile transitions use the existing recovery lease. |
+| Settings Notes Recovery and supported backup-history merges | Confirmed replace, append and supported JSON merge use verified Notes revisions. Independent history and Notes save separately, with partial results reported if the second save is refused. The recovery source remains available. |
+| Notes toolbar, full-profile imports, rolling backup recovery and Reset All | Packages carry the verified Notes bundle alongside Tasks, Today and Projects. Pending drafts must be resolved before profile recovery or export. Restore and reset use the shared generation transition. |
+| Detached V1, signed readmission and older clients | Detached V1 establishes both Notes flags before releasing the destination. Its editor writes the cache under the handoff lock, and readmission adopts it on verification. Old clients and browser-native storage aliases remain outside the participating writer guard. |

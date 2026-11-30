@@ -35,7 +35,7 @@ before(async()=>{
       const resolved=path.resolve(root,file);
       const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png','.svg':'image/svg+xml','.json':'application/json'}[path.extname(file)];
       if(!mime||!resolved.startsWith(root+path.sep)||file.startsWith('experiments/'))throw Error('Outside experiment');
-      const homeBundle=file==='scoring_core.js'&&['index.html','inbox.html','today.html','game.html','matchups.html','week.html','trash.html','archive.html','log.html','settings.html','projects.html'].some(page=>new URL(req.headers.referer||'http://localhost').pathname===prefix+page);
+      const homeBundle=file==='scoring_core.js'&&['index.html','inbox.html','today.html','game.html','matchups.html','week.html','trash.html','archive.html','log.html','settings.html','projects.html','notes.html'].some(page=>new URL(req.headers.referer||'http://localhost').pathname===prefix+page);
       const content=homeBundle?bundle:fs.readFileSync(resolved);
       res.writeHead(200,{'Content-Type':mime,'Cache-Control':'no-store'});
       res.end(content);
@@ -66,6 +66,8 @@ async function configureContext(context,testOrigin=origin){
     Error.stackTraceLimit=36;
     const set=Storage.prototype.setItem,remove=Storage.prototype.removeItem;
     Storage.prototype.setItem=function(key,value){
+      if (this===localStorage && window.failNotesDraft && key.startsWith('taskpoints_isolated_notes_draft_v1:'))
+        throw new DOMException('Synthetic Notes draft quota','QuotaExceededError');
       if(this===localStorage && window.blockCollectionAcknowledgement && key==='taskpoints_isolated_task_fixture_v1'
         && JSON.parse(value).phase==='sealed') throw new DOMException('Synthetic interrupted acknowledgement','QuotaExceededError');
       if(this===localStorage && window.failOwnedCreateDraft && key.startsWith('taskpoints_isolated_task_create_pending_v1:'))
@@ -7565,9 +7567,9 @@ test('V2 standalone concurrent legacy admissions keep one independent calorie en
 
 const collectionFixtureKey='taskpoints_isolated_task_fixture_v1';
 const collectionJournalKey='taskpoints_pending_task_mutations_v1';
-async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false,todaySeed,projectsSeed}={}) {
+async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false,todaySeed,projectsSeed,notesSeed}={}) {
   const result=await fixture(t,context);
-  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey,todaySeed,projectsSeed})=>{
+  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey,todaySeed,projectsSeed,notesSeed})=>{
     const core=TaskPointsCore,snapshot=core.readTaskPointsStoredState();
     const reward=(id,taskId,title,points,completedAtISO='2026-11-16T17:00:00.000Z')=>
       ({id,taskId,title,points,completedAtISO,unknownReward:{keep:id}});
@@ -7617,7 +7619,10 @@ async function stageTaskCollection(t,context,{large=false,withMatchups=false,res
       snapshot.goldEconomy=null;
     }
     if (projectsSeed) snapshot.tasks[0].projectId='project-a';
-    core.writeTaskPointsStoredState(snapshot);
+    if (notesSeed) snapshot.notes=notesSeed.snapshot;
+    if (notesSeed?.moodNote) snapshot.completions.push({id:'owned-mood-notes',taskId:'alpha',title:'Mood Score (6)',points:6,
+      completedAtISO:quietDate+'T17:00:00.000Z',moodNotes:notesSeed.moodNote});
+    core.writeTaskPointsStoredState(snapshot,notesSeed ? {allowDestructiveOverwrite:true} : undefined);
     const bravo=snapshot.tasks.find(row=>row.id==='bravo');
     const journal={schemaVersion:1,tasks:[{...bravo,title:'Synthetic Bravo from pending journal',points:7.25}],
       completionUpserts:[reward('pending-reward','bravo','Synthetic pending reward',1.25,'2026-11-17T17:00:00.000Z')],
@@ -7635,10 +7640,18 @@ async function stageTaskCollection(t,context,{large=false,withMatchups=false,res
       if (projectsSeed===null) localStorage.removeItem('tp_projects_v1');
       else localStorage.setItem('tp_projects_v1',JSON.stringify(projectsSeed));
     }
+    if (notesSeed) {
+      fixture.notesCollection=true;
+      for (const [key,value] of [['taskpoints_notes_v1',notesSeed.cache],['taskpoints_notes_dirty_v1',notesSeed.dirty],
+        ['taskpoints_notes_authoritative_v1',notesSeed.authority]]) {
+        if (value===null) localStorage.removeItem(key);
+        else localStorage.setItem(key,value);
+      }
+    }
     localStorage.setItem('taskpoints_isolated_task_scoring_read_v1',fixture.id);
     localStorage.setItem(marker,JSON.stringify(fixture));
     return {fixture,journal};
-  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey,todaySeed,projectsSeed});
+  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey,todaySeed,projectsSeed,notesSeed});
   return {...result,...seed};
 }
 const admitCollection=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.initializeIsolatedTaskCollection());
@@ -9997,4 +10010,285 @@ test('M04 preserves malformed source and the ordinary V1 Projects controls retai
   assert.equal(raw[0].name,'Synthetic ordinary V1 Project');
   assert.equal(raw[1].unknown,'keep');
   assert.equal(await projects.evaluate(()=>document.querySelector('#projectStorageStatus').hidden),true);
+});
+
+const notesSeed={snapshot:'Synthetic longer stale snapshot that must not win',cache:'  # Synthetic dirty note\n\n- café 📝  \n',
+  dirty:'1',authority:'1'};
+const notesProof=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedNotesCollection());
+const notesDrafts=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.listIsolatedNotesDrafts());
+const notesEditor=page=>page.locator('#notesInput');
+function waitNotes(page,text){
+  return page.waitForFunction(text=>document.querySelector('#notesStatus').textContent===text,text);
+}
+async function editNotes(page,text){
+  await notesEditor(page).fill(text);
+  await notesEditor(page).press('Tab');
+  await waitNotes(page,'Saved');
+  assert.equal((await notesProof(page)).text,text);
+}
+async function openOwnedNotes(context){
+  const page=await openScoringPage(context,'notes.html');
+  await page.locator('#notesInput:enabled').waitFor();
+  return page;
+}
+
+test('M05 Notes selects a dirty V1 cache, commits real rapid typing and clearing, and preserves other writers across restart',async t=>{
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,todaySeed:m03TodaySeed(),projectsSeed,notesSeed});
+  await admitCollection(page);
+  await page.reload();
+  await waitCollectionHome(page);
+  const homeState=(await owned(page)).tasks;
+  const todayBefore=(await readToday(page)).payload, projectsBefore=(await readProjects(page)).payload;
+  const left=await openOwnedNotes(context),right=await openOwnedNotes(context);
+  assert.equal(await notesEditor(left).inputValue(),notesSeed.cache);
+  const initial=await notesProof(left);
+  assert.equal(initial.payload.dirtyRaw,'1');
+  assert.equal(initial.payload.stateNotes,notesSeed.snapshot);
+  await notesEditor(left).fill('New synthetic ');
+  await notesEditor(left).pressSequentially('V2 note');
+  const expected='New synthetic V2 note';
+  await waitNotes(left,'Saved');
+  assert.equal((await notesProof(left)).text,expected);
+  await right.waitForFunction(text=>document.querySelector('#notesInput').value===text,expected);
+  assert.equal((await notesDrafts(left)).length,0);
+  await right.locator('#moodNotesTab').click();
+  await right.getByText('No mood notes yet.').waitFor();
+  await right.locator('#generalNotesTab').click();
+  const beforeNavigation='Synthetic change immediately before leaving Notes';
+  await notesEditor(left).fill(beforeNavigation);
+  await left.goto(origin+prefix+'index.html');
+  await left.goto(origin+prefix+'notes.html');
+  await left.waitForFunction(text=>document.querySelector('#notesInput').value===text
+    && document.querySelector('#notesStatus').textContent==='Saved',beforeNavigation);
+  assert.equal((await notesProof(left)).text,beforeNavigation);
+  await editNotes(left,'');
+  await page.evaluate(()=>TaskPointsCore.runWithVerifiedTaskScoring(()=>TaskPointsCore.saveStateSnapshot({
+    ...TaskPointsCore.readTaskPointsStoredState(),notes:'obsolete Home notes',syntheticNotesUnrelated:'keep'
+  },{immediateWrite:true})));
+  const settings=await openScoringPage(context,'settings.html');
+  await settings.evaluate(()=>TaskPointsCore.runWithVerifiedTaskScoring(()=>TaskPointsCore.saveStateSnapshot({
+    ...TaskPointsCore.readTaskPointsStoredState(),notes:'obsolete Settings notes',syntheticSettingsUnrelated:'keep'
+  },{immediateWrite:true})));
+  assert.equal((await notesProof(right)).text,'');
+  assert.deepEqual((await owned(page)).tasks,homeState);
+  assert.deepEqual((await readToday(page)).payload,todayBefore);
+  assert.deepEqual((await readProjects(page)).payload,projectsBefore);
+  assert.equal(await left.evaluate(()=>localStorage.getItem('taskpoints_notes_v1')),notesSeed.cache);
+  assert.equal(await left.evaluate(()=>localStorage.getItem('taskpoints_notes_dirty_v1')),'1');
+  await assert.rejects(left.evaluate(()=>localStorage.setItem('taskpoints_notes_v1','raw stale alias')),/verified detached rollback/);
+  const reopened=await openOwnedNotes(await profile.restart());
+  assert.equal(await notesEditor(reopened).inputValue(),'');
+  assert.equal((await notesProof(reopened)).text,'');
+});
+
+test('M05 failed or interrupted Notes commits keep the latest draft recoverable without claiming success',async t=>{
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,notesSeed});
+  await admitCollection(page);
+  const notes=await openOwnedNotes(context);
+  const original=await notesProof(notes);
+  await notes.evaluate(()=>{window.failNotesDraft=true;});
+  await notesEditor(notes).fill('Unstaged synthetic text');
+  await waitNotes(notes,'Latest edit is only on this page. Copy it or retry before closing.');
+  assert.deepEqual(await notesDrafts(notes),[]);
+  assert.deepEqual(await notesProof(notes),original);
+  await notes.evaluate(()=>{window.failNotesDraft=false;});
+  await notes.evaluate(()=>{
+    const add=IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add=function(row){
+      if (row?.type==='isolated-notes-change') throw new DOMException('Synthetic Notes receipt quota','QuotaExceededError');
+      return add.apply(this,arguments);
+    };
+  });
+  await notesEditor(notes).fill('Synthetic draft survives quota and immediate page closure.\n');
+  await notesEditor(notes).press('Tab');
+  await waitNotes(notes,'Draft stored. Save could not be verified.');
+  const [draft]=await notesDrafts(notes);
+  assert.ok(draft);
+  assert.deepEqual(await notesProof(notes),original);
+  await assert.rejects(page.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(false,true)),/owned_notes_pending_drafts_require_review/);
+  await notes.close();
+  const reopened=await openOwnedNotes(await profile.restart());
+  await waitNotes(reopened,'Saved');
+  assert.equal((await notesProof(reopened)).text,draft.text);
+  assert.equal((await notesDrafts(reopened)).length,0);
+  const replay=await reopened.evaluate(draft=>TaskPointsStateRuntimeV2.commitIsolatedNotesDraft(draft),draft);
+  assert.equal(replay.receipt.actionId,draft.id);
+  assert.equal(replay.basis.revision,original.basis.revision+1);
+  await assert.rejects(reopened.evaluate(draft=>TaskPointsStateRuntimeV2.commitIsolatedNotesDraft({...draft,text:'changed retry'}),draft),/owned_notes_action_conflict/);
+});
+
+test('M05 competing Notes tabs preserve the stale draft until explicit review and reject ordinary storage aliases',async t=>{
+  const {page,context}=await stageTaskCollection(t,undefined,{resettable:true,notesSeed});
+  await admitCollection(page);
+  const left=await openOwnedNotes(context),right=await openOwnedNotes(context);
+  const rightInput=notesEditor(right);
+  await right.clock.install({time:new Date(quietDate+'T17:00:00Z')});
+  await right.clock.pauseAt(new Date(quietDate+'T17:00:01Z'));
+  await rightInput.fill('Synthetic losing draft');
+  await editNotes(left,'Synthetic winning edit');
+  await rightInput.press('Tab');
+  await waitNotes(right,'Another tab changed Notes. Your draft is preserved for review.');
+  assert.equal((await notesProof(left)).text,'Synthetic winning edit');
+  assert.equal(await rightInput.inputValue(),'Synthetic losing draft');
+  assert.equal((await notesDrafts(right))[0].text,'Synthetic losing draft');
+  allowRecoveryDialogs(right);
+  await right.getByRole('button',{name:'Apply draft to latest notes'}).click();
+  await waitNotes(right,'Saved');
+  assert.equal((await notesProof(left)).text,'Synthetic losing draft');
+  assert.deepEqual(await notesDrafts(right),[]);
+});
+
+test('M05 verified Notes survives full-profile JSON/ZIP, interrupted native recovery, Reset All and authorized detached V1 readmission',async t=>{
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,todaySeed:m03TodaySeed(),projectsSeed,notesSeed});
+  await admitCollection(page);
+  const notes=await openOwnedNotes(context);
+  await notes.setViewportSize({width:390,height:844});
+  await editNotes(notes,'Synthetic saved for full-profile recovery\n  preserve spacing');
+  await settleRollbackSourceMirror(page);
+  const archived=await readCollectionDownload(notes,notes.locator('[data-export-button]'));
+  assert.equal(archived.profileRecoveryVersion,1);
+  assert.ok(archived.notesAuthority);
+  assert.equal(archived.snapshot.notes,(await notesProof(notes)).text);
+  const oldBasis=(await notesProof(notes)).basis;
+  const loader=await rollbackLoader(context);
+  await loader.evaluate(()=>{
+    const core=TaskPointsCore,state=core.parseTaskPointsStorageJson(localStorage.getItem(core.STORAGE_KEY));
+    localStorage.setItem('taskpoints_backup_latest',JSON.stringify({timestamp:new Date().toISOString(),reason:'M05 synthetic rolling',
+      storageKey:core.STORAGE_KEY,summary:{tasks:state.tasks.length,completions:state.completions.length},state}));
+  });
+  assert.equal((await loader.evaluate(()=>TaskPointsStateRuntimeV2.captureIsolatedNativeProfileBackup('rolling:latest'))).verified,true);
+  const native=await loader.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedNativeProfileBackup('rolling:latest'));
+  assert.equal(native.snapshot.notes,archived.snapshot.notes);
+  await editNotes(notes,'Synthetic post-backup Notes');
+  const restore=await loader.evaluate(checksum=>TaskPointsStateRuntimeV2.startIsolatedNativeProfileRecovery('rolling:latest',checksum),native.checksum);
+  await loader.evaluate(()=>{
+    const add=IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add=function(row){
+      if (row?.type==='isolated-notes-change') throw new DOMException('Interrupted Notes transition','QuotaExceededError');
+      return add.apply(this,arguments);
+    };
+  });
+  await assert.rejects(fullProfileResume(loader,restore),/Interrupted Notes transition/);
+  const resumedContext=await profile.restart();
+  const reopened=await rollbackLoader(resumedContext);
+  assert.equal((await fullProfileResume(reopened,restore)).confirmedDurable,true);
+  const restored=await openOwnedNotes(resumedContext);
+  assert.equal(await notesEditor(restored).inputValue(),archived.snapshot.notes);
+  assert.notEqual((await notesProof(restored)).basis.generation,oldBasis.generation);
+  const home=await openScoringPage(resumedContext,'index.html');
+  await settleRollbackSourceMirror(home);
+  const json=await home.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(false,true));
+  const zip=await home.evaluate(async json=>Array.from(new Uint8Array(await (await buildZipBlobFallback([
+    {path:'checkpoint.json',blob:new Blob([JSON.stringify(json)])}
+  ])).arrayBuffer())),json);
+  await editNotes(restored,'Synthetic ZIP replaces this');
+  const settings=await openScoringPage(resumedContext,'settings.html');
+  allowRecoveryDialogs(settings);
+  await settings.locator('#settingsImportInput').setInputFiles({name:'notes-checkpoint.zip',mimeType:'application/zip',buffer:Buffer.from(zip)});
+  await settings.waitForURL(/rollback\.html\?profile=/);
+  await fullProfileStatus(settings).getByText('Full profile verified.').waitFor();
+  const importHome=await openScoringPage(resumedContext,'index.html');
+  assert.equal((await notesProof(importHome)).text,archived.snapshot.notes);
+  await settleRollbackSourceMirror(importHome);
+  const archivedJson=await importHome.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(false,true));
+  const importNotes=await openOwnedNotes(resumedContext);
+  await importNotes.setViewportSize({width:390,height:844});
+  await editNotes(importNotes,'Synthetic JSON replaces this');
+  allowRecoveryDialogs(importNotes);
+  await importNotes.locator('[data-import-input]').setInputFiles({name:'notes-checkpoint.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(archivedJson))});
+  await importNotes.waitForURL(/rollback\.html\?profile=/);
+  await fullProfileStatus(importNotes).getByText('Full profile verified.').waitFor();
+  const source=await openScoringPage(resumedContext,'index.html');
+  assert.equal((await notesProof(source)).text,archived.snapshot.notes);
+  await settleRollbackSourceMirror(source);
+  const checkpoint=await source.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));
+  const destination=await completionProfile(t);
+  await configureContext(destination.context);
+  const target=await rollbackLoader(destination.context);
+  await restoreCompletionCheckpoint(target,checkpoint);
+  const legacy=await openOwnedNotes(destination.context);
+  assert.equal(await notesEditor(legacy).inputValue(),archived.snapshot.notes);
+  await editNotes(legacy,'Synthetic detached edit that survives readmission');
+  const code=await target.evaluate(checkpoint=>TaskPointsStateRuntimeV2.getIsolatedCollectionDestination(checkpoint),checkpoint);
+  const grant=await source.evaluate(code=>TaskPointsStateRuntimeV2.authorizeIsolatedCollectionDestination(code),code);
+  const readmit=await target.evaluate(([checkpoint,grant])=>TaskPointsStateRuntimeV2.readmitIsolatedDetachedCollection(checkpoint,grant),[checkpoint,grant]);
+  assert.equal(readmit.confirmedDurable,true);
+  const successor=await openScoringPage(await destination.restart(),'index.html');
+  await waitCollectionHome(successor);
+  assert.equal((await notesProof(successor)).text,'Synthetic detached edit that survives readmission');
+  assert.deepEqual(await profileImage(successor),[0,17,254,255]);
+  await settleRollbackSourceMirror(successor);
+  const reset=await fullProfileWrite(successor,'reset-full-profile');
+  const resetLoader=await rollbackLoader(successor.context());
+  assert.equal((await fullProfileResume(resetLoader,reset)).confirmedDurable,true);
+  const empty=await openOwnedNotes(successor.context());
+  assert.equal((await notesProof(empty)).text,'');
+  assert.equal((await notesProof(empty)).present,false);
+});
+
+test('M05 malformed Notes source is held and Notes still writes normally with the experiment disabled',async t=>{
+  const malformed={...notesSeed,cache:null};
+  const held=await stageTaskCollection(t,undefined,{resettable:true,notesSeed:malformed});
+  await assert.rejects(admitCollection(held.page),/owned_notes_source_unverified/);
+  assert.equal(await held.page.evaluate(()=>localStorage.getItem('taskpoints_notes_dirty_v1')),'1');
+  const {context}=await fixture(t);
+  const ordinary=await openScoringPage(context,'notes.html');
+  await notesEditor(ordinary).fill('Synthetic ordinary V1 Notes');
+  await notesEditor(ordinary).press('Tab');
+  assert.equal(await ordinary.evaluate(()=>localStorage.getItem('taskpoints_notes_v1')),'Synthetic ordinary V1 Notes');
+  await ordinary.reload();
+  assert.equal(await notesEditor(ordinary).inputValue(),'Synthetic ordinary V1 Notes');
+});
+
+test('M05 real Settings Notes recovery appends and replaces after verification while preserving the original source',async t=>{
+  const {page,context}=await stageTaskCollection(t,undefined,{resettable:true,notesSeed});
+  await admitCollection(page);
+  const settings=await openScoringPage(context,'settings.html');
+  const source='Recovered synthetic Notes\nwith spacing.  ';
+  const errors=[];
+  settings.on('pageerror',error=>errors.push(error.message));
+  await settings.evaluate(value=>localStorage.setItem('synthetic_notes_recovery_source',value),source);
+  await settings.locator('#notesRecoverySection > summary').click();
+  await settings.locator('#notesRecoveryScanBtn').click();
+  await settings.locator('#notesRecoveryOutput label').filter({hasText:'Key: synthetic_notes_recovery_source'})
+    .locator('input[name="notesRecoveryCandidate"]').check().catch(async error=>{
+      const status=await settings.locator('#notesRecoveryStatus').textContent();
+      assert.fail([error.message,status,...errors].join('\n'));
+    });
+  const reports=[];
+  let promptChoice='replace';
+  settings.removeAllListeners('dialog');
+  settings.on('dialog',dialog=>{
+    reports.push(dialog.message());
+    return dialog.accept(dialog.type()==='prompt' ? promptChoice : undefined);
+  });
+  const notes=await openOwnedNotes(context);
+  await settings.locator('#notesRecoveryAppendBtn').click();
+  await notes.waitForFunction(value=>document.querySelector('#notesInput').value.includes(value),source);
+  assert.match((await notesProof(notes)).text,/Recovered notes from synthetic_notes_recovery_source/);
+  await settings.locator('#notesRecoveryRestoreBtn').click();
+  await notes.waitForFunction(value=>document.querySelector('#notesInput').value===value,source);
+  assert.equal((await notesProof(notes)).text,source);
+  assert.equal(await settings.evaluate(()=>localStorage.getItem('synthetic_notes_recovery_source')),source);
+  assert.equal(reports.filter(message=>message==='Notes restored and verified.').length,2);
+  promptChoice='append';
+  const backup={tasks:[],completions:[],notes:'Synthetic Notes from the Settings merge control'};
+  await settings.locator('#settingsMergeBackupInput').setInputFiles({name:'notes-merge.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(backup))});
+  const merged=source+'\n\n'+backup.notes;
+  await notes.waitForFunction(text=>document.querySelector('#notesInput').value===text,merged);
+  assert.equal((await notesProof(notes)).text,merged);
+});
+
+test('M05 Mood Notes reads verified completion history without changing General Notes',async t=>{
+  const report='Synthetic Mood Note from a verified reward';
+  const {page,context}=await stageTaskCollection(t,undefined,{resettable:true,notesSeed:{...notesSeed,moodNote:report}});
+  await admitCollection(page);
+  assert.equal((await verifiedRewards(page)).find(row=>row.id==='owned-mood-notes')?.moodNotes,report);
+  const notes=await openOwnedNotes(context);
+  await notes.locator('#moodNotesTab').click();
+  await notes.locator('#moodNotesList').filter({hasText:report}).waitFor();
+  assert.equal((await notesProof(notes)).text,notesSeed.cache);
 });

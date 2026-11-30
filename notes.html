@@ -164,6 +164,10 @@
     // The authoritative/dirty markers are durable state transitions, not
     // per-character data. One successful write per editing session suffices.
     let notesCacheMarkersEstablished = false;
+    const notesRuntime=window.TaskPointsStateRuntimeV2;
+    const ownsNotes=Boolean(window.TaskPointsCore?.usesIsolatedNotesCollection?.());
+    const detachedNotes=Boolean(window.TaskPointsCore?.usesDetachedNotesCollection?.());
+    const scopedNotes=ownsNotes || detachedNotes;
 
     function getStoredState() {
       if (window.TaskPointsCore?.loadAppState) {
@@ -380,10 +384,8 @@
       return `${date.getMonth() + 1}/${date.getDate()}/${String(date.getFullYear()).slice(-2)}`;
     }
 
-    function buildMoodNotesText() {
-      const state = getStoredState();
-      const completions = Array.isArray(state.completions) ? state.completions : [];
-      const moodEntries = completions
+    function buildMoodNotesText(completions = getStoredState().completions || []) {
+      const moodEntries = (Array.isArray(completions) ? completions : [])
         .filter((entry) => entry && typeof entry === "object")
         .filter((entry) => typeof entry.title === "string" && entry.title.startsWith("Mood Score"))
         .map((entry) => {
@@ -414,8 +416,15 @@
       return lines.join("\n");
     }
 
-    function renderMoodNotes() {
+    async function renderMoodNotes() {
       if (!moodNotesList) return;
+      if (ownsNotes) {
+        try {
+          moodNotesList.textContent=await notesRuntime.readIsolatedTaskScoring(proof=>buildMoodNotesText([
+            ...proof.assertCurrent().filter(row=>!proof.ownedIds.includes(row.taskId)),...proof.completions]));
+        } catch (_) {moodNotesList.textContent='Mood Notes could not be verified.';}
+        return;
+      }
       moodNotesList.textContent = buildMoodNotesText();
     }
 
@@ -428,10 +437,200 @@
       if (!showGeneral) renderMoodNotes();
     }
 
-    loadNotes();
+    function startScopedNotes() {
+      if (ownsNotes) document.addEventListener('click',event=>{
+        if (!event.target.closest('[data-export-button]')) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        window.downloadCollectionPackage(false,true);
+      },true);
+      const actions=document.createElement('div');
+      const retry=document.createElement('button');
+      const discard=document.createElement('button');
+      const recovery=document.createElement('select');
+      retry.type=discard.type='button';
+      retry.className=discard.className='btn btn-ghost btn-toolbar';
+      retry.textContent='Retry save';
+      discard.textContent='Discard draft';
+      recovery.setAttribute('aria-label','Recover a saved Notes draft');
+      actions.append(recovery,retry,discard);
+      notesInput.after(actions);
+      notesInput.disabled=true;
+      setStatus('Verifying notes…');
+      let editor, releaseEditor, basis, draft, inFlight=false, conflict=false, unstaged=false;
+
+      function confirmVolatileDraft(event) {
+        event.preventDefault();
+        event.returnValue=true;
+      }
+      function setUnstaged(value) {
+        unstaged=value;
+        if (value) window.addEventListener('beforeunload',confirmVolatileDraft);
+        else window.removeEventListener('beforeunload',confirmVolatileDraft);
+      }
+
+      function setActions() {
+        retry.hidden=discard.hidden=!draft && !unstaged;
+        retry.textContent=conflict ? 'Apply draft to latest notes' : 'Retry save';
+        retry.disabled=discard.disabled=inFlight;
+      }
+      function listDrafts() {
+        const pending=notesRuntime.listIsolatedNotesDrafts().filter(saved=>saved.editor!==editor && saved.detached===detachedNotes);
+        recovery.replaceChildren(new Option('Recover a saved draft…',''),...pending.map(saved=>new Option(
+          saved.text.slice(0,48).replaceAll('\n',' ') || '(empty note)',saved.editor)));
+        recovery.hidden=pending.length===0;
+        return pending;
+      }
+      async function claim(id) {
+        return new Promise(resolve=>{
+          navigator.locks.request('taskpoints-notes-editor:'+id,{ifAvailable:true},lock=>{
+            if (!lock) return resolve(false);
+            return new Promise(release=>{
+              releaseEditor?.();
+              releaseEditor=release;
+              editor=id;
+              resolve(true);
+            });
+          }).catch(()=>resolve(false));
+        });
+      }
+      function stage(text) {
+        try {
+          draft=notesRuntime.stageIsolatedNotesDraft(editor,text,basis);
+          setUnstaged(false);
+          setStatus('Draft stored. Saving…');
+          if (!conflict) {
+            clearTimeout(saveTimer);
+            saveTimer=setTimeout(flush,450);
+          }
+        } catch (error) {
+          setUnstaged(true);
+          setStatus('Latest edit is only on this page. Copy it or retry before closing.');
+        }
+        setActions();
+      }
+      async function flush() {
+        clearTimeout(saveTimer);
+        if (!draft || inFlight || conflict) return;
+        const request=draft;
+        inFlight=true;
+        setActions();
+        let continueSaving=false;
+        try {
+          const result=await notesRuntime.commitIsolatedNotesDraft(request);
+          notesRuntime.removeIsolatedNotesDraft(request);
+          if (draft===request) {
+            draft=null;
+            basis=result.basis;
+            if (!unstaged) {
+              if (notesInput.value!==result.text) notesInput.value=result.text;
+              setStatus('Saved');
+            }
+          } else {
+            // A later keystroke already has a separate persistent receipt
+            // identity. Notes V2 can verify an intervening save by this editor.
+            if (detachedNotes && !unstaged) {
+              basis=result.basis;
+              stage(draft.text);
+            }
+            continueSaving=true;
+          }
+        } catch (error) {
+          continueSaving=error.message==='owned_notes_draft_changed' && draft!==request;
+          if (!continueSaving && !unstaged) {
+            conflict=error.message==='owned_notes_revision_conflict';
+            setStatus(conflict ? 'Another tab changed Notes. Your draft is preserved for review.' : 'Draft stored. Save could not be verified.');
+          }
+        } finally {
+          inFlight=false;
+          setActions();
+          if (continueSaving) void flush();
+        }
+      }
+      async function refresh() {
+        if (draft || unstaged || inFlight) return;
+        try {
+          const verified=await notesRuntime.readIsolatedNotesCollection();
+          if (draft || unstaged || inFlight) return;
+          basis=verified.basis;
+          if (notesInput.value!==verified.text) notesInput.value=verified.text;
+          notesInput.disabled=false;
+          setStatus('Saved');
+          listDrafts();
+        } catch (_) {
+          notesInput.disabled=true;
+          setStatus('Notes could not be verified.');
+        }
+      }
+      async function recover(saved) {
+        if (draft || unstaged || inFlight || !await claim(saved.editor)) return false;
+        const latest=notesRuntime.listIsolatedNotesDrafts().find(row=>row.editor===editor);
+        if (!latest) return false;
+        draft=latest;
+        basis=latest.basis;
+        notesInput.value=latest.text;
+        setStatus('Recovered draft. Saving…');
+        listDrafts();
+        await flush();
+        return true;
+      }
+      retry.addEventListener('click',async()=>{
+        if (conflict) {
+          if (!confirm('Replace the latest saved notes with this draft?')) return;
+          try {basis=(await notesRuntime.readIsolatedNotesCollection()).basis;}
+          catch (_) {return;}
+          conflict=false;
+          stage(notesInput.value);
+        } else if (unstaged) stage(notesInput.value);
+        await flush();
+      });
+      discard.addEventListener('click',async()=>{
+        if (!confirm('Discard this draft and load the latest saved notes?')) return;
+        clearTimeout(saveTimer);
+        try {if (draft) notesRuntime.removeIsolatedNotesDraft(draft);}
+        catch (_) {return setStatus('The draft could not be cleared.');}
+        draft=null;
+        conflict=false;
+        setUnstaged(false);
+        setActions();
+        await refresh();
+      });
+      recovery.addEventListener('change',async()=>{
+        if (!recovery.value) return;
+        const saved=notesRuntime.listIsolatedNotesDrafts().find(row=>row.editor===recovery.value);
+        if (!saved || !await recover(saved)) setStatus('This draft is still open in another tab, or this editor already has a draft.');
+      });
+      setActions();
+      void (async()=>{
+        if (!await claim(crypto.randomUUID())) return setStatus('Notes editing lock is unavailable.');
+        await refresh();
+        if (notesInput.disabled) return;
+        const pending=listDrafts();
+        if (pending.length===1) await recover(pending[0]);
+        else if (pending.length>1) setStatus('Saved notes shown. Choose a draft to recover.');
+      })().catch(()=>setStatus('Draft recovery needs review. Notes were preserved.'));
+      notesInput.addEventListener('input',()=>stage(notesInput.value));
+      notesInput.addEventListener('change',flush);
+      window.addEventListener('pagehide',flush);
+      window.addEventListener('pageshow',refresh);
+      window.addEventListener('focus',refresh);
+      document.addEventListener('visibilitychange',()=>{
+        if (document.visibilityState==='hidden') void flush();
+        else void refresh();
+      });
+      const channel=new BroadcastChannel('taskpoints-isolated-notes');
+      channel.onmessage=refresh;
+      window.addEventListener('storage',event=>{
+        if ([NOTES_STORAGE_KEY,'taskpoints_recovery_write_lock_v1'].includes(event.key)) void refresh();
+      });
+    }
+
+    if (scopedNotes) startScopedNotes();
+    else loadNotes();
     setActiveTab("general");
     generalNotesTab?.addEventListener("click", () => setActiveTab("general"));
     moodNotesTab?.addEventListener("click", () => setActiveTab("mood"));
+    if (!scopedNotes) {
     notesInput?.addEventListener("input", scheduleSave);
     notesInput?.addEventListener("change", flushDirtyNotes);
     window.addEventListener("beforeunload", flushDirtyNotes);
@@ -449,6 +648,7 @@
       loadNotes();
       setStatus("Updated from import");
     });
+    }
   </script>
 </body>
 </html>

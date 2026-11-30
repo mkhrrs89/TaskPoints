@@ -1185,33 +1185,22 @@ ${b}`;
       return merged;
     }
 
-    function applyNotesRestore(mode, incomingNotesRaw) {
+    function notesRestoreText(mode, incomingNotesRaw, existingNotes) {
       const incomingNotes = normalizeNotesPayload(incomingNotesRaw);
-      const existingNotes = getCurrentNotesTextForSettings();
-      if (!incomingNotes.trim() || mode === "skip") return false;
-      if (mode === "replace") {
-        return applyImportedNotesPayload(incomingNotes, {
-          source: "settings-merge-notes-replace",
-          allowEmptyReplace: true
-        });
-      }
-      if (mode === "append") {
-        return applyImportedNotesPayload([existingNotes, incomingNotes].filter(Boolean).join("\n\n"), {
-          source: "settings-merge-notes-append",
-          allowEmptyReplace: true
-        });
-      }
+      if (!incomingNotes.trim() || mode === "skip") return null;
+      if (mode === "replace") return incomingNotes;
+      if (mode === "append") return [existingNotes, incomingNotes].filter(Boolean).join("\n\n");
       if (mode === "merge") {
         const currentObj = tryParseJsonNotes(existingNotes);
         const backupObj = tryParseJsonNotes(incomingNotes);
-        if (currentObj && backupObj) {
-          return applyImportedNotesPayload(JSON.stringify(mergeNotesObjects(currentObj, backupObj)), {
-            source: "settings-merge-notes-merge",
-            allowEmptyReplace: true
-          });
-        }
+        if (currentObj && backupObj) return JSON.stringify(mergeNotesObjects(currentObj, backupObj));
       }
-      return false;
+      return null;
+    }
+
+    function applyNotesRestore(mode, incomingNotesRaw) {
+      const text=notesRestoreText(mode,incomingNotesRaw,getCurrentNotesTextForSettings());
+      return text===null ? false : applyImportedNotesPayload(text,{source:`settings-merge-notes-${mode}`,allowEmptyReplace:true});
     }
 
     function assertCommittedSettingsImport(result, label = "Import") {
@@ -1764,16 +1753,23 @@ ${summaryWithNotes}`)) return;
         }
         const core=TaskPointsCore;
         const before=localStorage.getItem(SETTINGS_STORAGE_KEY);
+        const notes=normalizeNotesPayload(readNotesPayloadFromBackupPayload(data));
+        const notesProof=core.usesIsolatedNotesCollection?.() ? await window.TaskPointsStateRuntimeV2.readIsolatedNotesCollection() : null;
         if (!confirm('Merge missing Weight, VO2 Max and Reminder records? The verified Task collection and reward history stay in place.')) return;
+        let notesText=null;
+        if (notesProof && notes.trim() && notes!==notesProof.text) {
+          const choice=(prompt('Backup contains notes. Type: skip (default), append, merge, or replace.','skip') || 'skip').trim().toLowerCase();
+          if (choice!=='replace' || confirm('Replace current notes with backup notes?'))
+            notesText=notesRestoreText(choice,notes,notesProof.text);
+        }
         const result=await core.runWithVerifiedTaskScoring(()=>{
           if (localStorage.getItem(SETTINGS_STORAGE_KEY)!==before) throw new Error('The current save changed. Reopen the backup and review it again.');
           const current=core.parseTaskPointsStorageJson(before,null);
           if (!Array.isArray(current?.tasks) || !Array.isArray(current.completions)) throw new Error('The current save is unreadable.');
           const completions=core.readScoringCompletions(current.completions);
-          const notes=normalizeNotesPayload(readNotesPayloadFromBackupPayload(data));
           if (mergeHistoryArray(completions,backup.completions,'completions').added
             || ['matchups','gameHistory'].some(key=>mergeHistoryArray(current[key],backup[key],key).added)
-            || (notes.trim() && notes!==getCurrentNotesTextForSettings()))
+            || (!notesProof && notes.trim() && notes!==getCurrentNotesTextForSettings()))
             throw new Error('This backup requires a reviewed history or notes import. Use the verified detached checkpoint workflow.');
           const patch={};
           let added=0;
@@ -1798,6 +1794,13 @@ ${summaryWithNotes}`)) return;
           return {added};
         });
         if (!result) throw new Error('The V2 collection could not be verified.');
+        if (notesText!==null) {
+          try {await window.TaskPointsStateRuntimeV2.restoreIsolatedNotes(notesText,notesProof.basis);}
+          catch (error) {
+            return alert(`${result.added} independent records merged and verified. Notes were not restored. ${error.message}`);
+          }
+          return alert(`Merge verified. ${result.added} records added. Notes restored and verified.`);
+        }
         alert(`Merge verified. ${result.added} records added.`);
       } catch (error) { alert(`Merge stopped. ${error.message}`); }
       finally { ev.target.value=''; }
@@ -4742,7 +4745,9 @@ rows.push([
         bytes: getUtf8SizeBytes(raw),
         kind: json ? "JSON" : "Plain text",
         preview: pretty.slice(0, 300),
-        isJson: !!json
+        isJson: !!json,
+        isCandidate,
+        flags:{containsNewline:newlineHeavy,containsKeyword:keyMatch || valueMatch,longFreeform}
       };
     }
 
@@ -4817,11 +4822,12 @@ rows.push([
       output.innerHTML = notesRecoveryCandidates.map((entry, idx) => {
         const sizeKiB = (entry.bytes / 1024).toFixed(2);
         const flagList = [];
-        if (entry.flags.plainTextLong) flagList.push(">100 chars plain text");
-        if (entry.flags.containsNewline) flagList.push("contains newlines");
-        if (entry.flags.containsKeyword) flagList.push("keyword match");
-        if (entry.flags.hasJsonLongStringFields) flagList.push("JSON long string fields");
-        if (entry.flags.longFreeform) flagList.push("long freeform");
+        const flags=entry.flags ?? {};
+        if (flags.plainTextLong) flagList.push(">100 chars plain text");
+        if (flags.containsNewline) flagList.push("contains newlines");
+        if (flags.containsKeyword) flagList.push("keyword match");
+        if (flags.hasJsonLongStringFields) flagList.push("JSON long string fields");
+        if (flags.longFreeform) flagList.push("long freeform");
         const previewLimit = entry.expanded ? 2000 : 300;
         const preview = (entry.value || "").slice(0, previewLimit);
         return `<label class="block border border-white/10 rounded-lg p-3">
@@ -4829,7 +4835,7 @@ rows.push([
             <input type="radio" name="notesRecoveryCandidate" value="${idx}" ${idx === 0 ? "checked" : ""} />
             <div class="font-semibold break-all">Key: ${escapeHtml(entry.key)}</div>
           </div>
-          <div class="muted text-xs">Size: ${sizeKiB} KiB • Type: ${entry.kind} • Looks like JSON: ${entry.isJson ? "yes" : "no"} • Long freeform text: ${entry.flags.longFreeform ? "yes" : "no"}</div>
+          <div class="muted text-xs">Size: ${sizeKiB} KiB • Type: ${entry.kind} • Looks like JSON: ${entry.isJson ? "yes" : "no"} • Long freeform text: ${flags.longFreeform ? "yes" : "no"}</div>
           ${flagList.length ? `<div class="text-[11px] text-amber-300 mt-1">Highlighted: ${escapeHtml(flagList.join(" • "))}</div>` : `<div class="text-[11px] muted mt-1">No candidate highlights.</div>`}
           <pre class="text-xs whitespace-pre-wrap break-words mt-2">${escapeHtml(preview || "")}${entry.value.length > previewLimit ? "\n…" : ""}</pre>
           <button type="button" class="btn btn-ghost btn-toolbar nav-btn mt-2" data-notes-recovery-expand="${idx}">${entry.expanded ? "Collapse preview" : "Expand preview"}</button>
@@ -4888,6 +4894,8 @@ rows.push([
     }
 
     function restoreSelectedNotesCandidate() {
+      if (window.TaskPointsCore?.usesIsolatedNotesCollection?.() || window.TaskPointsCore?.usesDetachedNotesCollection?.())
+        return recoverOwnedNotesCandidate(false);
       const selected = getSelectedNotesRecoveryCandidate();
       if (!selected) {
         alert("Select a notes candidate first.");
@@ -4921,6 +4929,8 @@ rows.push([
     }
 
     function appendSelectedNotesCandidate() {
+      if (window.TaskPointsCore?.usesIsolatedNotesCollection?.() || window.TaskPointsCore?.usesDetachedNotesCollection?.())
+        return recoverOwnedNotesCandidate(true);
       const selected = getSelectedNotesRecoveryCandidate();
       if (!selected) {
         alert("Select a notes candidate first.");
@@ -4934,6 +4944,35 @@ rows.push([
         allowEmptyReplace: true
       });
       alert(`Selected value appended into ${NOTES_RECOVERY_TARGET_KEY}.`);
+    }
+
+    async function recoverOwnedNotesCandidate(append) {
+      const selected=getSelectedNotesRecoveryCandidate();
+      if (!selected) return alert('Select a notes candidate first.');
+      const runtime=window.TaskPointsStateRuntimeV2;
+      try {
+        const proof=await runtime.readIsolatedNotesCollection();
+        let text=selected.value;
+        if (append) {
+          if (!confirm(`Append value from "${selected.key}" into Notes?`)) return;
+          text=mergeNotesForRecovery(proof.text,text,selected.key);
+        } else {
+          if (!confirm(`Restore notes from localStorage key "${selected.key}" into Notes? This keeps the source key.`)) return;
+          if (!proof.text.trim()) {
+            if (!text.trim()) return alert('Selected key is empty; nothing to restore.');
+            if (!confirm('Current notes are empty. Confirm restore.')) return;
+          } else {
+            const choice=(prompt('Current notes are not empty. Type: append (default), replace, or cancel.','append') || 'append').trim().toLowerCase();
+            if (choice==='replace') {
+              if (!confirm('Replace current notes with selected notes?')) return;
+            } else if (choice==='append' || choice==='') text=mergeNotesForRecovery(proof.text,text,selected.key);
+            else return;
+          }
+        }
+        if (localStorage.getItem(selected.key)!==selected.value) throw new Error('The Notes recovery source changed.');
+        await runtime.restoreIsolatedNotes(text,proof.basis);
+        alert('Notes restored and verified.');
+      } catch (error) {alert(`Notes recovery stopped. ${error.message}`);}
     }
 
     async function copySelectedNotesCandidate() {

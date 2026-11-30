@@ -5289,25 +5289,8 @@
       // Match notes.html getBestNotesTextFromStorage() without invoking
       // its synchronizing write side effects. Short/empty cache wins when
       // either marker is active; unmarked bootstrap retains legacy choice.
-      if (cachePresent && (dirty||authoritative)) {
-        effectiveNotes=cacheNotes;
-        effectiveSource='marked_cache';
-      } else if (cacheNotes.trim() && !stateNotes.trim()) {
-        effectiveNotes=cacheNotes;
-        effectiveSource='unmarked_cache_only';
-      } else if (stateNotes.trim() && !cacheNotes.trim()) {
-        effectiveNotes=stateNotes;
-        effectiveSource='unmarked_snapshot_only';
-      } else if (cacheNotes===stateNotes) {
-        effectiveNotes=cacheNotes;
-        effectiveSource='unmarked_equal';
-      } else if (cacheNotes.length>=stateNotes.length) {
-        effectiveNotes=cacheNotes;
-        effectiveSource='unmarked_cache_longer';
-      } else {
-        effectiveNotes=stateNotes;
-        effectiveSource='unmarked_snapshot_longer';
-      }
+      effectiveSource=notesSourceChoice(stateNotes,cacheNotes,cachePresent,dirtyRaw,authorityRaw);
+      effectiveNotes=effectiveSource.startsWith('unmarked_snapshot') ? stateNotes : cacheNotes;
       if (!sourceCurrent(inventory)
         || keys.some((key,index)=>global.localStorage.getItem(key)!==raw[index]))
         return refuse('legacy_notes_changed_during_capture');
@@ -20173,7 +20156,7 @@
       if (global.localStorage.getItem(key) !== null) throw new Error('recovery_evidence_blocks_task_write');
     if (fixture.taskCollection===true || fixture.homeTaskId !== undefined) {
       if ((fixture.taskCollection!==true && (typeof fixture.homeTaskId !== 'string' || !fixture.homeTaskId))
-      || (scoringRead ? !recoveryLoader && !/^\/experiments\/v2-home-plus-one-day\/full\/(index|today|game|matchups|week|trash|archive|log|settings|projects)\.html$/.test(global.location.pathname)
+      || (scoringRead ? !recoveryLoader && !/^\/experiments\/v2-home-plus-one-day\/full\/(index|today|game|matchups|week|trash|archive|log|settings|projects|notes)\.html$/.test(global.location.pathname)
         : global.location.pathname !== '/experiments/v2-home-plus-one-day/full/index.html')
       || global.localStorage.getItem('taskpoints_storage_guard_incident_v1') !== null)
       throw new Error('owned_home_task_context_or_recovery_conflict');
@@ -20353,11 +20336,11 @@
             const prior=verifyOwnedSnapshot(fixture,meta,rows,receipts,rewards);
             if (prior.sourceDrift) throw new Error('owned_collection_source_changed');
             sidecarValues(sidecars,values,(sidecar,owner,records)=>sidecarProof(sidecar,fixture,prior,receipts,owner,records,
-              storage.getItem(sidecar.key)));
+              readSidecarRaw(sidecar)));
             return;
           }
           if (rows.length || receipts.length || rewards.length
-            || values.some((value,index)=>index%2 ? value.length : Boolean(value))
+            || values.some(value=>Array.isArray(value) ? value.length : Boolean(value))
             || stableJson(ownedLegacyEvidence())!==stableJson(source)) throw new Error('owned_collection_source_changed');
           const txRows=baseline.tasks;
           txRows.forEach((value,legacyIndex)=>{
@@ -20367,7 +20350,7 @@
           for (const value of seedRows) stores.objectStore('completions').add({id:'isolated-score:'+value.id,value,ownerGeneration:generation});
           const sourceEntries=new Map(source);
           for (const sidecar of sidecars) {
-            const raw=sourceEntries.get(sidecar.key) ?? null;
+            const raw=readSidecarRaw(sidecar,sourceEntries);
             writeOwnedSidecar(sidecar,stores,fixture,generation,null,sidecar.parse(raw),raw,global.crypto.randomUUID(),'admit',null,raw!==null);
           }
           stores.objectStore('meta').add(seed);
@@ -21578,9 +21561,18 @@
     empty:()=>[], parse:parseOwnedProjects, rows:ownedProjectsRows, payload:ownedProjectsPayload,
     forbidIdReuse:true
   };
-  const OWNED_SIDECARS=[OWNED_TODAY,OWNED_PROJECTS];
+  const OWNED_NOTES = {
+    name:'notes', flag:'notesCollection', store:'meta', recordId:NOTES_BUNDLE_ID,
+    empty:()=>null, parse:parseOwnedNotes, rows:ownedNotesRows, payload:ownedNotesPayload
+  };
+  const OWNED_SIDECARS=[OWNED_TODAY,OWNED_PROJECTS,OWNED_NOTES];
+  const NOTES_KEYS=['taskpoints_notes_v1','taskpoints_notes_dirty_v1','taskpoints_notes_authoritative_v1'];
+  const NOTES_DRAFT_PREFIX='taskpoints_isolated_notes_draft_v1:';
+  const NOTES_MAX_LENGTH=1048576;
+  const readSidecarRaw=(sidecar,source=global.localStorage)=>sidecar===OWNED_NOTES ? ownedNotesSource(source)
+    : (source.getItem ? source.getItem(sidecar.key) : source.get(sidecar.key)) ?? null;
   const sidecarsFor=fixture=>OWNED_SIDECARS.filter(sidecar=>fixture[sidecar.flag]===true);
-  const sidecarStores=sidecars=>[...OWNED_TASK_STORES,...sidecars.map(sidecar=>sidecar.store)];
+  const sidecarStores=sidecars=>[...new Set([...OWNED_TASK_STORES,...sidecars.map(sidecar=>sidecar.store)])];
   const sidecarMeta=sidecar=>'isolated-'+sidecar.name+'-owner-v1';
   const sidecarChange=sidecar=>'isolated-'+sidecar.name+'-change';
   const sidecarArchive=sidecar=>sidecar.name+'Authority';
@@ -21650,6 +21642,67 @@
     return projects;
   }
 
+  // The live Notes row uses the preview bundle's content and source fields.
+  // The shared sidecar journal supplies generation and byte-for-byte lineage.
+  function ownedNotesSource(source) {
+    const get=key=>(source.getItem ? source.getItem(key) : source.get(key)) ?? null;
+    const snapshot=get(core.STORAGE_KEY);
+    const state=snapshot===null ? {} : core.parseTaskPointsStorageJson(snapshot,null);
+    if (!state || typeof state!=='object' || Array.isArray(state)
+      || (Object.hasOwn(state,'notes') && typeof state.notes!=='string')) throw Error('owned_notes_snapshot_unverified');
+    const raw=[state.notes ?? null,...NOTES_KEYS.map(get)];
+    return raw.every(value=>value===null) ? null : JSON.stringify(raw);
+  }
+
+  function notesSourceChoice(stateNotes,cacheNotes,cachePresent,dirtyRaw,authorityRaw) {
+    if (cachePresent && (dirtyRaw==='1' || authorityRaw==='1')) return 'marked_cache';
+    if (cacheNotes.trim() && !stateNotes.trim()) return 'unmarked_cache_only';
+    if (stateNotes.trim() && !cacheNotes.trim()) return 'unmarked_snapshot_only';
+    if (cacheNotes===stateNotes) return 'unmarked_equal';
+    return cacheNotes.length>=stateNotes.length ? 'unmarked_cache_longer' : 'unmarked_snapshot_longer';
+  }
+
+  function parseOwnedNotes(raw) {
+    if (raw===null) return null;
+    const [stateRaw,cacheRaw,dirtyRaw,authorityRaw]=JSON.parse(raw);
+    const stateNotes=stateRaw ?? '', cacheNotes=cacheRaw ?? '', cachePresent=cacheRaw!==null;
+    if ([stateNotes,cacheNotes].some(value=>typeof value!=='string' || value.length>NOTES_MAX_LENGTH)
+      || [dirtyRaw,authorityRaw].some(value=>![null,'0','1'].includes(value))
+      || (!cachePresent && [dirtyRaw,authorityRaw].includes('1')))
+      throw Error('owned_notes_source_unverified');
+    return {id:NOTES_BUNDLE_ID,schemaVersion:1,snapshotPresent:stateRaw!==null,cachePresent,stateNotes,cacheNotes,dirtyRaw,authorityRaw,
+      selectedSource:notesSourceChoice(stateNotes,cacheNotes,cachePresent,dirtyRaw,authorityRaw)};
+  }
+
+  function ownedNotesRows(bundle) {
+    if (bundle===null) return [];
+    const normalized=parseOwnedNotes(JSON.stringify([bundle.snapshotPresent ? bundle.stateNotes : null,
+      bundle.cachePresent ? bundle.cacheNotes : null,bundle.dirtyRaw,bundle.authorityRaw]));
+    if (stableJson(normalized)!==stableJson(bundle)) throw Error('owned_notes_bundle_unverified');
+    return [bundle];
+  }
+
+  function ownedNotesPayload(rows) {
+    if (!rows.length) return null;
+    if (rows.length!==1) throw Error('owned_notes_bundle_unverified');
+    ownedNotesRows(rows[0]);
+    return rows[0];
+  }
+
+  function effectiveOwnedNotes(bundle) {
+    if (!bundle) return '';
+    return bundle.selectedSource.startsWith('unmarked_snapshot') ? bundle.stateNotes : bundle.cacheNotes;
+  }
+
+  function notesDraftKeys() {
+    const storage=global.localStorage;
+    return Array.from({length:storage.length},(_,index)=>storage.key(index)).filter(key=>key?.startsWith(NOTES_DRAFT_PREFIX));
+  }
+
+  function assertNotesDraftsSettled(fixture) {
+    if (fixture.notesCollection && notesDraftKeys().length) throw Error('owned_notes_pending_drafts_require_review');
+  }
+
   function verifyOwnedSidecar(sidecar,fixture,task,receipts,owner,rows,sourceRaw,allowProfileTransition=false) {
     const journal=sidecarJournal(sidecar,receipts);
     const change=sidecarChange(sidecar), error=reason=>new Error('owned_'+sidecar.name+'_'+reason);
@@ -21698,6 +21751,13 @@
           expected.delete(id);
         }
       }
+      if (sidecar===OWNED_NOTES && revision>0 && !transition) {
+        const [operation,editor,text,submitted]=Array.isArray(entry.action) ? entry.action : [];
+        if (!validNotesBasis(submitted) || submitted.generation!==entry.generation || submitted.revision>entry.basis.revision
+          || (operation==='notes-edit' ? !isNotesIdentity(editor) : operation!=='notes-restore' || editor!==null)
+          || !entry.present || !expected.has(NOTES_BUNDLE_ID) || effectiveOwnedNotes(expected.get(NOTES_BUNDLE_ID))!==text)
+          throw error('receipt_unverified');
+      }
     }
     if (rows.length!==expected.size || rows.some(row=>stableJson(row)!==stableJson(expected.get(row.id)))
       || verifiedSource!==owner.sourceRaw || journal.at(-1).present!==owner.present || typeof owner.present!=='boolean')
@@ -21736,11 +21796,14 @@
   }
 
   function sidecarReads(tx,sidecars) {
-    return sidecars.flatMap(sidecar=>[tx.objectStore('meta').get(sidecarMeta(sidecar)),tx.objectStore(sidecar.store).getAll()]);
+    return sidecars.flatMap(sidecar=>[tx.objectStore('meta').get(sidecarMeta(sidecar)),
+      sidecar.recordId ? tx.objectStore(sidecar.store).get(sidecar.recordId) : tx.objectStore(sidecar.store).getAll()]);
   }
 
+  const sidecarRecords=(sidecar,rows)=>sidecar.recordId ? (rows ? [rows] : []) : rows;
   function sidecarValues(sidecars,values,operation) {
-    return Object.fromEntries(sidecars.map((sidecar,index)=>[sidecar.name,operation(sidecar,values[index*2],values[index*2+1])]));
+    return Object.fromEntries(sidecars.map((sidecar,index)=>[sidecar.name,
+      operation(sidecar,values[index*2],sidecarRecords(sidecar,values[index*2+1]))]));
   }
 
   function sidecarProof(sidecar,fixture,task,receipts,owner,rows,raw,allowProfileTransition=false) {
@@ -21759,7 +21822,7 @@
       if (stableJson([meta,tasks,ownedTaskJournal(receipts),rewards])!==stableJson([task.meta,task.rows,task.journal,task.completionRows]))
         throw new Error('owned_sidecar_task_revision_conflict');
       return sidecarValues(sidecars,values,(sidecar,owner,rows)=>archiveSidecar(
-        sidecarProof(sidecar,fixture,task,receipts,owner,rows,global.localStorage.getItem(sidecar.key))));
+        sidecarProof(sidecar,fixture,task,receipts,owner,rows,readSidecarRaw(sidecar))));
     },sidecarReads(tx,sidecars));
   }
 
@@ -21790,7 +21853,7 @@
     const error=reason=>new Error('owned_'+sidecar.name+'_'+reason);
     if (!fixture.taskCollection || fixture[sidecar.flag]!==true) throw error('not_selected');
     const stores=sidecarStores([sidecar]);
-    const marker=global.localStorage.getItem(OWNED_TASK_FIXTURE), key=sidecar.key;
+    const marker=global.localStorage.getItem(OWNED_TASK_FIXTURE);
     const action=request?.action ?? 'reconcile', actionId=request?.id ?? global.crypto.randomUUID();
     if (!core.isIsolatedCreatedTaskId('v2-task-'+actionId)) throw error('action_invalid');
     const db=await openOwnedTasks(false,true);
@@ -21800,7 +21863,7 @@
         const task=verifyOwnedSnapshot(fixture,meta,tasks,receipts,rewards);
         if (task.sourceDrift || meta.mode!=='owned' || global.localStorage.getItem(OWNED_TASK_FIXTURE)!==marker)
           throw error('authority_unverified');
-        return sidecarProof(sidecar,fixture,task,receipts,owner,rows,global.localStorage.getItem(key));
+        return sidecarProof(sidecar,fixture,task,receipts,owner,sidecarRecords(sidecar,rows),readSidecarRaw(sidecar));
       },sidecarReads(tx,[sidecar]));
     };
     try {
@@ -21809,24 +21872,36 @@
       const tx=db.transaction(stores,'readwrite',{durability:'strict'});
       const receipt=await withOwnedRecords(tx,(meta,tasks,receipts,rewards,owner,rows)=>{
         const task=verifyOwnedSnapshot(fixture,meta,tasks,receipts,rewards);
-        const raw=global.localStorage.getItem(key);
+        const raw=readSidecarRaw(sidecar);
         if (task.sourceDrift || meta.mode!=='owned' || global.localStorage.getItem(OWNED_TASK_FIXTURE)!==marker
           || ownedTaskContext(false,true).id!==fixture.id) throw error('authority_unverified');
-        const current=sidecarProof(sidecar,fixture,task,receipts,owner,rows,raw);
+        const current=sidecarProof(sidecar,fixture,task,receipts,owner,sidecarRecords(sidecar,rows),raw);
         const previous=current.journal.find(row=>row.actionId===actionId);
         if (previous) {
-          if (stableJson(previous.action)!==stableJson(action) || stableJson(previous.basis)!==stableJson(expected ?? null)
+          if (stableJson(previous.action)!==stableJson(action)
+            || (sidecar!==OWNED_NOTES && stableJson(previous.basis)!==stableJson(expected ?? null))
             || meta.generation!==previous.generation) throw error('action_conflict');
           return previous;
         }
-        if (expected!==undefined && stableJson(expected)!==stableJson(current.basis)) throw error('revision_conflict');
-        const payload=action==='clear-all' ? sidecar.empty() : clone(current.payload);
-        if (edit) edit(payload,clone(task.completionRewards));
+        if (sidecar===OWNED_NOTES) {
+          if (action[0]==='notes-edit') {
+            const staged=readIsolatedNotesDraft(action[1]);
+            if (!staged || staged.id!==actionId || staged.text!==action[2] || stableJson(staged.basis)!==stableJson(expected))
+              throw error('draft_changed');
+          } else assertNotesDraftsSettled(fixture);
+          const intervening=current.journal.slice(expected.revision+1);
+          if (expected.generation!==current.basis.generation || expected.revision>current.basis.revision
+            || intervening.some(row=>row.generation!==expected.generation || row.action?.[0]!=='notes-edit' || row.action[1]!==action[1]))
+            throw error('revision_conflict');
+        } else if (expected!==undefined && stableJson(expected)!==stableJson(current.basis)) throw error('revision_conflict');
+        let payload=action==='clear-all' ? sidecar.empty() : clone(current.payload);
+        if (sidecar===OWNED_NOTES) payload=parseOwnedNotes(JSON.stringify([action[2],action[2],null,'1']));
+        else if (edit) edit(payload,clone(task.completionRewards));
         if (sidecar===OWNED_TODAY) core.reconcileIsolatedTodayRecords(payload,ownedTodayTaskProof(task));
-        const present=action==='clear-all' ? false : current.owner.present || Object.keys(payload).length>0;
+        const present=action==='clear-all' ? false : current.owner.present || (payload!==null && Object.keys(payload).length>0);
         ownedScoringSource(fixture,marker,meta,task.completionOrigins,task.ownedIds);
-        if (global.localStorage.getItem(key)!==raw) throw error('source_changed');
-        const result=writeOwnedSidecar(sidecar,tx,fixture,meta.generation,current,payload,raw,actionId,action,expected ?? null,present);
+        if (readSidecarRaw(sidecar)!==raw) throw error('source_changed');
+        const result=writeOwnedSidecar(sidecar,tx,fixture,meta.generation,current,payload,raw,actionId,action,sidecar===OWNED_NOTES ? current.basis : expected ?? null,present);
         changed=Boolean(result?.changes.length) || present!==owner.present;
         return result;
       },sidecarReads(tx,[sidecar]));
@@ -21862,6 +21937,85 @@
       throw new Error('owned_projects_action_invalid');
     const {payload,basis,owner,receipt}=await commitIsolatedSidecar(OWNED_PROJECTS,edit,expected,request);
     return {payload,basis,present:owner.present,receipt};
+  }
+
+  const isNotesIdentity=id=>core.isIsolatedCreatedTaskId('v2-task-'+id);
+  function verifyNotesDraft(draft) {
+    if (!draft || !isNotesIdentity(draft.id) || !isNotesIdentity(draft.editor)
+      || typeof draft.text!=='string' || draft.text.length>NOTES_MAX_LENGTH
+      || (draft.detached ? typeof draft.basis!=='string' : !validNotesBasis(draft.basis)))
+      throw Error('owned_notes_draft_unverified');
+    return draft;
+  }
+
+  function validNotesBasis(basis) {
+    return typeof basis?.generation==='string' && Number.isSafeInteger(basis.revision) && basis.revision>=0
+      && Number.isSafeInteger(basis.taskRevision) && basis.taskRevision>=0;
+  }
+
+  function readIsolatedNotesDraft(editor) {
+    if (!isNotesIdentity(editor)) throw Error('owned_notes_draft_unverified');
+    const raw=global.localStorage.getItem(NOTES_DRAFT_PREFIX+editor);
+    if (raw===null) return null;
+    const draft=verifyNotesDraft(JSON.parse(raw));
+    if (draft.editor!==editor) throw Error('owned_notes_draft_unverified');
+    return draft;
+  }
+
+  function requireNotesPage() {
+    requireIsolatedTaskExperiment();
+    if (!global.location.pathname.endsWith('/full/notes.html')) throw Error('owned_notes_page_required');
+  }
+
+  function stageIsolatedNotesDraft(editor,text,basis) {
+    requireNotesPage();
+    const detached=core.usesDetachedNotesCollection();
+    if (core.isIsolatedProfileWriteBlocked() || global.localStorage.getItem(ROLLBACK_HOLD)!==null
+      || (!detached && !core.usesIsolatedNotesCollection())) throw Error('owned_notes_draft_unavailable');
+    const draft=verifyNotesDraft({id:global.crypto.randomUUID(),editor,text,basis,detached});
+    const key=NOTES_DRAFT_PREFIX+editor, raw=JSON.stringify(draft);
+    global.localStorage.setItem(key,raw);
+    if (global.localStorage.getItem(key)!==raw) throw Error('owned_notes_draft_unverified');
+    return draft;
+  }
+
+  function removeIsolatedNotesDraft(draft) {
+    requireNotesPage();
+    if (stableJson(readIsolatedNotesDraft(draft.editor))===stableJson(draft)) global.localStorage.removeItem(NOTES_DRAFT_PREFIX+draft.editor);
+  }
+
+  async function readIsolatedNotesCollection() {
+    if (core.usesDetachedNotesCollection()) return readDetachedNotesCollection();
+    const {payload,basis,present}=await readIsolatedSidecar(OWNED_NOTES);
+    return {payload,basis,present,text:effectiveOwnedNotes(payload)};
+  }
+
+  async function commitIsolatedNotesDraft(draft) {
+    requireNotesPage();
+    draft=verifyNotesDraft(clone(draft));
+    if (draft.detached) return commitDetachedNotesDraft(draft);
+    const {payload,basis,receipt}=await commitIsolatedSidecar(OWNED_NOTES,null,draft.basis,
+      {id:draft.id,action:['notes-edit',draft.editor,draft.text,draft.basis]});
+    const text=effectiveOwnedNotes(payload);
+    return {text,basis,receipt};
+  }
+
+  async function restoreIsolatedNotes(text,expected) {
+    if (core.usesDetachedNotesCollection()) {
+      requireIsolatedTaskExperiment();
+      if (!global.location.pathname.endsWith('/full/settings.html') || typeof text!=='string' || text.length>NOTES_MAX_LENGTH)
+        throw Error('owned_notes_restore_unverified');
+      return global.navigator.locks.request(OWNED_COMPLETION_ROLLBACK,()=>{
+        if (notesDraftKeys().length) throw Error('owned_notes_pending_drafts_require_review');
+        if (readDetachedNotesCollection().basis!==expected) throw Error('owned_notes_revision_conflict');
+        return writeDetachedNotes(text);
+      });
+    }
+    const fixture=collectionRecoveryContext();
+    if (!fixture.notesCollection || typeof text!=='string' || text.length>NOTES_MAX_LENGTH || !validNotesBasis(expected))
+      throw Error('owned_notes_restore_unverified');
+    return commitIsolatedSidecar(OWNED_NOTES,null,expected,
+      {id:global.crypto.randomUUID(),action:['notes-restore',null,text,expected]});
   }
 
   function ownedCreatedSourceIsClean(taskIds) {
@@ -22514,6 +22668,31 @@
   }
   const OWNED_COMPLETION_ROLLBACK = 'taskpoints-isolated-task-completion-rollback-1';
 
+  function readDetachedNotesCollection() {
+    if (!core.usesDetachedNotesCollection() || global.localStorage.getItem(OWNED_TASK_FIXTURE)!==null
+      || global.localStorage.getItem(ROLLBACK_HOLD)!==null) throw Error('owned_notes_detached_profile_unverified');
+    const payload=parseOwnedNotes(ownedNotesSource(global.localStorage));
+    if (payload?.authorityRaw!=='1' || payload.dirtyRaw!=='1' || !payload.cachePresent)
+      throw Error('owned_notes_detached_profile_unverified');
+    return {text:payload.cacheNotes,basis:payload.cacheNotes,present:true,payload};
+  }
+
+  function commitDetachedNotesDraft(draft) {
+    return global.navigator.locks.request(OWNED_COMPLETION_ROLLBACK,()=>{
+      const current=readDetachedNotesCollection();
+      if (stableJson(readIsolatedNotesDraft(draft.editor))!==stableJson(draft)) throw Error('owned_notes_draft_changed');
+      if (current.basis!==draft.basis && current.text!==draft.text) throw Error('owned_notes_revision_conflict');
+      return current.text===draft.text ? current : writeDetachedNotes(draft.text);
+    });
+  }
+
+  function writeDetachedNotes(text) {
+    core.withDetachedNotesWrite(()=>global.localStorage.setItem(NOTES_KEYS[0],text));
+    const verified=readDetachedNotesCollection();
+    if (verified.text!==text) throw Error('owned_notes_readback_unverified');
+    return verified;
+  }
+
   function editDetachedTodayCollection(expectedRaw,edit) {
     if (!core.usesDetachedTodayCollection()) throw new Error('owned_today_detached_profile_unverified');
     return global.navigator.locks.request(OWNED_COMPLETION_ROLLBACK,()=>{
@@ -22917,7 +23096,8 @@
     const fixture=ownedTaskContext(false,true);
     const path=global.location.pathname;
     if (!fixture.taskCollection || (!/\/(index|settings)\.html$/.test(path)
-      && !(fixture.projectsCollection===true && path.endsWith('/projects.html'))))
+      && !(fixture.projectsCollection===true && path.endsWith('/projects.html'))
+      && !(fixture.notesCollection===true && path.endsWith('/notes.html'))))
       throw new Error('owned_collection_recovery_context_unverified');
     return fixture;
   }
@@ -23440,18 +23620,24 @@
       if (sidecar===OWNED_TODAY) {
         if (owner.present!==(typeof payload.todayAfterTrash==='string')) throw new Error('owned_today_checkpoint_unverified');
         if (owner.present) ownedTodayRows(core.parseIsolatedTodayList(payload.todayAfterTrash));
+      } else if (sidecar===OWNED_NOTES) {
+        if (effectiveOwnedNotes(projected)!==payload.snapshot.notes
+          || effectiveOwnedNotes(projected)!==payload.expected.notes) throw Error('owned_notes_checkpoint_unverified');
       } else if (stableJson(projected)!==stableJson(payload.snapshot.projects)
         || stableJson(projected)!==stableJson(payload.expected.projects)) {
         throw new Error('owned_projects_checkpoint_unverified');
       }
     }
-    if (payload.v2Frozen && payload.projectsAuthority) {
+    if (payload.v2Frozen && (payload.projectsAuthority || payload.notesAuthority)) {
       const {fixture,meta,rows,completionRows}=payload.authority || {};
-      if (fixture?.projectsCollection!==true || meta?.generation!==payload.generation || meta?.revision!==payload.revision)
-        throw new Error('owned_projects_checkpoint_unverified');
+      if (!fixture || meta?.generation!==payload.generation || meta?.revision!==payload.revision)
+        throw new Error('owned_sidecar_checkpoint_unverified');
       const task=verifyOwnedSnapshot(fixture,meta,rows,payload.receipts,completionRows);
-      verifySidecarArchive(OWNED_PROJECTS,payload.projectsAuthority,fixture,task,
-        new Map(payload.currentLegacySource).get(OWNED_PROJECTS.key) ?? null);
+      for (const sidecar of [OWNED_PROJECTS,OWNED_NOTES]) {
+        const archived=payload[sidecarArchive(sidecar)];
+        if (Boolean(archived)!==(fixture[sidecar.flag]===true)) throw Error('owned_sidecar_checkpoint_unverified');
+        if (archived) verifySidecarArchive(sidecar,archived,fixture,task,readSidecarRaw(sidecar,new Map(payload.currentLegacySource)));
+      }
     }
     return {verified:true,checksum,restorable:payload.v2Frozen,tasks:payload.expected.tasks.length,
       completions:payload.expected.completions.length};
@@ -23461,6 +23647,7 @@
     const {meta, rows, journal, completionRows} = prior;
     if (meta.mode==='profile-recovery') throw new Error('profile_recovery_resume_previous_request');
     const fixture = ownedTaskContext(false,true,Boolean(nativeSource) && !automatic);
+    assertNotesDraftsSettled(fixture);
     const marker = global.localStorage.getItem(OWNED_TASK_FIXTURE);
     const currentLegacySource = ownedLegacyEvidence();
     if (meta.collection && !meta.detachedHandoff
@@ -23489,6 +23676,10 @@
     const expected = replaceOwnedRollbackRows(effective,meta.homeTaskId,tasks,rewards,pending,prior);
     const sidecars=sidecarsFor(fixture), archives=await inspectOwnedSidecars(db,fixture,prior);
     const todayAuthority=archives.today;
+    if (archives.notes) {
+      snapshot.notes=effectiveOwnedNotes(ownedNotesPayload(archives.notes.rows));
+      expected.notes=snapshot.notes;
+    }
     if (archives.projects) {
       snapshot.projects=ownedProjectsPayload(archives.projects.rows);
       expected.projects=clone(snapshot.projects);
@@ -23830,6 +24021,7 @@
         const before={entries:fullProfileEntries(),databases:await captureRollbackDatabases(), authority:{
           meta,rows:prior.rows,journal:prior.journal,completions:prior.completionRows}};
         const sidecars=sidecarsFor(fixture);
+        assertNotesDraftsSettled(fixture);
         Object.assign(before,await inspectOwnedSidecars(db,fixture,prior));
         if (nativeSource && stableJson(await nativeProfileBackupIdentity(nativeSource,before.entries,before.databases))!==stableJson(checkpoint.nativeSource))
           throw new Error('profile_recovery_native_source_unverified');
@@ -23853,7 +24045,7 @@
           if (reset) after[sidecar.name]={present:false,payload:sidecar.empty()};
           else {
             const archived=checkpoint[sidecarArchive(sidecar)];
-            const proof=verifySidecarArchive(sidecar,archived,fixture,prior,entries.get(sidecar.key) ?? null);
+            const proof=verifySidecarArchive(sidecar,archived,fixture,prior,readSidecarRaw(sidecar,entries));
             if (stableJson(proof.journal)!==stableJson(before[sidecar.name].journal.slice(0,proof.journal.length)))
               throw new Error('owned_'+sidecar.name+'_recovery_lineage_unverified');
             after[sidecar.name]={present:proof.owner.present,payload:proof.payload};
@@ -23890,6 +24082,7 @@
           profile:{epoch,shadow,planDigest,...(retiredHandoff ? {retiredHandoff:true} : {})}});
         const tx=db.transaction(sidecarStores(sidecars),'readwrite',{durability:'strict'}),store=tx.objectStore('meta');
         await withOwnedRecords(tx,(current,tasks,mutations,rewards,registered,pending,...values)=>{
+          assertNotesDraftsSettled(fixture);
           if (stableJson([current,tasks,ownedTaskJournal(mutations),rewards])!==stableJson([meta,prior.rows,prior.journal,prior.completionRows])
             || marker!==storage.getItem(OWNED_TASK_FIXTURE) || stableJson(before.entries)!==stableJson(fullProfileEntries())
             || storage.getItem(ROLLBACK_HOLD)!==null || core.isIsolatedProfileWriteBlocked()) throw new Error('profile_recovery_source_changed');
@@ -24026,7 +24219,7 @@
           const saved=collectionRecoveryReceipt(intent,effect,nowIso());
           assertArchivedSidecars(sidecars,before,values,journal);
           sidecarValues(sidecars,values,(sidecar,owner,records)=>{
-            const raw=storage.getItem(sidecar.key);
+            const raw=readSidecarRaw(sidecar);
             const currentSidecar=sidecarProof(sidecar,fixture,current,journal,owner,records,raw,true);
             const target=after[sidecar.name];
             writeOwnedSidecar(sidecar,tx,fixture,saved.nextGeneration,currentSidecar,target.payload,raw,actionId,
@@ -24197,7 +24390,7 @@
     for (const sidecar of OWNED_SIDECARS) {
       const archive=payload[sidecarArchive(sidecar)];
       if (Boolean(archive)!==sidecars.includes(sidecar)) throw new Error('owned_'+sidecar.name+'_checkpoint_unverified');
-      if (archive) sidecarSources.set(sidecar,verifySidecarArchive(sidecar,archive,fixture,original,sources.get(sidecar.key) ?? null));
+      if (archive) sidecarSources.set(sidecar,verifySidecarArchive(sidecar,archive,fixture,original,readSidecarRaw(sidecar,sources)));
     }
     const checkpointShadow=core.isolatedTaskCollectionShadow(payload.snapshot,meta.collection.legacyDeletes);
     const prepared=JSON.stringify({...fixture,detachedReadmission:true,phase:'prepared'});
@@ -24205,8 +24398,9 @@
     const hold=JSON.stringify({active:true,retainUntilManualRecovery:true,isolatedCollectionRollback:true,token:actionId});
     return global.navigator.locks.request(OWNED_COMPLETION_ROLLBACK,async()=>{
       const storage=global.localStorage;
+      assertNotesDraftsSettled(fixture);
       const nextSidecars=new Map(sidecars.map(sidecar=>{
-        const raw=storage.getItem(sidecar.key), data=sidecar.parse(raw);
+        const raw=readSidecarRaw(sidecar), data=sidecar.parse(raw);
         const archived=sidecarSources.get(sidecar);
         const retired=new Set();
         if (sidecar.forbidIdReuse) {
@@ -24290,7 +24484,8 @@
         const destinationFixture=JSON.parse(sealed);
         const receiptId='isolated-collection-recovery:'+intent.actionId;
         const result=await withOwnedRecords(tx,(existing,tasks,receipts,rewards,...values)=>{
-          for (const [sidecar,{raw}] of nextSidecars) if (storage.getItem(sidecar.key)!==raw)
+          assertNotesDraftsSettled(fixture);
+          for (const [sidecar,{raw}] of nextSidecars) if (readSidecarRaw(sidecar)!==raw)
             throw new Error('owned_'+sidecar.name+'_source_changed');
           if (ownedTaskSourceConflict(nextMeta)) throw new Error('collection_handoff_destination_changed');
           if (existing) {
@@ -24302,7 +24497,7 @@
             return receipt;
           }
           if (done || storage.getItem(ROLLBACK_HOLD)!==hold || tasks.length || receipts.length || rewards.length
-            || values.some((value,index)=>index%2 ? value.length : Boolean(value)))
+            || values.some(value=>Array.isArray(value) ? value.length : Boolean(value)))
             throw new Error('collection_handoff_destination_changed');
           const receipt=collectionRecoveryReceipt(intent,effect,nowIso());
           const changes=new Map(effect.changes.map(change=>[change.id,change.after]));
@@ -24360,13 +24555,17 @@
       const archive=priorHandoff ? payload.currentLegacySource.filter(([key])=>archivedKeys.includes(key)) : [];
       const entries=payload.currentLegacySource.filter(([key])=>key!==OWNED_TASK_SCORING
         && key!==core.ISOLATED_PROFILE_GENERATION_KEY
-        && !archivedSidecars.some(sidecar=>key===sidecar.key)
+        && !archivedSidecars.some(sidecar=>sidecar===OWNED_NOTES ? NOTES_KEYS.includes(key) : key===sidecar.key)
         && (!collection || key!==OWNED_COLLECTION_JOURNAL) && (!priorHandoff || !archivedKeys.includes(key)))
         .map(([key,value])=>[key,key===core.STORAGE_KEY ? payload.raw
           : key===core.ISOLATED_TODAY_LIST_KEY ? (payload.todayAfterTrash ?? value) : value]);
       for (const sidecar of archivedSidecars) {
         const {owner,rows}=payload[sidecarArchive(sidecar)];
-        if (owner.present) entries.push([sidecar.key,sidecar===OWNED_TODAY ? payload.todayAfterTrash : JSON.stringify(sidecar.payload(rows))]);
+        if (sidecar===OWNED_NOTES) {
+          // Detached V1 has a single writable Notes copy. Establish both
+          // flags before the profile is released, even for empty notes.
+          entries.push([NOTES_KEYS[0],effectiveOwnedNotes(sidecar.payload(rows))],[NOTES_KEYS[1],'1'],[NOTES_KEYS[2],'1']);
+        } else if (owner.present) entries.push([sidecar.key,sidecar===OWNED_TODAY ? payload.todayAfterTrash : JSON.stringify(sidecar.payload(rows))]);
       }
       if (archive.length) {
         const key='taskpoints_isolated_collection_earlier_handoff:'+priorHandoff.checksum;
@@ -24566,6 +24765,12 @@
     commitIsolatedTodayCollection,
     readIsolatedProjectsCollection:()=>readIsolatedSidecar(OWNED_PROJECTS),
     commitIsolatedProjectsCollection,
+    readIsolatedNotesCollection,
+    stageIsolatedNotesDraft,
+    listIsolatedNotesDrafts:()=>{requireNotesPage();return notesDraftKeys().map(key=>readIsolatedNotesDraft(key.slice(NOTES_DRAFT_PREFIX.length)));},
+    commitIsolatedNotesDraft,
+    removeIsolatedNotesDraft,
+    restoreIsolatedNotes,
     editDetachedTodayCollection,
     editDetachedProjectsCollection,
     readDetachedProjectsCollection,
