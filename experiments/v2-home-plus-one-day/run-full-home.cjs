@@ -8387,6 +8387,11 @@ test('Authoritative recovery merges several verified deleted rewards atomically 
     const request=await page.evaluate(id=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCompletion('home',id),id);
     earned.push((await commitCompletion(page,request)).receipt);
   }
+  // The completion receipts are durable before Home publishes its score cache.
+  // Wait for that normal write before starting the byte-for-byte checkpoint.
+  const homeScore=await page.evaluate(()=>TaskPointsCore.runWithVerifiedTaskScoring(()=>computeTodayPoints()));
+  assert.ok(Number.isFinite(homeScore));
+  await page.waitForFunction(expected=>localStorage.getItem('tpTodayScore')===expected,homeScore.toFixed(1));
   await settleRollbackSourceMirror(page);
   const checkpoint=await collectionBackup(page);
   const log=await openScoringPage(context,'log.html');
