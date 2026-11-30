@@ -35,12 +35,12 @@ test('red island mirrors stable orange layout metrics without following transfor
 });
 
 test('alignment does not attach a scroll listener or alter floating transforms', () => {
-  assert.doesNotMatch(moduleSource, /addEventListener\?*\('scroll'/);
+  assert.doesNotMatch(moduleSource, /addEventListener(?:\?\.)?\('scroll'/);
   assert.doesNotMatch(moduleSource, /style\.transform/);
   assert.doesNotMatch(moduleSource, /position\s*=/);
-  assert.match(moduleSource, /addEventListener\?*\('resize', scheduleAlign/);
-  assert.match(moduleSource, /addEventListener\?*\('orientationchange', scheduleAlign/);
-  assert.match(moduleSource, /addEventListener\?*\('pageshow', scheduleAlign/);
+  assert.match(moduleSource, /addEventListener(?:\?\.)?\('resize', scheduleAlign/);
+  assert.match(moduleSource, /addEventListener(?:\?\.)?\('orientationchange', scheduleAlign/);
+  assert.match(moduleSource, /addEventListener(?:\?\.)?\('pageshow', scheduleAlign/);
   assert.match(moduleSource, /tpRefreshCriticalIslandLayout\?\.\(\)/);
 });
 

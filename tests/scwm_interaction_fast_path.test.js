@@ -239,11 +239,25 @@ test('virtual-keyboard input keeps Home idle work postponed', () => {
   assert.ok(h.calls.idle > before);
 });
 
-test('SCWM save is deferred and does not force full Home render', () => {
+test('SCWM user commit saves immediately if no durable journal intercepts the fallback, without forcing full Home render', () => {
   const h = makeHarness();
   h.context.saveWorkScore();
-  assert.equal(h.calls.saves, 0);
+  assert.equal(h.calls.saves, 1, 'the sole persistence path must not wait for a later callback');
   assert.equal(h.calls.fullRenders, 0);
+  assert.equal(h.context.TaskPointsScwmInteractionFastPath.getStatus().pendingSave, false);
+  h.context.TaskPointsScwmInteractionFastPath.flush();
+  assert.equal(h.calls.saves, 1, 'flush must not repeat the committed write');
+});
+
+test('SCWM routine non-commit save is still deferred and flushes once', () => {
+  const h = makeHarness();
+  h.context.save();
+  assert.equal(h.calls.saves, 0);
+  assert.equal(h.context.TaskPointsScwmInteractionFastPath.getStatus().pendingSave, true);
+  assert.equal(h.calls.fullRenders, 0);
+  h.context.TaskPointsScwmInteractionFastPath.flush();
+  assert.equal(h.calls.saves, 1);
+  assert.equal(h.context.TaskPointsScwmInteractionFastPath.getStatus().pendingSave, false);
   h.context.TaskPointsScwmInteractionFastPath.flush();
   assert.equal(h.calls.saves, 1);
 });

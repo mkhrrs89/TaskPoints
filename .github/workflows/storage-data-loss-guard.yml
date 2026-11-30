@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'tests/**'
       - 'index.html'
       - 'audit.html'
       - 'audit_run_habit_completion.js'

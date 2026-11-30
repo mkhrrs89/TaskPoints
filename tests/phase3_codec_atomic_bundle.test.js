@@ -3,9 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { loadProductionWorker } = require('./worker_vm_loader.cjs');
 
-const WORKER_SOURCE = fs.readFileSync(path.join(__dirname, '..', '_worker.js'), 'utf8')
-  .replace(/^export default/, 'module.exports =');
 const CODEC_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'phase3_session_codec.js'), 'utf8');
 const SESSION_KEY = 'taskpoints_phase3_verified_session_cache_v1';
 const MARKERS = [
@@ -16,30 +15,20 @@ const MARKERS = [
 const TRACKED = ['getItem', 'setItem', 'removeItem', ...MARKERS];
 
 function loadWorker() {
-  const module = { exports: {} };
   class MockHTMLRewriter {
     on() { return this; }
     transform(response) { return response; }
   }
-  vm.runInNewContext(WORKER_SOURCE, {
-    module,
-    exports: module.exports,
-    URL,
-    Request,
-    Response,
-    Headers,
-    Promise,
-    HTMLRewriter: MockHTMLRewriter
-  }, { filename: '_worker.js' });
-  return module.exports;
+  const worker = loadProductionWorker(MockHTMLRewriter);
+  return worker;
 }
 
 function createEnv() {
   const bodies = {
     '/scoring_core.js': 'globalThis.TaskPointsCore = {};',
-    '/phase2_dual_write.js': '',
-    '/phase2_reset_hook.js': '',
-    '/phase3_read_path.js': '',
+    '/phase2_dual_write.js': '/* phase2_dual_write fixture */',
+    '/phase2_reset_hook.js': '/* phase2_reset_hook fixture */',
+    '/phase3_read_path.js': '/* phase3_read_path fixture */',
     '/phase3_session_codec.js': CODEC_SOURCE,
     '/phase3_navigation_cache.js': 'globalThis.__phase3NavigationLoaded = true;',
     '/phase3_status_cache_guard.js': 'globalThis.__phase3StatusGuardLoaded = true;'
@@ -48,7 +37,8 @@ function createEnv() {
     ASSETS: {
       async fetch(request) {
         const pathname = new URL(request.url).pathname;
-        return new Response(bodies[pathname] ?? '', { status: 200 });
+        if (!Object.hasOwn(bodies, pathname)) return new Response('missing', { status: 404 });
+        return new Response(request.method === 'HEAD' ? null : bodies[pathname], { status: 200, headers: { etag: 'fixture-' + pathname } });
       }
     }
   };
@@ -74,7 +64,13 @@ async function assembledCoreSource() {
     createEnv()
   );
   assert.equal(response.status, 200);
-  return response.text();
+  const source = await response.text();
+  // Ensure the actual rollback code is present; an omitted codec would
+  // otherwise make the descriptor-restoration tests pass vacuously.
+  assert.match(source, /__taskPointsPhase3CodecOriginalGetItem/);
+  assert.match(source, /__phase3NavigationLoaded/);
+  assert.match(source, /__phase3StatusGuardLoaded/);
+  return source;
 }
 
 function baseContext(sessionStorage, Storage) {

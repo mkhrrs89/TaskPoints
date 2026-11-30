@@ -45,12 +45,21 @@ test('at-risk table remains above the completed streak table', () => {
   assert.match(page, /No streaks are at risk today\./);
 });
 
-test('at-risk means active through yesterday and completely untouched today', () => {
+test('at-risk means an active or freeze-protected streak with no toggle today', () => {
   assert.match(page, /const yesterdayStreak = countStreakEndingOn\(status\.done, yesterdayKey\)/);
   assert.match(page, /const completedToday = status\.done\.has\(todayKey\)/);
   assert.match(page, /const failedToday = status\.failed\.has\(todayKey\)/);
   assert.match(page, /const todayState = completedToday \? 'done' : \(failedToday \? 'failed' : ''\)/);
-  assert.match(page, /if \(todayState === '' && yesterdayStreak > 0\)/);
+  assert.match(page, /if \(!sharedRisk && todayState === '' && yesterdayStreak > 0\)/);
+  assert.match(page, /const sharedRisk = typeof core\?\.getAtRiskStreakRows === 'function'\s*\? core\.getAtRiskStreakRows\(state, \{ todayKey, pendingDeltas \}\)/);
+  assert.match(page, /return \{ current, risk: sharedRisk \|\| risk \};/);
+  const core = fs.readFileSync(path.join(ROOT, 'scoring_core.js'), 'utf8');
+  const riskStart = core.indexOf('function getAtRiskStreakRows(');
+  assert.ok(riskStart >= 0);
+  const riskSource = core.slice(riskStart, riskStart + 12000);
+  assert.match(riskSource, /if \(done\.has\(today\) \|\| failed\.has\(today\)\) continue;/);
+  assert.match(riskSource, /streak = getHabitFreezeStatus\(projectedHabit, state, today\)\.streak;/);
+  assert.match(riskSource, /if \(streak <= 0\) continue;/);
   assert.match(page, /no completed or failed toggle for today/i);
 });
 
@@ -102,7 +111,8 @@ test('at-risk bonus previews today while the displayed streak remains completed-
 
 test('lower streak table contains completed-today streaks only', () => {
   assert.match(page, /if \(todayState === 'done'\)/);
-  assert.match(page, /const currentStreak = countStreakEndingOn\(status\.done, todayKey\)/);
+  assert.match(page, /let currentStreak = countStreakEndingOn\(status\.done, todayKey\)/);
+  assert.match(page, /if \(todayState === 'done'\) \{[\s\S]*?currentStreak = core\.getHabitFreezeStatus\(projectedHabit, state, todayKey\)\.streak;[\s\S]*?if \(currentStreak > 0\) current\.push/);
   assert.match(page, /current\.push\(makeRow\(habit, currentStreak, todayKey, state\)\)/);
   assert.doesNotMatch(page, /else if \(todayState === ''\)[\s\S]*current\.push/);
   assert.doesNotMatch(page, /todayState === 'failed'[\s\S]*current\.push/);
@@ -110,10 +120,14 @@ test('lower streak table contains completed-today streaks only', () => {
   assert.match(page, /completed today/);
 });
 
-test('mobile Streaks link is inserted directly after Today without replacing it', () => {
+test('mobile Streaks is placed after Inbox, preserving Today and expanded shortcuts', () => {
   assert.match(nav, /href = 'streaks\.html'/);
   assert.match(nav, /today\.html/);
-  assert.match(nav, /today\.insertAdjacentElement\('afterend', link\)/);
+  assert.match(nav, /if \(inbox\) inbox\.insertAdjacentElement\('afterend', link\)/);
+  assert.match(nav, /else primary\.insertBefore\(link, primary\.children\[2\] \|\| null\)/);
+  assert.match(nav, /let previous = today;/);
+  assert.match(nav, /previous\.insertAdjacentElement\('afterend', shortcut\)/);
+  assert.match(nav, /return isTopRowLink\(link\)\s*&& \(!inbox \|\| link\.previousElementSibling === inbox\)/);
   assert.match(nav, /textContent = 'Streaks'/);
 });
 

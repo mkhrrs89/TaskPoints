@@ -1,8 +1,9 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
 
-const styles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+const styles = readFileSync(path.join(__dirname, '../styles.css'), 'utf8');
 
 test('critical task check button is white with a red checkmark', () => {
   assert.match(styles, /\.critical-card \.btn-check,[\s\S]*?background:linear-gradient\([\s\S]*?#ffffff,[\s\S]*?#9ca3af[\s\S]*?\) !important;[\s\S]*?color:#b91c1c !important;/);

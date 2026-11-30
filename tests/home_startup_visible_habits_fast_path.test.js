@@ -93,7 +93,7 @@ test('immediate Habit taps continue to use the authoritative live completion fal
   assert.equal(h.context.getHabitBubbleStatusClass(h.habits[0], '2026-10-18'), 'on');
   assert.match(html, /const visibleCompletionLookup = buildVisibleHabitCompletionLookup\(habits, days, state\.completions\)/);
   assert.match(html, /getHabitBubbleStatusClass\(h, d\.key, options\.visibleCompletionLookup\)/);
-  assert.match(html, /isHabitWeeklyCompleteForDays\(h, days, visibleCompletionLookup\)/);
+  assert.match(html, /isHabitWeeklyCompleteForDays\(\s*h, days, visibleCompletionLookup, freezeStatuses\.get\(String\(h\.id\)\)\?\.protectedDays \|\| \[\]\s*\)/);
 });
 
 test('mobile launch retains the animation, runtime readiness guard and skip control while reducing extra hold', () => {

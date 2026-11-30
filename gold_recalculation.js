@@ -63,6 +63,89 @@
     if(!starts)throw Error('Original opening balances are missing.');
     return {actual,opening,ids};
   }
+  // A missing ID alone is NOT evidence of a replaced game. Require the original
+  // settled, balanced award group and a complete one-to-one replacement slate.
+  function verifyReplacedGames(s, matches, missing, launch) {
+    const fail=(when)=>{throw Error('Historical Gold transaction lacks a final recorded game ('+when+'). Replacement evidence is incomplete; no changes made.');};
+    const rawIds=new Set(), settled=new Set(s.goldEconomy.settledMatchupKeys||[]);
+    const visit=(rows,history=false)=>(Array.isArray(rows)?rows:[]).forEach(r=>{
+      const id=str(history?r?.matchupId:(r?.id||r?.matchupId));
+      if(id)rawIds.add(id);
+    });
+    visit(s.matchups);visit(s.gameHistory,true);
+    for(const season of [s.currentSeason,...(Array.isArray(s.seasonHistory)?s.seasonHistory:[])])visit(season?.tournamentMatchupResults);
+    for(const slate of (Array.isArray(s.schedule)?s.schedule:[]))visit(slate?.matchups);
+    const groups=new Map(), days=new Map();
+    for(const e of missing){
+      const id=str(e.matchupId), when=dateKey(e);
+      if(!id||when<=launch||rawIds.has(id)||!settled.has('id:'+id))fail(when);
+      if(!groups.has(id))groups.set(id,[]);
+      groups.get(id).push(e);
+    }
+    for(const [id,rows] of groups){
+      const when=dateKey(rows[0]), margins=rows.filter(e=>e.type==='matchup_margin');
+      const theft=rows.filter(e=>e.type==='matchup_theft');
+      const m=margins[0], winner=str(m?.playerId), loser=str(m?.opponentId);
+      if(rows.some(e=>dateKey(e)!==when)||margins.length!==1||!winner||!loser||
+        winner===loser||winner==='YOU'||loser==='YOU'||tenth(m.amount)<=0)fail(when);
+      // Zero theft legitimately has no transfer rows. Otherwise require a full,
+      // reciprocal transfer with matching transfer ID and exact signed amounts.
+      if(theft.length){
+        const gain=theft.find(e=>tenth(e.amount)>0),loss=theft.find(e=>tenth(e.amount)<0);
+        if(theft.length!==2||!gain||!loss||!str(gain.transferId)||gain.transferId!==loss.transferId||
+          str(gain.playerId)!==winner||str(gain.opponentId)!==loser||
+          str(loss.playerId)!==loser||str(loss.opponentId)!==winner||
+          tenth(gain.amount)+tenth(loss.amount)!==0)fail(when);
+      }
+      if(!days.has(when))days.set(when,{players:new Set(),games:0,transactions:0});
+      const d=days.get(when);
+      if(d.players.has(winner)||d.players.has(loser))fail(when);
+      d.players.add(winner);d.players.add(loser);d.games++;d.transactions+=rows.length;
+    }
+    const currentLedger=new Map();
+    for(const e of s.goldLedger){
+      if(e.type!=='matchup_margin'&&e.type!=='matchup_theft')continue;
+      const id=str(e.matchupId);
+      if(!currentLedger.has(id))currentLedger.set(id,[]);
+      currentLedger.get(id).push(e);
+    }
+    for(const [when,d] of days){
+      // Require a complete replacement slate, not an isolated missing game.
+      if(d.games<2)fail(when);
+      const surviving=new Set(), outsiders=new Set();
+      const daily=matches.filter(m=>m.when===when);
+      for(const m of daily){
+        const a=d.players.has(m.a),b=d.players.has(m.b);
+        if(!a&&!b)continue;
+        if(surviving.has(m.a)||surviving.has(m.b)||!m.gameId||
+          !settled.has('id:'+m.gameId))fail(when);
+        const rows=currentLedger.get(m.gameId)||[];
+        // The saved transactions may have an old winner after a score edit,
+        // but must refer to the same participants and date as the surviving game.
+        if(rows.some(e=>dateKey(e)!==when||
+          !((str(e.playerId)===m.a&&str(e.opponentId)===m.b)||
+            (str(e.playerId)===m.b&&str(e.opponentId)===m.a))))fail(when);
+        if(!rows.length&&m.sa!==m.sb)fail(when);
+        surviving.add(m.a);surviving.add(m.b);
+        if(!a)outsiders.add(m.a);
+        if(!b)outsiders.add(m.b);
+      }
+      if([...d.players].some(p=>!surviving.has(p)))fail(when);
+      if(outsiders.size){
+        // A daily NPC re-pairing can move the old YOU opponent into the NPC
+        // pool and a former NPC opponent into the retained YOU matchup. Permit
+        // exactly this two-player boundary exchange, never an arbitrary gap.
+        if(outsiders.size!==2||!outsiders.has('YOU'))fail(when);
+        const all=new Set();
+        for(const m of daily){
+          if(all.has(m.a)||all.has(m.b)||!m.gameId||!settled.has('id:'+m.gameId))fail(when);
+          all.add(m.a);all.add(m.b);
+        }
+      }
+    }
+    return Array.from(days,([dateKey,d])=>({dateKey,games:d.games,transactions:d.transactions}))
+      .sort((a,b)=>a.dateKey.localeCompare(b.dateKey));
+  }
   function plan(s,options={}) {
     const until=throughDay(options.now||new Date()),launch=str(s?.goldEconomy?.launchDateKey);
     const inspected=checkLedger(s);
@@ -93,7 +176,7 @@
     }
     matches.sort((x,y)=>x.when.localeCompare(y.when)||x.stamp.localeCompare(y.stamp)||x.key.localeCompare(y.key));
     const validIds=new Set(matches.map(m=>m.gameId).filter(Boolean));
-    const events=[],frozen=[];
+    const events=[],frozen=[],missing=[];
     let external=0;
     s.goldLedger.forEach((e,i)=>{
       if(e.type==='opening_balance'||e.type===TYPE
@@ -102,8 +185,8 @@
       if(!dayOK(when))throw Error('Gold transaction has an invalid date.');
       if(e.type==='matchup_margin'||e.type==='matchup_theft'){
         if(when<=until){
-          if(when<launch||!validIds.has(str(e.matchupId)))
-            throw Error('Historical Gold transaction lacks a final recorded game ('+when+').');
+          if(when<launch)throw Error('Historical Gold transaction predates the Gold launch ('+when+').');
+          if(!validIds.has(str(e.matchupId)))missing.push(e);
         }else frozen.push(e);
       }else{
         external++;
@@ -111,6 +194,7 @@
           key:'0:'+String(i).padStart(8,'0'),entry:e});
       }
     });
+    const replacedDays=verifyReplacedGames(s,matches,missing,launch);
     for(const m of matches)events.push({when:m.when,stamp:m.stamp,key:'1:'+m.key,game:m});
     events.sort((a,b)=>a.when.localeCompare(b.when)||a.stamp.localeCompare(b.stamp)||a.key.localeCompare(b.key));
     const projected=new Map(inspected.opening);
@@ -140,13 +224,14 @@
       Math.abs(b.delta)-Math.abs(a.delta)||a.name.localeCompare(b.name));
     return {launch,until,changes,stats:{games:matches.length,incorrectResults:conflicting,
       affected:changes.length,frozenTransactions:frozen.length,externalTransactions:external,
+      replacedDays,orphanTransactions:missing.length,orphanGames:replacedDays.reduce((n,d)=>n+d.games,0),
       totalChange:money(changes.reduce((n,r)=>n+tenth(r.delta),0))}};
   }
   function preview(options={}) {
     const current=read(),result=plan(current.state,options);
     pending={raw:current.raw,result};return result;
   }
-  function commit(approved=pending){
+  function commit(approved=pending,goldRepairBackupToken=null){
     if(saving)throw Error('A recalculation is already saving.');
     if(!approved?.raw||!approved?.result)throw Error('Preview before confirming.');
     if(!approved.result.changes.length)throw Error('No Gold corrections are needed.');
@@ -171,14 +256,16 @@
           dateKey:today,createdAtISO:timestamp,amount:row.delta,balanceAfter:money(balances.get(row.playerId)),
           meta:{reason:'historical_gold_replay',runId,launchDateKey:verified.launch,
             throughDateKey:verified.until,oldBalance:row.before,correctedBalance:row.after,
-            gamesReplayed:verified.stats.games}};
+            gamesReplayed:verified.stats.games,replacedDays:verified.stats.replacedDays,
+            orphanTransactions:verified.stats.orphanTransactions}};
       });
       const candidate={...latest.state,goldLedger:[...latest.state.goldLedger,...adjustments]};
       if(latest.storage.getItem(KEY)!==latest.raw)throw Error('Saved data changed. Preview again.');
       const answer=latest.core.saveValidatedSnapshot(candidate,{storageKey:KEY,immediateWrite:true,
-        savePath:'gold-recalculation',source:'gold-recalculation'});
+        savePath:'gold-recalculation',source:'gold-recalculation',
+        requireVerifiedRollingBackup:true,...(goldRepairBackupToken?{goldRepairBackupToken}:{})});
       if(!answer||answer.blocked||answer.skipped||answer.blockedByQuotaCircuit||answer.ok===false)
-        throw Error('The protected save did not accept this correction.');
+        throw Error('The protected save did not accept this correction. '+str(answer?.reason));
       const raw=latest.storage.getItem(KEY);
       const saved=raw&&latest.core.parseTaskPointsStorageJson(raw,null);
       if(!saved||!Array.isArray(saved.goldLedger)
@@ -192,6 +279,21 @@
       pending=null;
       return {state:saved,adjustments,stats:verified.stats};
     }finally{saving=false;}
+  }
+  let preparing=false;
+  async function commitWithRecovery(approved=pending){
+    if(preparing||saving)throw Error('A recalculation is already saving.');
+    if(!approved?.raw||!approved?.result?.changes?.length)throw Error('Preview a needed correction first.');
+    preparing=true;
+    try{
+      const latest=read();
+      if(latest.raw!==approved.raw)throw Error('Your saved data changed. Run a fresh preview.');
+      if(typeof latest.core.createVerifiedGoldRepairBackup!=='function')
+        throw Error('Verified recovery storage is unavailable. Refresh the app before applying.');
+      const token=await latest.core.createVerifiedGoldRepairBackup(approved.raw);
+      if(!token)throw Error('Verified recovery snapshot could not be created. No Gold changed.');
+      return commit(approved,token);
+    }finally{preparing=false;}
   }
   function escape(text){return str(text).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
   function install(){
@@ -214,6 +316,9 @@
           ' · <strong>Wallets changed:</strong> '+t.affected+
           ' · <strong>Net Gold change:</strong> '+(t.totalChange>0?'+':'')+t.totalChange.toFixed(1)+'</p>'+
           '<p><strong>Your Gold:</strong> '+(you?(you.before.toFixed(1)+' → '+you.after.toFixed(1)):'No change')+'</p>'+
+          (t.orphanTransactions?'<p><strong>Replaced games:</strong> '+t.orphanGames+
+            ' · <strong>Unmatched historical transactions:</strong> '+t.orphanTransactions+
+            ' (original rows retained). '+t.replacedDays.map(d=>escape(d.dateKey)+': '+d.games+' games / '+d.transactions+' transactions').join('; ')+'</p>':'')+
           (t.frozenTransactions?'<p><strong>Unfinished-day caution:</strong> '+t.frozenTransactions+
             ' Gold entries from today or later are preserved unchanged; run another preview after the day ends.</p>':'')+
           (r.changes.length?'<div class="gold-table-wrap"><table class="gold-table"><thead><tr><th>Player</th><th>Current</th><th>Recalculated</th><th>Change</th></tr></thead><tbody>'+
@@ -225,23 +330,25 @@
         notice('Read-only preview. Nothing has been changed.');
       }catch(e){notice(e?.message||String(e),true);}
     });
-    saveBtn.addEventListener('click',()=>{
-      if(!shown||saveBtn.disabled||saving)return;
+    saveBtn.addEventListener('click',async()=>{
+      if(!shown||saveBtn.disabled||saving||preparing)return;
       const r=shown.result, you=r.changes.find(x=>x.playerId==='YOU');
       const question='Apply '+r.changes.length+' Gold wallet correction(s) through '+r.until+'?\n'+
         (you?'Your Gold: '+you.before.toFixed(1)+' → '+you.after.toFixed(1)+'\n':'')+
-        'Original transactions will be kept. Have you exported a current backup?';
+        'Original transactions will be kept. A verified recovery snapshot is required before saving. Have you exported a current backup?';
       if(!global.confirm?.(question))return;
-      saveBtn.disabled=true;
+      saveBtn.disabled=true;previewBtn.disabled=true;
+      notice('Creating and verifying a recovery snapshot before saving…');
       try{
-        const saved=commit(shown);shown=null;
+        const saved=await commitWithRecovery(shown);shown=null;
         notice('Verified: '+saved.adjustments.length+' corrections saved; original transactions preserved.');
         global.dispatchEvent?.(new CustomEvent('taskpoints:gold-manual-adjusted',
           {detail:{state:saved.state,source:'gold-recalculation'}}));
       }catch(e){shown=null;results.replaceChildren();notice(e?.message||String(e),true);}
+      finally{previewBtn.disabled=false;}
     });
   }
-  const api={plan,preview,commit,readLatest:read,throughDay};
+  const api={plan,preview,commit,commitWithRecovery,readLatest:read,throughDay};
   global.TaskPointsGoldRecalculation=api;
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   if(global.document?.readyState==='loading')

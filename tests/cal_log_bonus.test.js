@@ -1324,7 +1324,14 @@ test('Create New Season shell supports 34 players and warns on non-34 player cou
   assert.equal(manualSmall.warnings.some((warning) => warning.code === 'non_34_player_pool'), true);
 
   const html = seasonUi.renderSeasonView(core.normalizeState({ seasonHistory: [core.createEmptySeasonDraft({ status: 'finalized', championSummary: { championName: 'Past Champ' } })], players: makeSeasonPlayers(10) }));
-  assert.match(html, /This format was designed for 34 players/);
+  assert.equal(manualSmall.warnings.find(warning => warning.code === 'non_34_player_pool').message, 'This format was designed for 34 players.');
+  // The archive form now defaults to Season 3, while manually selected
+  // legacy season dates continue to use the original 34-player checks.
+  assert.match(html, /data-create-season-name value="Season 3"/);
+  assert.match(html, /data-create-season-start value="2026-10-01"/);
+  assert.match(html, /Season 3 needs at least 60 active ranked players before the official bracket can be created/);
+  assert.match(html, /data-season-action="create-manual-season-preview"/);
+  assert.equal((html.match(/data-create-season-player value=/g) || []).length, 11);
 });
 
 test('saveStateSnapshot preserves protected Home histories from stale Matchups-style snapshots', () => {
@@ -2284,6 +2291,7 @@ test('TaskPoints storage parser accepts plain, packed, and compressed packed sav
 });
 
 test('central TaskPoints storage read/write helpers preserve histories from compressed storage', () => {
+  storage.clear();
   const initial = core.normalizeState({
     tasks: [{ id: 'task-preserve', title: 'Preserve Task', points: 2 }],
     completions: [{ id: 'c-preserve', taskId: 'task-preserve', points: 2, completedAtISO: '2026-02-01T00:00:00.000Z', dateKey: '2026-02-01' }],
@@ -2301,14 +2309,52 @@ test('central TaskPoints storage read/write helpers preserve histories from comp
   assert.equal(loaded.gameHistory.length, 1);
   assert.equal(loaded.seasonHistory.length, 1);
 
-  core.writeTaskPointsStoredState({ ...loaded, notes: 'after' }, { storageKey: core.STORAGE_KEY });
-  const saved = core.parseTaskPointsStorageJson(global.localStorage.getItem(core.STORAGE_KEY), {});
+  const raw = core.writeTaskPointsStoredState({ ...loaded, notes: 'after' }, { storageKey: core.STORAGE_KEY });
+  assert.equal(typeof raw, 'string');
+  assert.equal(global.localStorage.getItem(core.STORAGE_KEY), raw);
+  const saved = core.parseTaskPointsStorageJson(raw, {});
   assert.equal(saved.notes, 'after');
   assert.equal(saved.completions.length, 1);
   assert.equal(saved.matchups.length, 1);
   assert.equal(saved.matchups[0].scoreA, 21);
   assert.equal(saved.gameHistory.length, 1);
   assert.equal(saved.seasonHistory.length, 1);
+  for (const key of ['tasks', 'completions', 'matchups', 'gameHistory', 'seasonHistory']) {
+    assert.deepEqual(saved[key], loaded[key], 'direct write must preserve every ' + key + ' record');
+  }
+});
+
+test('direct storage write defaults and explicit options preserve protected Notes and histories', () => {
+  storage.clear();
+  const state = core.normalizeState({
+    notes: 'initial notes',
+    tasks: [{ id: 'task-write', title: 'Keep this task', points: 5 }],
+    completions: [{ id: 'complete-write', taskId: 'task-write', points: 5, dateKey: '2026-02-01', completedAtISO: '2026-02-01T12:00:00.000Z' }],
+    matchups: [{ id: 'match-write', playerAId: 'p1', playerBId: 'p2', scoreA: 15, scoreB: 12 }],
+    gameHistory: [{ id: 'game-write', playerId: 'p1', score: 15, dateKey: '2026-02-01' }]
+  });
+  try {
+    const raw = core.writeTaskPointsStoredState(state);
+    assert.equal(typeof raw, 'string');
+    const first = core.parseTaskPointsStorageJson(raw, {});
+    assert.equal(first.notes, state.notes);
+    global.localStorage.setItem('taskpoints_notes_v1', 'authoritative current notes');
+    global.localStorage.setItem('taskpoints_notes_authoritative_v1', '1');
+    const protectedRaw = core.writeTaskPointsStoredState({ ...first, notes: 'stale' }, { storageKey: core.STORAGE_KEY });
+    const protectedState = core.parseTaskPointsStorageJson(protectedRaw, {});
+    assert.equal(protectedState.notes, 'authoritative current notes');
+    const replacedRaw = core.writeTaskPointsStoredState({ ...protectedState, notes: 'explicit restore' }, { storageKey: core.STORAGE_KEY, allowDestructiveOverwrite: true });
+    const replaced = core.parseTaskPointsStorageJson(replacedRaw, {});
+    assert.equal(replaced.notes, 'explicit restore');
+    assert.equal(global.localStorage.getItem(core.STORAGE_KEY), replacedRaw);
+    for (const key of ['tasks', 'completions', 'matchups', 'gameHistory']) {
+      assert.deepEqual(first[key], state[key], key + ' must survive default serialization');
+      assert.deepEqual(protectedState[key], first[key], key + ' must survive protected serialization');
+      assert.deepEqual(replaced[key], first[key], key + ' must survive explicit restore serialization');
+    }
+  } finally {
+    storage.clear();
+  }
 });
 
 test('explicit Not tracked calorie completion earns zero and no logging bonus',()=>{

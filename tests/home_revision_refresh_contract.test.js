@@ -158,9 +158,11 @@ test('Home baselines revisions only after successful saves', () => {
   assert.doesNotMatch(flexBlock, /markHomeStateRevisionCurrent/);
   assert.doesNotMatch(skippedBlock, /markHomeStateRevisionCurrent/);
 
-  assert.match(saveSource, /if \(result\?\.state\) \{[\s\S]*?\}\s*markHomeStateRevisionCurrent\(\);\s*return;/);
+  assert.match(flexBlock, /return false;/);
+  assert.match(skippedBlock, /return false;/);
+  assert.match(saveSource, /if \(result\?\.state\) \{[\s\S]*?\}\s*markHomeStateRevisionCurrent\(\);\s*return true;/);
   assert.match(saveSource, /writeCachedStorageState\(merged\);[\s\S]*?markHomeStateRevisionCurrent\(\);/);
-  assert.match(saveSource, /writeCachedStorageState\(state\);\s*markHomeStateRevisionCurrent\(\);/);
+  assert.match(saveSource, /const result = writeCachedStorageState\(state\);\s*if \(result\?\.skipped \|\| result\?\.blockedByQuotaCircuit\) return false;\s*markHomeStateRevisionCurrent\(\);\s*return true;/);
 });
 
 test('Home records full lifecycle baselines after boot and real refreshes', () => {

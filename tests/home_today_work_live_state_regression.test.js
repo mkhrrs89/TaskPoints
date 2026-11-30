@@ -66,24 +66,26 @@ test('derived cache is invalidated for state replacements, array swaps and same-
 
 test('lifecycle reload invalidates scores before scheduling a repaint', () => {
   const fragment = extractFunction(home, 'refreshMainPageFromStorage');
-  assert.match(fragment, /state = normalizeState\(load\(\)\);\s*markCompletionsDirty\(\)/);
+  assert.match(fragment, /state = normalizeState\(load\(\)\);\s*(?:\/\/[^\n]*\n\s*)*markCompletionsDirty\(\)/);
   assert.match(fragment, /state = syncStateWithMatchups\(state\);\s*markCompletionsDirty\(\)/);
   let revision = 0;
   let rendered = false;
+  let scheduled = 0;
   const storedState = { completions: [{ points: 9 }] };
   const run = new Function('ctx','with(ctx) {' + fragment + '; return refreshMainPageFromStorage; }')({
     storageCache: { raw: 'a', parsed: { completions: [] } },
     normalizeState: s => s,
     load: () => storedState,
     markCompletionsDirty: () => { revision++; },
-    maybeAutoSimToday: () => false,
+    scheduleHomeDailySimulationAfterReveal: () => { assert.equal(revision, 1); scheduled++; },
     syncStateWithMatchups: s => s,
-    scheduleRender: () => { rendered = true; },
+    scheduleRender: () => { assert.equal(revision, 2); rendered = true; },
     renderAll: () => {},
     markHomeLifecycleBaseline: () => {}
   });
   run();
   assert.equal(revision, 2);
+  assert.equal(scheduled, 1);
   assert.equal(rendered, true);
 });
 

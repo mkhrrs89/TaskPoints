@@ -3,11 +3,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { loadProductionWorker } = require('./worker_vm_loader.cjs');
 
 function loadWorker() {
-  const source = fs.readFileSync(path.join(__dirname, '..', '_worker.js'), 'utf8')
-    .replace(/^export default/, 'module.exports =');
-  const module = { exports: {} };
   class MockHTMLRewriter {
     constructor() {
       this.handlers = [];
@@ -44,10 +42,8 @@ function loadWorker() {
       });
     }
   }
-  vm.runInNewContext(source, {
-    module, exports: module.exports, URL, Request, Response, Headers, Promise, HTMLRewriter: MockHTMLRewriter
-  }, { filename: '_worker.js' });
-  return module.exports;
+  const worker = loadProductionWorker(MockHTMLRewriter);
+  return worker;
 }
 
 function unreadableResponse() {
@@ -64,6 +60,14 @@ function createEnv(options = {}) {
     '/phase2_dual_write.js': 'PHASE2_DUAL',
     '/phase2_reset_hook.js': 'PHASE2_RESET',
     '/phase3_read_path.js': 'PHASE3_READ',
+    '/phase3_session_codec.js': 'CODEC',
+    '/phase3_navigation_cache.js': 'NAV',
+    '/phase3_status_cache_guard.js': 'GUARD',
+    '/phase4_storage_coordinator.js': 'P4WRITE',
+    '/phase4_primary_read_path.js': 'P4READ',
+    '/indexeddb_requalification_guard.js': 'P4REQUAL',
+    '/phase4_cache_guard.js': 'P4CACHE',
+    '/phase4_diagnostics.js': 'P4DIAG',
     '/settings.html': '<html><section aria-labelledby="shadowMigrationTitle">SETTINGS</section><details id="storageHealthSection">HEALTH</details></html>',
     '/other.js': 'OTHER'
   };
@@ -73,14 +77,15 @@ function createEnv(options = {}) {
       ASSETS: {
         async fetch(request) {
           const url = new URL(request.url);
-          calls.push({ path: url.pathname, headers: new Headers(request.headers) });
+          calls.push({ path: url.pathname, method: request.method, headers: new Headers(request.headers) });
           if (options.rejectPhase3 && url.pathname === '/phase3_read_path.js') throw new Error('phase3 asset rejected');
           if (options.rejectPhase2 && url.pathname === '/phase2_dual_write.js') throw new Error('phase2 asset rejected');
           if (options.unreadablePhase3 && url.pathname === '/phase3_read_path.js') return unreadableResponse();
           if (options.unreadablePhase2 && url.pathname === '/phase2_dual_write.js') return unreadableResponse();
           if (options.failPhase3 && url.pathname === '/phase3_read_path.js') return new Response('missing', { status: 404 });
           if (options.failPhase2 && url.pathname === '/phase2_dual_write.js') return new Response('missing', { status: 404 });
-          return new Response(bodies[url.pathname] || 'UNKNOWN', {
+          if (!Object.hasOwn(bodies, url.pathname)) return new Response('missing', { status: 404 });
+          return new Response(request.method === 'HEAD' ? null : bodies[url.pathname], {
             status: 200,
             headers: { etag: 'cached-etag', 'last-modified': 'yesterday', 'content-length': '10' }
           });
@@ -102,9 +107,12 @@ test('scoring core appends Phase 3 after both Phase 2 modules and strips validat
   assert.ok(body.indexOf('PHASE2_DUAL') < body.indexOf('PHASE2_RESET'));
   assert.ok(body.indexOf('PHASE2_RESET') < body.indexOf('PHASE3_READ'));
   assert.equal(response.headers.get('x-taskpoints-phase'), '4-indexeddb-primary-capable');
-  assert.equal(response.headers.get('cache-control'), 'no-cache');
-  assert.equal(response.headers.get('etag'), null);
-  const coreCall = calls.find((call) => call.path === '/scoring_core.js');
+  assert.equal(response.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  const version = response.headers.get('x-taskpoints-core-bundle-version');
+  assert.match(version, /^tp-[0-9a-f]{8}$/);
+  assert.equal(response.headers.get('etag'), '"' + version + '"');
+  assert.equal(response.headers.get('last-modified'), null);
+  const coreCall = calls.find((call) => call.path === '/scoring_core.js' && call.method === 'GET');
   assert.equal(coreCall.headers.get('if-none-match'), null);
   assert.equal(coreCall.headers.get('if-modified-since'), null);
   assert.equal(coreCall.headers.get('range'), null);
@@ -150,7 +158,7 @@ test('a missing required Phase 2 module returns the untouched core asset', async
   const worker = loadWorker();
   const { env } = createEnv({ failPhase2: true });
   const response = await worker.fetch(new Request('https://example.test/scoring_core.js'), env);
-  assert.equal(await response.text(), 'CORE_SOURCE');
+  assert.equal(await response.text(), 'CORE_SOURCE\n');
   assert.equal(response.headers.get('x-taskpoints-phase'), null);
 });
 
@@ -158,7 +166,7 @@ test('a rejected required Phase 2 fetch returns the untouched core asset', async
   const worker = loadWorker();
   const { env } = createEnv({ rejectPhase2: true });
   const response = await worker.fetch(new Request('https://example.test/scoring_core.js'), env);
-  assert.equal(await response.text(), 'CORE_SOURCE');
+  assert.equal(await response.text(), 'CORE_SOURCE\n');
   assert.equal(response.headers.get('x-taskpoints-phase'), null);
 });
 
@@ -166,7 +174,7 @@ test('an unreadable required Phase 2 body returns the untouched core asset', asy
   const worker = loadWorker();
   const { env } = createEnv({ unreadablePhase2: true });
   const response = await worker.fetch(new Request('https://example.test/scoring_core.js'), env);
-  assert.equal(await response.text(), 'CORE_SOURCE');
+  assert.equal(await response.text(), 'CORE_SOURCE\n');
   assert.equal(response.headers.get('x-taskpoints-phase'), null);
 });
 
@@ -182,7 +190,7 @@ test('Settings receives diagnostics links and the Faster Storage Setup button th
   assert.match(body, /indexeddb_requalification\.html/);
   assert.match(body, /Faster Storage Setup/);
   assert.equal(response.status, 200);
-  assert.equal(response.headers.get('cache-control'), 'no-cache');
+  assert.equal(response.headers.get('cache-control'), 'no-cache, no-store, must-revalidate');
   assert.equal(response.headers.get('etag'), null);
   const call = calls.find((entry) => entry.path === '/settings.html');
   assert.equal(call.headers.get('if-none-match'), null);

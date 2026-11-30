@@ -23,7 +23,7 @@ test('opening splash visibly offers tap-to-skip and is keyboard reachable', () =
 test('early splash controller reveals the app immediately on skip', () => {
   const early = between('<script id="tp-early-matrix-bootstrap">', '</script>');
   assert.match(early, /window\.__tpCompleteBootView = completeBootView/);
-  assert.match(early, /completeBootView\(\{ skipped: true \}\)/);
+  assert.match(early, /const requestSkip = \(\) => \{[\s\S]*?titleEl\.classList\.add\("tp-matrix-skip"\);[\s\S]*?settleMatrixTitle\(\);\s*finish\(\);[\s\S]*?window\.__tpCompleteBootView\?\.\(\{ skipped: true \}\);/);
   assert.match(early, /classList\.remove\("tp-boot-pending"\)/);
   assert.match(early, /classList\.add\("tp-boot-seen"\)/);
   assert.match(early, /window\.dispatchEvent\(new Event\("tp:bootFinished"\)\)/);
@@ -33,7 +33,7 @@ test('early splash controller reveals the app immediately on skip', () => {
 
 test('a skip requested before appRoot exists is completed before scoring core runs', () => {
   const readyIndex = html.indexOf('id="tp-boot-skip-ready"');
-  const coreIndex = html.indexOf('<script src="scoring_core.js?v=20261102-habit-freezes-1"></script>');
+  const coreIndex = html.indexOf('<script src="/scoring_core.js"></script>');
   assert.ok(readyIndex > 0 && coreIndex > readyIndex);
   assert.match(html.slice(readyIndex, coreIndex), /__tpBootRevealPending/);
   assert.match(html.slice(readyIndex, coreIndex), /__tpCompleteBootView/);

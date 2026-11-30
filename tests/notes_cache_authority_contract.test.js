@@ -16,7 +16,8 @@ const inboxBadge = read('inbox_count_badge.js');
 test('shared storage guard protects canonical Notes cache from stale routine saves', () => {
   assert.match(core, /const NOTES_AUTHORITY_KEY = "taskpoints_notes_authoritative_v1"/);
   assert.match(core, /function preserveAuthoritativeNotesBeforeSave/);
-  assert.match(core, /authority\.dirty \|\| authority\.authoritative/);
+  assert.match(core, /if \(!authority\.cachePresent\) return next;/);
+  assert.match(core, /if \(!authority\.dirty && !authority\.authoritative\) return next;/);
   assert.match(core, /next\.notes = authority\.cacheNotes/);
   assert.match(core, /allowDestructiveOverwrite === true/);
   assert.match(core, /const protectedState = preserveAuthoritativeNotesBeforeSave\(nextState, storageKey, options\)/);

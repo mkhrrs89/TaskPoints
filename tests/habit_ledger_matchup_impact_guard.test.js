@@ -176,9 +176,14 @@ test('source-only corrections have no score or matchup impact', () => {
 
 test('Audit loader is fail-closed and ordered around the base repair panel', () => {
   const worker = fs.readFileSync(path.join(__dirname, '..', '_worker.js'), 'utf8');
+  assert.ok(worker.includes('/habit_ledger_repair_planner.js?v=20260731-1'), 'required Audit script missing: /habit_ledger_repair_planner.js?v=20260731-1');
+  assert.ok(worker.includes('/habit_ledger_repair_matchup_prelude.js?v=20260801-2'), 'required Audit script missing: /habit_ledger_repair_matchup_prelude.js?v=20260801-2');
+  assert.ok(worker.includes('/habit_ledger_repair_audit.js?v=20260731-1'), 'required Audit script missing: /habit_ledger_repair_audit.js?v=20260731-1');
+  assert.ok(worker.includes('/habit_ledger_matchup_impact_guard.js?v=20260801-1'), 'required Audit script missing: /habit_ledger_matchup_impact_guard.js?v=20260801-1');
+  assert.ok(worker.includes('/habit_ledger_matchup_impact_stale_guard.js?v=20260803-3'), 'required Audit script missing: /habit_ledger_matchup_impact_stale_guard.js?v=20260803-3');
   assert.match(worker, /habit_ledger_repair_matchup_prelude\.js\?v=20260801-2/);
   assert.match(worker, /habit_ledger_matchup_impact_guard\.js\?v=20260801-1/);
-  assert.match(worker, /habit_ledger_matchup_impact_stale_guard\.js\?v=20260801-1/);
+  assert.match(worker, /habit_ledger_matchup_impact_stale_guard\.js\?v=20260803-3/);
   assert.match(worker, /data-taskpoints-habit-matchup-impact="true"/);
   assert.ok(
     worker.indexOf('/habit_ledger_repair_planner.js?v=20260731-1')
@@ -197,7 +202,7 @@ test('Audit loader is fail-closed and ordered around the base repair panel', () 
   );
   assert.ok(
     worker.indexOf('/habit_ledger_matchup_impact_guard.js?v=20260801-1')
-      < worker.indexOf('/habit_ledger_matchup_impact_stale_guard.js?v=20260801-1'),
+      < worker.indexOf('/habit_ledger_matchup_impact_stale_guard.js?v=20260803-3'),
     'stale guard must load after the impact builder'
   );
 });
