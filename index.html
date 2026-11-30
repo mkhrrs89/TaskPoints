@@ -4688,9 +4688,43 @@ function simulateToday() {
   markHomeMorningStartupPhase('schedule-ready');
 
   const todaysSchedule = state.schedule.find(d => d && d.date === todayKey);
-  const todaysPairs = todaysSchedule && Array.isArray(todaysSchedule.matchups)
+  const plannedPairs = todaysSchedule && Array.isArray(todaysSchedule.matchups)
     ? todaysSchedule.matchups
     : [];
+
+  // Reserve authoritative saved games, including unfinished user games,
+  // before admitting new pairings. A stale schedule ID or reversed pair
+  // must never attach scores/effects to different participants.
+  const storedToday = [];
+  const reservedIds = new Set(), reservedPlayers = new Set();
+  const stableIdOf = row => String(row?.id || row?.matchupId || '');
+  const participantOf = (row, side) => String(row?.['player' + side + 'Id'] || '');
+  const reserve = row => {
+    const a = participantOf(row, 'A'), b = participantOf(row, 'B'), id = stableIdOf(row);
+    if (!a || !b || a === b || reservedPlayers.has(a) || reservedPlayers.has(b) ||
+        (id && reservedIds.has(id))) return false;
+    reservedPlayers.add(a); reservedPlayers.add(b);
+    if (id) reservedIds.add(id);
+    return true;
+  };
+  for (let index = 0; index < state.matchups.length; index++) {
+    const row = state.matchups[index];
+    if (!row || getMatchupDateKeyLocal(row) !== todayKey) continue;
+    if (!reserve(row)) {
+      // Never resolve incompatible durable pairings by randomly scoring.
+      console.warn('Daily simulation stopped: conflicting saved games', todayKey);
+      markHomeMorningStartupPhase('simulation-finished', { saved: false, conflict: true });
+      return;
+    }
+    storedToday.push({ row, index });
+  }
+  const todaysPairs = storedToday.map(entry => entry.row);
+  for (const row of plannedPairs) {
+    if (reserve(row)) todaysPairs.push(row);
+  }
+  if (todaysSchedule && JSON.stringify(todaysPairs) !== JSON.stringify(plannedPairs)) {
+    todaysSchedule.matchups = todaysPairs.slice();
+  }
 
   if (!todaysPairs.length) {
     // A legitimate bye/off-day needs no daily score write. Persist only if
@@ -4730,6 +4764,17 @@ for (const entry of state.gameHistory) {
   const id = String(entry.playerId || '');
   if (id && !todayHistoryByPlayer.has(id)) todayHistoryByPlayer.set(id, entry);
 }
+const recordedNpcScores = new Map();
+for (const { row } of storedToday) {
+  // Preserve an NPC score already recorded in an unfinished user game.
+  for (const side of ['A', 'B']) {
+    const id = row['player' + side + 'Id'];
+    const raw = row['score' + side] ?? row['player' + side + 'Score'];
+    if (id && id !== 'YOU' && raw != null && raw !== '' && Number.isFinite(Number(raw))) {
+      recordedNpcScores.set(id, { score: Number(raw), effects: row['player' + side + 'Effects'] ?? null });
+    }
+  }
+}
 const scoreNpcParticipants = () => {
   // withGoldNpcScoringBatch performs its required reconciliation first.
   markHomeMorningStartupPhase('gold-preflight-finished');
@@ -4751,6 +4796,32 @@ const scoreNpcParticipants = () => {
   if (id === 'YOU') return;
   const player = playerMap.get(id);
   if (!player) return;
+  const recorded = recordedNpcScores.get(id);
+  if (recorded) {
+    // Finish only the missing scheduled games. Do not resimulate a recorded
+    // player or overwrite the original score/effect history on a retry.
+    scoresById[id] = recorded.score;
+    effectsById[id] = recorded.effects;
+    ensureOpponentDripSchedule(todayKey, id, recorded.score);
+    if (!todayHistoryByPlayer.has(String(id))) {
+      const historyRow = { id: makeId(), date: todayKey, playerId: id,
+        score: recorded.score, effects: recorded.effects };
+      state.gameHistory.push(historyRow);
+      todayHistoryByPlayer.set(String(id), historyRow);
+    }
+    return;
+  }
+
+  // An interrupted simulation may have saved the score before the game.
+  // Reuse the durable score and effects rather than rolling again.
+  const previousHistory = todayHistoryByPlayer.get(String(id));
+  const previousScore = previousHistory?.score ?? previousHistory?.points ?? previousHistory?.total;
+  if (previousScore != null && previousScore !== '' && Number.isFinite(Number(previousScore))) {
+    scoresById[id] = Number(previousScore);
+    effectsById[id] = previousHistory.effects ?? null;
+    ensureOpponentDripSchedule(todayKey, id, scoresById[id]);
+    return;
+  }
 
   const todaysPair = todaysPairs.find(pair =>
     pair && (pair.playerAId === id || pair.playerBId === id)
@@ -4840,12 +4911,9 @@ effectsById[id] = capturedEffects;
       if (row && getMatchupDateKeyLocal(row) === todayKey) rememberTodayMatchup(row, index);
     }
   };
-  for (let index = 0; index < state.matchups.length; index++) {
-    const row = state.matchups[index];
-    if (row && getMatchupDateKeyLocal(row) === todayKey) {
-      todayMatchupIndexes.push(index);
-      rememberTodayMatchup(row, index);
-    }
+  for (const { row, index } of storedToday) {
+    todayMatchupIndexes.push(index);
+    rememberTodayMatchup(row, index);
   }
 
   todaysPairs.forEach(pair => {
@@ -4877,6 +4945,13 @@ playerBEffects: effectsById[pair.playerBId] ?? null
     );
     if (Number.isFinite(existingIndex)) {
       const existing = state.matchups[existingIndex];
+      // Completed games are immutable here; explicit user score edits
+      // retain their own existing path.
+      if (hasRecordedMatchupScore(existing)) return;
+      if (existing.playerAId !== matchup.playerAId || existing.playerBId !== matchup.playerBId) {
+        console.warn('Skipped conflicting daily matchup', todayKey, stableId);
+        return;
+      }
       const oldId = String(existing.id || existing.matchupId || '');
       const oldPair = matchupPairKey(existing);
       const updatedMatchup = {
@@ -4971,6 +5046,15 @@ function ensureTodayMatchupsFromHistory(){
     : [];
 
   if (!todaysPairs.length) return false;
+  const recoveryPlayers = new Set(), recoveryIds = new Set();
+  for (const pair of todaysPairs) {
+    const a = String(pair?.playerAId || ''), b = String(pair?.playerBId || '');
+    const id = String(pair?.id || pair?.matchupId || '');
+    if (!a || !b || a === b || recoveryPlayers.has(a) || recoveryPlayers.has(b) ||
+        (id && recoveryIds.has(id))) return false;
+    recoveryPlayers.add(a); recoveryPlayers.add(b);
+    if (id) recoveryIds.add(id);
+  }
 
   // If matchups already exist, do nothing
   const alreadyHas = state.matchups.some(m => {
@@ -5123,11 +5207,53 @@ function homeDailyMatchupsReady(dayKey) {
   if (!todayRows.length) return false;
   const scheduledDay = (Array.isArray(state.schedule) ? state.schedule : [])
     .find(day => day && String(day.date || day.dateKey || '') === dayKey);
-  const plannedUserPair = (Array.isArray(scheduledDay?.matchups) ? scheduledDay.matchups : [])
-    .some(m => m && (m.playerAId === 'YOU' || m.playerBId === 'YOU'));
-  if (!plannedUserPair) return true; // genuinely unscheduled/bye, preserve old behavior
-  return todayRows.some(m => (m.playerAId === 'YOU' || m.playerBId === 'YOU')
-    && hasRecordedMatchupScore(m));
+  const planned = Array.isArray(scheduledDay?.matchups) ? scheduledDay.matchups.filter(Boolean) : [];
+  if (!planned.length) return true; // no authoritative remaining pairings; do not reroll a saved day
+  return planned.every(pair => todayRows.some(row => {
+    if (!hasRecordedMatchupScore(row)) return false;
+    const id = String(pair.id || pair.matchupId || '');
+    const rowId = String(row.id || row.matchupId || '');
+    if (id && rowId && id === rowId) return true;
+    return (pair.playerAId === row.playerAId && pair.playerBId === row.playerBId)
+      || (pair.playerAId === row.playerBId && pair.playerBId === row.playerAId);
+  }));
+}
+
+function refreshRecordedGamesBeforeDailySimulation(dayKey) {
+  if (typeof TaskPointsCore?.readTaskPointsStoredState !== 'function') return false;
+  const saved = TaskPointsCore.readTaskPointsStoredState(TaskPointsCore.STORAGE_KEY || STORAGE_KEY, null);
+  if (!saved || !Array.isArray(saved.matchups)) return false;
+  const recorded = saved.matchups.filter(row => getMatchupDateKeyLocal(row) === dayKey && hasRecordedMatchupScore(row));
+  if (!recorded.length) return false;
+  const current = (state.matchups || []).filter(row => getMatchupDateKeyLocal(row) === dayKey);
+  const idOf = row => String(row?.id || row?.matchupId || '');
+  const currentById = new Map(current.map(row => [idOf(row), row]));
+  const needsRefresh = recorded.some(row => {
+    const live = currentById.get(idOf(row));
+    return !live || !hasRecordedMatchupScore(live) ||
+      live.playerAId !== row.playerAId || live.playerBId !== row.playerBId;
+  });
+  if (!needsRefresh) return false;
+  const players = new Set(recorded.flatMap(row => [row.playerAId, row.playerBId]));
+  const recordedIds = new Set(recorded.map(idOf));
+  const extras = current.filter(row => !recordedIds.has(idOf(row)) &&
+    !players.has(row.playerAId) && !players.has(row.playerBId));
+  state.matchups = (state.matchups || []).filter(row => getMatchupDateKeyLocal(row) !== dayKey)
+    .concat(recorded, extras);
+  const history = (saved.gameHistory || []).filter(row => getHistoryDateKey(row) === dayKey);
+  const historyPlayers = new Set(history.map(row => row.playerId));
+  state.gameHistory = (state.gameHistory || []).filter(row =>
+    getHistoryDateKey(row) !== dayKey || !historyPlayers.has(row.playerId)).concat(history);
+  // The saved ledger remains authoritative. Adopt it only when the live
+  // ledger is a subset; never discard an unsaved independent transaction.
+  if (Array.isArray(saved.goldLedger) && saved.goldEconomy) {
+    const savedLedgerIds = new Set(saved.goldLedger.map(row => row.id));
+    if ((state.goldLedger || []).every(row => savedLedgerIds.has(row.id))) {
+      state.goldLedger = saved.goldLedger;
+      state.goldEconomy = saved.goldEconomy;
+    }
+  }
+  return true;
 }
 
 function maybeAutoSimToday(){
@@ -5140,7 +5266,8 @@ function maybeAutoSimToday(){
   state.gameHistory = state.gameHistory || [];
   state.matchups = state.matchups || [];
 
-  if (homeDailyMatchupsReady(todayKey)) return false;
+  const refreshed = refreshRecordedGamesBeforeDailySimulation(todayKey);
+  if (homeDailyMatchupsReady(todayKey)) return refreshed;
 
   const hasTodayHistory = state.gameHistory.some(g => getHistoryDateKey(g) === todayKey);
   if (hasTodayHistory) {
@@ -12537,6 +12664,9 @@ function getTaskRescheduleCalendar() {
         <button type="button" data-task-reschedule-action="today">Today</button>
         <button type="button" data-task-reschedule-action="tomorrow">Tomorrow</button>
       </div>
+      <div class="task-reschedule-shortcuts" style="margin-top:8px">
+        <button type="button" data-task-reschedule-action="remove-date">Remove Date</button>
+      </div>
     </div>`;
   document.body.appendChild(overlay);
 
@@ -12557,6 +12687,7 @@ function getTaskRescheduleCalendar() {
     if (action === 'close') return closeTaskRescheduleCalendar();
     if (action === 'today') return applyTaskRescheduleDate(todayKey());
     if (action === 'tomorrow') return applyTaskRescheduleDate(dateKey(addDays(new Date(), 1)));
+    if (action === 'remove-date') return applyTaskRescheduleDate(null);
     if (action === 'previous' || action === 'next') {
       const change = action === 'previous' ? -1 : 1;
       taskRescheduleDisplayMonth = new Date(
@@ -12660,9 +12791,10 @@ function closeTaskRescheduleCalendar(force = false) {
 function setTaskRescheduleFeedback(newDateKey, stage) {
   const overlay = $('taskRescheduleCalendar');
   if (!overlay) return;
-  const date = fromKey(newDateKey);
+  const removingDate = newDateKey === null;
+  const date = removingDate ? null : fromKey(newDateKey);
   if (stage === 'saving'
-    && taskRescheduleDisplayMonth
+    && date && taskRescheduleDisplayMonth
     && (date.getFullYear() !== taskRescheduleDisplayMonth.getFullYear()
       || date.getMonth() !== taskRescheduleDisplayMonth.getMonth())) {
     taskRescheduleDisplayMonth = new Date(date.getFullYear(), date.getMonth(), 1);
@@ -12671,13 +12803,19 @@ function setTaskRescheduleFeedback(newDateKey, stage) {
   overlay.dataset.stage = stage;
   const feedback = overlay.querySelector('#taskRescheduleFeedback');
   if (feedback) {
-    feedback.textContent = stage === 'saving'
-      ? 'Saving new date…'
-      : stage === 'saved'
-        ? '✓ Rescheduled!'
-        : stage === 'unchanged'
-          ? '✓ Date already selected'
-          : 'Could not save. Tap a date to try again.';
+    feedback.textContent = removingDate
+      ? (stage === 'saving' ? 'Removing date…'
+        : stage === 'saved' ? '✓ Date removed!'
+          : stage === 'unchanged' ? '✓ Already undated'
+            : 'Could not remove date. Try again.')
+      : (stage === 'saving' ? 'Saving new date…'
+        : stage === 'saved' ? '✓ Rescheduled!'
+          : stage === 'unchanged' ? '✓ Date already selected'
+            : 'Could not save. Tap a date to try again.');
+  }
+  if (removingDate) {
+    if (stage === 'saved') renderTaskRescheduleCalendar();
+    return;
   }
   const chosen = overlay.querySelector('[data-task-reschedule-date="' + newDateKey + '"]');
   if (!chosen) return;
@@ -12706,7 +12844,7 @@ function queueTaskRescheduleAfterPaint(callback) {
 }
 
 function applyTaskRescheduleDate(newDateKey) {
-  if (taskReschedulePending || !isTaskRescheduleDateKey(newDateKey) || !taskRescheduleTaskId) return false;
+  if (taskReschedulePending || (newDateKey !== null && !isTaskRescheduleDateKey(newDateKey)) || !taskRescheduleTaskId) return false;
   const task = state.tasks.find(item => item?.id === taskRescheduleTaskId);
   if (!task || task.completedAtISO || task.hidden || isTaskTrashed(task)
     || getTaskStatus(task) === 'wontdo') {
@@ -12717,9 +12855,10 @@ function applyTaskRescheduleDate(newDateKey) {
   const taskId = taskRescheduleTaskId;
   const revision = ++taskRescheduleRevision;
   taskReschedulePending = true;
-  setTaskRescheduleFeedback(newDateKey, task.dueDateISO === newDateKey ? 'unchanged' : 'saving');
+  const unchanged = newDateKey === null ? !task.dueDateISO : task.dueDateISO === newDateKey;
+  setTaskRescheduleFeedback(newDateKey, unchanged ? 'unchanged' : 'saving');
 
-  if (task.dueDateISO === newDateKey) {
+  if (unchanged) {
     // A tap on the already-selected date still gets an acknowledgement.
     taskRescheduleFeedbackTimer = setTimeout(() => {
       if (revision !== taskRescheduleRevision || taskRescheduleTaskId !== taskId) return;
@@ -12753,13 +12892,13 @@ function applyTaskRescheduleDate(newDateKey) {
     trackDueDatePush(liveTask, previous.dueDateISO, newDateKey);
     liveTask.updatedAtISO = new Date().toISOString();
     try {
-      persistTaskActionMutation(liveTask, 'swipe-right-reschedule');
+      persistTaskActionMutation(liveTask, newDateKey === null ? 'swipe-right-remove-date' : 'swipe-right-reschedule');
     } catch (error) {
       Object.assign(liveTask, previous);
       taskReschedulePending = false;
       setTaskRescheduleFeedback(newDateKey, 'error');
       console.warn('Failed to save the rescheduled task.', error);
-      alert('Could not save the new date. Please try again.');
+      alert(newDateKey === null ? 'Could not remove the date. Please try again.' : 'Could not save the new date. Please try again.');
       return;
     }
     // "Rescheduled!" only appears after the existing guarded journal succeeds.

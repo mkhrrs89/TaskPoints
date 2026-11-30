@@ -2495,3 +2495,68 @@ test('bulk snapshot verification scans each history once and keeps first-match a
   assert.equal(verify(state,record,{tasks:[],completions:rows}),false);
   assert.equal(verify(state,record,{tasks:rows,completions:[...rows,{id:'gone-0'}]}),false);
 });
+
+test('Audit scores pending Sleep entries and deletes after journal replay without forcing a save', () => {
+  const audit = fs.readFileSync(path.join(__dirname, '..', 'audit.html'), 'utf8');
+  const start = audit.indexOf('    function loadAuditStateAfterPendingScores(');
+  const end = audit.indexOf('    function executeAudit()', start);
+  assert.ok(start >= 0 && end > start);
+  const catchUp = new Function(audit.slice(start, end) + '; return loadAuditStateAfterPendingScores;')();
+  for (const mode of ['upsert', 'delete', 'no-journal']) {
+    const day = '2026-11-30';
+    const baseline = {
+      tasks: [], completions: [{id:'login', title:'Logging In', points:1, completedAtISO:day+'T12:00:00Z'}],
+      matchups: [
+        {id:'you',dateKey:day,playerAId:'YOU',playerBId:'npc',scoreA:1,scoreB:57.4},
+        {id:'npc',dateKey:day,playerAId:'npc1',playerBId:'npc2',scoreA:60,scoreB:50}
+      ],
+      goldLedger: [{id:'gold',amount:1}]
+    };
+    const sleep = {id:'sleep',title:'Sleep Score (88) — Rest 0',points:6.77,completedAtISO:day+'T12:00:00Z'};
+    if (mode === 'delete') {
+      baseline.completions.push(sleep);
+      baseline.matchups[0].scoreA = 7.77;
+    }
+    const h = makeHarness({[STORAGE_KEY]: JSON.stringify(baseline)});
+    if (mode === 'upsert') h.core.journalTaskMutation({completionUpsert:sleep});
+    if (mode === 'delete') h.core.journalTaskMutation({completionDeleteId:'sleep'});
+    const original = h.core.loadAppState;
+    const seen = [];
+    h.core.loadAppState = options => {
+      seen.push('load');
+      if (mode === 'no-journal') assert.equal(options,undefined);
+      else assert.deepEqual(options,{syncDerived:false,persistSync:false});
+      return original(options);
+    };
+    h.core.syncDerivedPoints = state => {
+      seen.push('derived');
+      assert.equal(state.completions.some(c=>c.id==='sleep'),mode==='upsert');
+      return {state};
+    };
+    h.core.syncYouMatchups = state => {
+      seen.push('matchups');
+      state.matchups[0].scoreA = state.completions.reduce((sum,c)=>sum+c.points,0);
+      return {state};
+    };
+    h.core.repairSeasonChampionshipData = state => {seen.push('season');return {ok:true,state};};
+    const rawBefore = h.storage.getItem(STORAGE_KEY);
+    const journalBefore = h.storage.getItem(JOURNAL_KEY);
+    const result = catchUp(h.core);
+    assert.deepEqual(seen,mode==='no-journal'?['load']:['load','derived','matchups','season']);
+    assert.equal(result.state.matchups[0].scoreA,mode==='upsert'?7.77:1);
+    assert.deepEqual(result.state.matchups[1],baseline.matchups[1]);
+    assert.deepEqual(result.state.goldLedger,baseline.goldLedger);
+    assert.equal(h.storage.getItem(STORAGE_KEY),rawBefore);
+    assert.equal(h.storage.getItem(JOURNAL_KEY),journalBefore);
+    assert.equal(h.getSaveCalls(),0);
+  }
+});
+
+test('Audit catch-up executes inside the existing progress phase, before snapshot construction', () => {
+  const audit=fs.readFileSync(path.join(__dirname,'..','audit.html'),'utf8');
+  const run=audit.slice(audit.indexOf('    function runAudit(options = {}) {'),audit.indexOf('    function storeLastReport('));
+  assert.match(run,/setAuditProgressState\('running'\);[\s\S]*?requestAnimationFrame\(\(\) => \{\s*setTimeout\(\(\) => \{\s*try \{\s*executeAudit\(\);/);
+  const execute=audit.slice(audit.indexOf('    function executeAudit() {'),audit.indexOf('    function runAudit(options = {}) {'));
+  assert.match(execute,/const loadedState = loadAuditStateAfterPendingScores\(\);[\s\S]*?TaskPointsCore\.buildDaySnapshot\(dateKey, state\)/);
+  assert.match(execute,/id: 'you-matchup-scores',[\s\S]*?status: matchupScoreIssues.length \? 'FAIL' : 'PASS'/);
+});
