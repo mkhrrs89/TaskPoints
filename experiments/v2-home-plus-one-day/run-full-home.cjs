@@ -7565,9 +7565,9 @@ test('V2 standalone concurrent legacy admissions keep one independent calorie en
 
 const collectionFixtureKey='taskpoints_isolated_task_fixture_v1';
 const collectionJournalKey='taskpoints_pending_task_mutations_v1';
-async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false}={}) {
+async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false,todaySeed}={}) {
   const result=await fixture(t,context);
-  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey})=>{
+  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey,todaySeed})=>{
     const core=TaskPointsCore,snapshot=core.readTaskPointsStoredState();
     const reward=(id,taskId,title,points,completedAtISO='2026-11-16T17:00:00.000Z')=>
       ({id,taskId,title,points,completedAtISO,unknownReward:{keep:id}});
@@ -7625,10 +7625,14 @@ async function stageTaskCollection(t,context,{large=false,withMatchups=false,res
     const fixture={id:crypto.randomUUID(),syntheticOnly:true,taskCollection:true,phase:'prepared',
       completionRead:true,completionWrite:true,completionControls:true,completionEvidence:true,taskCreate:true,weekControls:true,logControls:true};
     if (automaticNativeBackups) fixture.automaticNativeBackups=true;
+    if (todaySeed!==undefined) {
+      fixture.todayCollection=true;
+      if (todaySeed!==null) localStorage.setItem('taskpoints_today_view_v1',JSON.stringify(todaySeed));
+    }
     localStorage.setItem('taskpoints_isolated_task_scoring_read_v1',fixture.id);
     localStorage.setItem(marker,JSON.stringify(fixture));
     return {fixture,journal};
-  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey});
+  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey,todaySeed});
   return {...result,...seed};
 }
 const admitCollection=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.initializeIsolatedTaskCollection());
@@ -9415,4 +9419,266 @@ test('Detached V1 re-admission verifies the frozen source, retains newer Notes a
   assert.equal((await canonicalSnapshot(again)).completions.some(row=>row.id==='history-b'),false);
   assert.deepEqual((await canonicalSnapshot(again)).completions.find(row=>row.id==='history-a'),corrected);
   assert.deepEqual(await checkIndependent(again),independent);
+});
+
+const todayOwnerKey='taskpoints_today_view_v1';
+const readToday=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedTodayCollection());
+const todayRow=(page,key)=>page.locator('#todayList .today-item[data-key="'+key+'"]');
+async function addTodayNote(page,text){
+  await page.locator('#noteInput').fill(text);
+  await page.locator('#addNoteBtn').click();
+  await page.locator('#todayList .today-title').getByText(text,{exact:true}).waitFor();
+  assert.equal(await page.locator('#noteInput').inputValue(),'');
+}
+function m03TodaySeed(){
+  return {version:1,unknownRoot:{keep:[false,null]},notesByDay:{
+    [oldDate]:[],[quietDate]:[{id:'keep-today',text:'Synthetic original write-in',done:false,unknown:{keep:1}}],
+    '2026-12-02':[{id:'future-note',text:'Synthetic future write-in',unknown:'keep'}]},
+    tasksByDay:{[quietDate]:['alpha','bravo'],'2026-12-02':['unknown-task']},
+    selectedHabitIdsByDay:{[quietDate]:['h1','unknown-habit']},
+    orderByDay:{[quietDate]:['task:alpha','foreign:invisible','task:bravo','habit:h1','note:keep-today'],'2026-12-02':['note:future-note']},
+    dayKey:oldDate,taskIds:['archived-legacy-id'],order:['task:archived-legacy-id']};
+}
+
+test('M03 real Today controls persist sparse day rows, preserve unknown entries and reconcile verified Tasks after restart',async t=>{
+  const profile=await completionProfile(t),seed=m03TodaySeed();
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,todaySeed:seed});
+  await admitCollection(page);
+  await page.reload();
+  await waitCollectionHome(page);
+  assert.deepEqual((await readToday(page)).payload,seed);
+  const today=await openScoringPage(context,'today.html');
+  const peer=await openScoringPage(context,'today.html');
+  const original=todayRow(today,'note:keep-today');
+  await original.waitFor();
+  await todayRow(peer,'note:keep-today').waitFor();
+  await (await expandCreated(page,'alpha')).locator('[data-task-action="bump"]').click();
+  await todayRow(today,'task:alpha').waitFor({state:'detached'});
+  await today.waitForFunction(day=>TaskPointsStateRuntimeV2.readIsolatedTodayCollection()
+    .then(read=>!read.payload.tasksByDay[day].includes('alpha')&&!read.payload.orderByDay[day].includes('task:alpha')),quietDate);
+  const editor=await openCreatedEditor(page,'alpha');
+  await editor.locator('[data-field="due"]').fill(quietDate);
+  await editor.locator('[data-task-action="task-save"]').click();
+  await todayRow(today,'task:alpha').waitFor();
+  await addTodayNote(today,'Synthetic V2 write-in');
+  await peer.locator('#todayList .today-title').getByText('Synthetic V2 write-in',{exact:true}).waitFor();
+  const id=(await readToday(today)).payload.notesByDay[quietDate].find(row=>row.text==='Synthetic V2 write-in').id;
+  const added=todayRow(today,'note:'+id);
+  await added.locator('.today-title').click();
+  await added.and(today.locator('.is-done')).waitFor();
+  await today.locator('#clearDoneBtn').click();
+  await added.waitFor({state:'detached'});
+  await addTodayNote(today,'Synthetic removable write-in');
+  const removable=today.locator('#todayList .today-item').filter({hasText:'Synthetic removable write-in'});
+  await removable.locator('button[data-remove]').click();
+  await removable.waitFor({state:'detached'});
+  await today.locator('#toggleHabitPickerBtn').click();
+  const habit=today.locator('[data-habit-pick="h1"]');
+  await habit.click();
+  await todayRow(today,'habit:h1').waitFor({state:'detached'});
+  assert.equal(await habit.isChecked(),false);
+  await habit.click();
+  await todayRow(today,'habit:h1').waitFor();
+  assert.equal(await habit.isChecked(),true);
+  await todayRow(today,'task:alpha').locator('button[data-remove]').click();
+  await todayRow(today,'task:alpha').waitFor({state:'detached'});
+  await today.reload();
+  await original.waitFor();
+  assert.equal(await todayRow(today,'task:alpha').count(),0);
+  const before=await readToday(today);
+  const positions=await today.waitForFunction(()=>{
+    const box=key=>document.querySelector('#todayList [data-key="'+key+'"]')?.getBoundingClientRect();
+    const first=box('task:bravo'),last=box('note:keep-today');
+    return first?.height && last?.height ? {first:first.toJSON(),last:last.toJSON()} : false;
+  });
+  const {first,last}=await positions.jsonValue();
+  await today.mouse.move(last.x+25,last.y+last.height/2);
+  await today.mouse.down();
+  await today.mouse.move(first.x+25,first.y-2,{steps:5});
+  await today.locator('.today-item.is-dragging').waitFor();
+  await today.mouse.up();
+  await today.waitForFunction(({revision,day})=>TaskPointsStateRuntimeV2.readIsolatedTodayCollection()
+    .then(read=>read.basis.revision>revision && read.payload.orderByDay[day][0]==='note:keep-today'),
+  {revision:before.basis.revision,day:quietDate});
+  await todayRow(today,'task:bravo').locator('.today-check').click();
+  await todayRow(today,'task:bravo').and(today.locator('.is-done')).waitFor();
+  await todayRow(peer,'task:bravo').and(peer.locator('.is-done')).waitFor();
+  const {completion}= (await owned(page)).journal.find(row=>row.completion?.taskId==='bravo');
+  assert.equal(completion.points,7.25);
+  await today.waitForFunction(day=>TaskPointsStateRuntimeV2.readIsolatedTodayCollection()
+    .then(read=>!read.payload.tasksByDay[day].includes('bravo')&&!read.payload.orderByDay[day].includes('task:bravo')),quietDate);
+  const saved=(await readToday(today)).payload;
+  assert.deepEqual(saved.notesByDay[quietDate],seed.notesByDay[quietDate]);
+  assert.deepEqual(saved.notesByDay[oldDate],[]);
+  assert.equal(Object.hasOwn(saved.notesByDay,'2026-11-17'),false);
+  assert.deepEqual(saved.notesByDay['2026-12-02'],seed.notesByDay['2026-12-02']);
+  assert.deepEqual(saved.tasksByDay['2026-12-02'],seed.tasksByDay['2026-12-02']);
+  assert.deepEqual(saved.unknownRoot,seed.unknownRoot);
+  assert.ok(saved.orderByDay[quietDate].includes('foreign:invisible'));
+  assert.deepEqual(saved.selectedHabitIdsByDay[quietDate],['unknown-habit','h1']);
+  assert.equal(await today.evaluate(key=>localStorage.getItem(key),todayOwnerKey),JSON.stringify(seed));
+  await assert.rejects(today.evaluate(key=>localStorage.setItem(key,'{}'),todayOwnerKey),/storage|collection|Today/i);
+  const reopened=await openScoringPage(await profile.restart(),'today.html');
+  await todayRow(reopened,'note:keep-today').waitFor();
+  await todayRow(reopened,'task:bravo').and(reopened.locator('.is-done')).waitFor();
+  assert.deepEqual((await readToday(reopened)).payload,saved);
+  assert.equal((await verifiedRewards(reopened)).filter(row=>row.id===completion.id).length,1);
+  const nextLocalDay='2026-11-19';
+  await reopened.clock.setFixedTime(new Date(nextLocalDay+'T05:01:00Z'));
+  await reopened.locator('#todayRefreshBtn').click();
+  await todayRow(reopened,'note:keep-today').waitFor({state:'detached'});
+  await addTodayNote(reopened,'Synthetic after local midnight');
+  const next=(await readToday(reopened)).payload;
+  assert.deepEqual(next.notesByDay[quietDate],saved.notesByDay[quietDate]);
+  assert.equal(next.notesByDay[nextLocalDay][0].text,'Synthetic after local midnight');
+});
+
+const submitTodayMutation=(page,basis,request)=>page.evaluate(([basis,request])=>
+  TaskPointsStateRuntimeV2.commitIsolatedTodayCollection(list=>{
+    const [day,note]=request.action;
+    list.notesByDay[day].push(note);
+  },basis,request),[basis,request]);
+function newTodayMutation(page,id){
+  return page.evaluate(([day,id])=>({id:crypto.randomUUID(),action:[day,{id,text:id,done:false}]}),[quietDate,id]);
+}
+
+test('M03 Today serializes competing editors, aborts quota failures and verifies lost-response retry after restart',async t=>{
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,todaySeed:m03TodaySeed()});
+  await admitCollection(page);
+  const today=await openScoringPage(context,'today.html');
+  const peer=await openScoringPage(context,'today.html');
+  await todayRow(today,'note:keep-today').waitFor();
+  await todayRow(peer,'note:keep-today').waitFor();
+  const there=await readToday(today);
+  const first=await newTodayMutation(today,'first'),second=await newTodayMutation(peer,'second');
+  const results=await Promise.allSettled([submitTodayMutation(today,there.basis,first),submitTodayMutation(peer,there.basis,second)]);
+  assert.equal(results.filter(row=>row.status==='fulfilled').length,1);
+  assert.match(results.find(row=>row.status==='rejected').reason.message,/owned_today_revision_conflict/);
+  const winner=results[0].status==='fulfilled' ? first : second;
+  const quota=await newTodayMutation(today,'quota');
+  const before=await readToday(today);
+  await today.evaluate(()=>{
+    const add=IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add=function(row){
+      if (row?.type==='isolated-today-change') throw new DOMException('Synthetic Today quota','QuotaExceededError');
+      return add.apply(this,arguments);
+    };
+    window.restoreTodayAdd=()=>{IDBObjectStore.prototype.add=add;};
+  });
+  await assert.rejects(submitTodayMutation(today,before.basis,quota),/Synthetic Today quota/);
+  assert.deepEqual(await readToday(today),before);
+  await today.evaluate(()=>restoreTodayAdd());
+  const lost=await newTodayMutation(today,'lost response');
+  await today.evaluate(([basis,request])=>{window.todayResponse=TaskPointsStateRuntimeV2.commitIsolatedTodayCollection(list=>{
+    const [day,note]=request.action;list.notesByDay[day].push(note);
+  },basis,request);},[before.basis,lost]);
+  await peer.waitForFunction(({day,id})=>TaskPointsStateRuntimeV2.readIsolatedTodayCollection()
+    .then(read=>read.payload.notesByDay[day].some(row=>row.id===id)),{day:quietDate,id:lost.action[1].id});
+  const reopened=await openScoringPage(await profile.restart(),'today.html');
+  await todayRow(reopened,'note:keep-today').waitFor();
+  assert.equal(await submitTodayMutation(reopened,before.basis,lost),false);
+  const recovered=(await readToday(reopened)).payload.notesByDay[quietDate];
+  assert.deepEqual(recovered.map(row=>row.id),['keep-today',winner.action[1].id,'lost response']);
+  await assert.rejects(submitTodayMutation(reopened,there.basis,{...winner,action:[quietDate,{id:'altered'}]}),/owned_today_action_conflict/);
+});
+
+test('M03 full-profile restore and reset carry Today rows and fence stale editors',async t=>{
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,todaySeed:m03TodaySeed()});
+  await admitCollection(page);
+  await page.reload();
+  await waitCollectionHome(page);
+  const today=await openScoringPage(context,'today.html');
+  await todayRow(today,'note:keep-today').waitFor();
+  await settleRollbackSourceMirror(page);
+  const saved=await readToday(today);
+  const checkpoint=await page.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(false,true));
+  assert.ok(checkpoint.todayAuthority);
+  await addTodayNote(today,'Synthetic post-backup write-in');
+  const later=await readToday(today);
+  const restore=await page.evaluate(checkpoint=>TaskPointsStateRuntimeV2.startIsolatedFullProfileRecovery('restore-full-profile',checkpoint),checkpoint);
+  await assert.rejects(readToday(today),/recover|authority|hold/i);
+  const loader=await rollbackLoader(await profile.restart());
+  const resume=id=>loader.evaluate(id=>TaskPointsStateRuntimeV2.resumeIsolatedFullProfileRecovery(id),id);
+  assert.equal((await resume(restore)).confirmedDurable,true);
+  assert.equal((await resume(restore)).replayed,true);
+  const revived=await openScoringPage(loader.context(),'today.html');
+  await todayRow(revived,'note:keep-today').waitFor();
+  assert.deepEqual((await readToday(revived)).payload,saved.payload);
+  await assert.rejects(submitTodayMutation(revived,later.basis,await newTodayMutation(revived,'stale')),/owned_today_revision_conflict/);
+  assert.deepEqual(await profileImage(loader),[0,17,254,255]);
+  const settings=await openScoringPage(loader.context(),'settings.html');
+  const prompts=[];
+  allowRecoveryDialogs(settings,prompts);
+  await settings.locator('#storageHealthSection summary').click();
+  await settings.locator('#clearTodayViewCacheBtn').click();
+  await settings.waitForFunction(()=>TaskPointsStateRuntimeV2.readIsolatedTodayCollection().then(read=>!read.present));
+  assert.ok(prompts.some(message=>message.includes('all Today lists and write-ins')));
+  await addTodayNote(revived,'Synthetic note before Reset All');
+  const reset=await settings.evaluate(()=>TaskPointsStateRuntimeV2.startIsolatedFullProfileRecovery('reset-full-profile'));
+  assert.equal((await resume(reset)).confirmedDurable,true);
+  const empty=await readToday(revived);
+  assert.deepEqual(empty.payload,{});
+  assert.equal(empty.present,false);
+  assert.notEqual(empty.basis.generation,saved.basis.generation);
+});
+
+test('M03 detached V1 recovery opens verified Today rows and readmits later Today edits',async t=>{
+  const {page}=await stageTaskCollection(t,undefined,{resettable:true,todaySeed:m03TodaySeed()});
+  await admitCollection(page);
+  await page.reload();
+  await waitCollectionHome(page);
+  const active=await openScoringPage(page.context(),'today.html');
+  await todayRow(active,'note:keep-today').waitFor();
+  await addTodayNote(active,'Synthetic V2 checkpoint note');
+  await settleRollbackSourceMirror(page);
+  const checkpoint=await page.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));
+  const destination=await completionProfile(t);
+  await configureContext(destination.context);
+  const loader=await rollbackLoader(destination.context);
+  await restoreCompletionCheckpoint(loader,checkpoint);
+  const day=await openScoringPage(destination.context,'today.html');
+  await day.locator('#todayList .today-title').getByText('Synthetic V2 checkpoint note',{exact:true}).waitFor();
+  await addTodayNote(day,'Synthetic detached V1 note');
+  const expected=await day.evaluate(key=>JSON.parse(localStorage.getItem(key)),todayOwnerKey);
+  const code=await loader.evaluate(checkpoint=>TaskPointsStateRuntimeV2.getIsolatedCollectionDestination(checkpoint),checkpoint);
+  const grant=await page.evaluate(code=>TaskPointsStateRuntimeV2.authorizeIsolatedCollectionDestination(code),code);
+  assert.equal(await loader.evaluate(([checkpoint,grant])=>TaskPointsStateRuntimeV2.readmitIsolatedDetachedCollection(checkpoint,grant)
+    .then(result=>result.confirmedDurable),[checkpoint,grant]),true);
+  const reopened=await openScoringPage(await destination.restart(),'today.html');
+  await reopened.locator('#todayList .today-title').getByText('Synthetic detached V1 note',{exact:true}).waitFor();
+  assert.deepEqual((await readToday(reopened)).payload,expected);
+  assert.deepEqual(await profileImage(reopened),[0,17,254,255]);
+});
+
+test('M03 refuses incomplete day-row evidence without replacing the legacy source',async t=>{
+  const seed={notesByDay:{[quietDate]:{bad:'Synthetic malformed day'}}};
+  const malformed=await stageTaskCollection(t,undefined,{todaySeed:seed});
+  await assert.rejects(admitCollection(malformed.page),/Today list day map/);
+  assert.equal(await malformed.page.evaluate(key=>localStorage.getItem(key),todayOwnerKey),JSON.stringify(seed));
+  const {page}=await stageTaskCollection(t,undefined,{todaySeed:m03TodaySeed()});
+  await admitCollection(page);
+  const before=await page.evaluate(key=>localStorage.getItem(key),todayOwnerKey);
+  const oldTab=await page.context().newPage();
+  await oldTab.goto(origin+prefix+'seed.html');
+  await oldTab.evaluate(key=>{localStorage[key]='{"olderTab":true}';},todayOwnerKey);
+  await assert.rejects(readToday(page),/owned_today_authority_unverified/);
+  assert.equal(await oldTab.evaluate(key=>localStorage.getItem(key),todayOwnerKey),'{"olderTab":true}');
+  await oldTab.evaluate(([key,raw])=>{localStorage[key]=raw;},[todayOwnerKey,before]);
+  await page.evaluate(async()=>{
+    const name=(await indexedDB.databases()).find(db=>db.name.includes('state_v2')).name;
+    const db=await new Promise((resolve,reject)=>{
+      const open=indexedDB.open(name);
+      open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);
+    });
+    await new Promise((resolve,reject)=>{
+      const tx=db.transaction('todayDays','readwrite');
+      tx.objectStore('todayDays').delete('root');
+      tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);
+    });
+    db.close();
+  });
+  await assert.rejects(readToday(page),/owned_today_rows_unverified/);
+  assert.equal(await page.evaluate(key=>localStorage.getItem(key),todayOwnerKey),before);
 });

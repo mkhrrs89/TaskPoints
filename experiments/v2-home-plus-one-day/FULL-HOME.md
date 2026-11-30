@@ -1255,3 +1255,40 @@ assertions are unchanged and the intermittent Inbox failure remains open.
 ```sh
 NODE_PATH=/tmp/taskpoints-boundary-tools/node_modules node --test --test-timeout=420000 experiments/v2-home-plus-one-day/run-full-home.cjs
 ```
+
+## M03 Today collection acceptance
+
+Synthetic authority uses the existing `todayDays` schema and mutation store.
+The fixture seals the Today payload with Task admission. Each real list edit
+checks the current Task generation, Task revision and Today revision, then
+commits the affected day rows and receipt together. A reopened reader verifies
+the receipt chain and rows before acknowledging the change. The original V1
+Today key stays frozen while V2 owns the collection.
+
+- [x] Inventory the live controls, Home and Settings writers, automatic Task
+  reconciliation, and Daily Brief's Today reader.
+- [x] Preserve historical, future, empty and absent days, selected Habits,
+  write-ins, Task relationships, the legacy flat shape, and unknown data.
+- [x] Use the real Add, done/undone, Remove, Habit picker, reorder and Clear Done
+  controls in synthetic Today. Verify Task completion projection and cleanup
+  without replacing unrelated entries.
+- [x] Verify competing edits, quota abort, exact request retry, reload and
+  Chromium restart, and refuse inconsistent rows or malformed source data.
+- [x] Carry Today through full-profile restore and Reset All, and through a
+  detached V1 restore, a real V1 Today edit, and authorized V2 re-admission.
+- [ ] Qualify the existing iPhone Home Screen storage handoff and old-client
+  retirement. Verify Today through the eventual cross-domain recovery and
+  full-app M09 rehearsal. Keep earlier packages without Today lineage and
+  malformed records under explicit holds until their evidence can be reviewed.
+
+M03 remains **Working**. The shared generation, receipts, and recovery
+boundary are available for M04 Projects synthetic development. M02's
+changed-settlement recovery and production qualification requirements remain
+open.
+
+The five M03 Chromium acceptance cases passed. The 41 existing scoped browser
+cases passed on the candidate. The `1e0e0129` baseline passed 40 of 41, with
+one source-revision conflict during the verified-scoring rollback setup.
+All 19 Task component cases passed. The 1,760-test Main, Today, Gold, recovery
+and V2 contract run had 1,730 passes, the same 29 failures, and the same one
+TODO on the baseline and candidate.

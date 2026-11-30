@@ -1103,3 +1103,18 @@ qualification remain separate. Production certification remains unchanged.
 
 These are synthetic Task-generation transitions. Production certification
 remains unchanged.
+
+## M03 synthetic Today collection writer handoff
+
+This evidence applies to the disposable loopback fixture with both Task and
+Today collection ownership selected. The production writer matrix and cutover
+barriers above still apply.
+
+| Route | Synthetic handoff |
+| --- | --- |
+| Today write-in Add and Enter, done/undone, and Remove | The actual Today list mutates the selected day in V2 with a revision and receipt. The input clears after verified readback. There is no standalone write-in text editor in V1. |
+| Today Task Remove, Habit selection and removal, drag reorder, Clear Done | The same transaction preserves other days, unrendered ordering entries and unknown fields. Habit selection belongs to Today. A Habit checkmark still uses the existing Habit writer and scoring rules. |
+| Today startup, refresh, reload and Task updates from Home, Today, Week, Archive, Trash and Log | Today displays confirmed Task rewards and replays shared reconciliation against verified Task and Today records. A V2 Task write and subsequent Today reconciliation are separate transactions. |
+| Home flat Today cleanup and Settings Clear Today/Safe Storage Cleanup | The experiment routes through verified V2 Today reconciliation or an explicit V2 clear. Detached V1 uses the shared recovery lock for cooperating Today edits. |
+| Full-profile JSON/ZIP, Reset All, native checkpoints, and detached export/re-admission | The existing package and transition carry Today rows and receipt lineage. Registered in-place recovery uses the same generation transition. The V1 destination receives the compatible Today key, including its absence when absent. Older packages without Today ownership evidence and contradictory records are held for review. |
+| Direct legacy Today storage methods and older tabs | Participating Storage methods refuse changes while the Today owner is selected. A change to the frozen source is detected during verification. Browser-native assignment, old pages, and the physical iPhone handoff remain outside this guarantee. |

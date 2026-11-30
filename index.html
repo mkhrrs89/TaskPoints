@@ -3663,6 +3663,20 @@ function addCompletion(entry){
 
 function removeTaskFromTodayView(taskId, dayKey) {
   if (!taskId || !dayKey) return;
+  if (window.TaskPointsCore?.usesIsolatedTodayCollection?.()) {
+    replayHomeTodayCleanup();
+    return;
+  }
+  if (window.TaskPointsCore?.usesDetachedTodayCollection?.()) {
+    const raw = localStorage.getItem(TODAY_STORE_KEY);
+    if (raw===null) return;
+    TaskPointsStateRuntimeV2.editDetachedTodayCollection(raw,list=>{
+      if (list.dayKey !== dayKey) return;
+      if (list.taskIds) list.taskIds = list.taskIds.filter(id=>id!==taskId);
+      if (list.order) list.order = list.order.filter(key=>key!=='task:'+taskId);
+    }).catch(error=>console.warn('Today list update refused:',error.message));
+    return;
+  }
   if (window.TaskPointsCore?.usesIsolatedTaskScoring?.()) {
     // Preserve the legacy flat-list behavior for an unrelated Home completion
     // while sharing the lock used by the current Today writers.

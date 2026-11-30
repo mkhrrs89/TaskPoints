@@ -2504,9 +2504,16 @@ function addDaysToDate(date, days) {
   return next;
 }
 
-function parseTodayViewTaskIds(todayKey) {
+function parseTodayViewTaskIds(todayKey, verifiedToday) {
   const storageKey = window.TODAY_STORE_KEY || 'taskpoints_today_view_v1';
   try {
+    if (verifiedToday) {
+      const ids=verifiedToday.tasksByDay?.[todayKey] ?? (verifiedToday.dayKey===todayKey ? verifiedToday.taskIds : []) ?? [];
+      const order=verifiedToday.orderByDay?.[todayKey] ?? (verifiedToday.dayKey===todayKey ? verifiedToday.order : []) ?? [];
+      const present=new Set(ids);
+      return [...new Set([...order.filter(entry=>typeof entry==='string' && entry.startsWith('task:'))
+        .map(entry=>entry.slice(5)).filter(id=>present.has(id)),...ids])];
+    }
     const raw = localStorage.getItem(storageKey);
     if (!raw) return [];
     const parsed = parseTaskPointsRawFallback(raw, {});
@@ -2541,7 +2548,7 @@ function getCompletionPointsForBrief(entry) {
   return Number(entry?.points) || 0;
 }
 
-function buildDailyBriefMarkdown(snapshot) {
+function buildDailyBriefMarkdown(snapshot, verifiedToday) {
   const today = new Date();
   const todayKey = dateKeyFromDate(today);
   const tasks = Array.isArray(snapshot?.tasks) ? snapshot.tasks : [];
@@ -2568,7 +2575,7 @@ function buildDailyBriefMarkdown(snapshot) {
       .slice()
       .sort((a, b) => String(a.dueDateISO).localeCompare(String(b.dueDateISO)));
   } else {
-    const todayTaskIds = parseTodayViewTaskIds(todayKey);
+    const todayTaskIds = parseTodayViewTaskIds(todayKey,verifiedToday);
     const todayTaskMap = new Map(activeTasks.map((task) => [task.id, task]));
     topPriorityTasks = todayTaskIds.map((id) => todayTaskMap.get(id)).filter(Boolean);
     if (!topPriorityTasks.length) {
@@ -2856,7 +2863,9 @@ async function publishDailyBriefToGitHub({ alsoArchive = true, statusEl } = {}) 
 
   const todayKey = dateKeyFromDate(new Date());
   const snapshot = getExportSnapshotForBrief();
-  const markdown = buildDailyBriefMarkdown(snapshot);
+  let markdown;
+  try {markdown=buildDailyBriefMarkdown(snapshot,usesDailyBriefTodayOwner() ? await readDailyBriefToday() : undefined);}
+  catch (error) {updatePublishStatus(statusEl,`Today could not be verified. ${error.message}`,true);return;}
   const encoded = base64EncodeUtf8(markdown);
   const latestPath = 'briefs/latest.md';
   const archivePath = `briefs/${todayKey}.md`;
@@ -2914,9 +2923,19 @@ async function publishDailyBriefToGitHub({ alsoArchive = true, statusEl } = {}) 
   }
 }
 
-function exportDailyBriefMarkdown() {
+function usesDailyBriefTodayOwner() {
+  return window.TaskPointsCore?.usesIsolatedTodayCollection?.();
+}
+
+function readDailyBriefToday() {
+  return window.TaskPointsStateRuntimeV2.readIsolatedTodayCollection().then(result=>result.payload);
+}
+
+async function exportDailyBriefMarkdown() {
   const snapshot = getExportSnapshotForBrief();
-  const markdown = buildDailyBriefMarkdown(snapshot);
+  let markdown;
+  try {markdown=buildDailyBriefMarkdown(snapshot,usesDailyBriefTodayOwner() ? await readDailyBriefToday() : undefined);}
+  catch (error) {alert(`Today could not be verified. ${error.message}`);return;}
   const todayKey = dateKeyFromDate(new Date());
   const filename = `taskpoints-brief-${todayKey}.md`;
   const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });

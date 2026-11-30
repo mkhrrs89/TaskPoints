@@ -12,6 +12,7 @@
   const ISOLATED_SCORING_KEY = 'taskpoints_isolated_task_scoring_read_v1';
   const ISOLATED_ROLLBACK_TOMBSTONES_KEY = 'taskpoints_isolated_rollback_tombstones_v1';
   const ISOLATED_PROFILE_GENERATION_KEY = 'taskpoints_isolated_profile_generation_v1';
+  const TODAY_LIST_KEY = 'taskpoints_today_view_v1';
   const ISOLATED_PROFILE_HANDOFF_SOURCE_KEY = 'taskpoints_isolated_profile_handoff_source_v1';
   const ISOLATED_NATIVE_BACKUP_DATABASES = Object.freeze({
     secondary:'taskpoints_verified_secondary_v1',vault:'taskpoints_safety_vault_v1'
@@ -22,6 +23,7 @@
     global.location.pathname?.startsWith('/experiments/v2-home-plus-one-day/full/');
   let isolatedCompletionSelected = false;
   let isolatedCollectionSelected = false;
+  let isolatedTodaySelected = false;
   let isolatedCollectionDeletedRewards = new Set();
 
   function rememberIsolatedCollection(raw) {
@@ -51,6 +53,22 @@
 
   function isIsolatedCollectionRecoveryHeld() {
     return isIsolatedTaskCollectionSelected(true) || isDetachedCollectionRecoveryPending();
+  }
+
+  function usesIsolatedTodayCollection() {
+    if (!isolatedCompletionOrigin) return false;
+    try {
+      const fixture=JSON.parse(global.localStorage.getItem(ISOLATED_TASK_FIXTURE_KEY));
+      isolatedTodaySelected ||= fixture?.syntheticOnly===true && fixture.taskCollection===true && fixture.todayCollection===true;
+    } catch (_) { /* Retain an already selected owner if the marker is damaged. */ }
+    return isolatedTodaySelected;
+  }
+
+  function usesDetachedTodayCollection() {
+    if (!isolatedCompletionPage || global.__TASKPOINTS_OWNED_TASK_SYNTHETIC__!==true || usesIsolatedTodayCollection()) return false;
+    try {
+      return JSON.parse(global.localStorage.getItem('taskpoints_isolated_collection_restore_receipt_v1'))?.todayAuthority===1;
+    } catch (_) { return false; }
   }
 
   // Raw aliases have no authority to replace the collection. The checked
@@ -96,6 +114,7 @@
     const refused=()=>new Error('Use a verified detached rollback before replacing this collection.');
     prototype.setItem=function collectionCheckedSetItem(key,value) {
       if (this===storage && isolatedProfileWriteBlocked()) throw refused();
+      if (this===storage && String(key)===TODAY_LIST_KEY && !checkedProfileWrite && usesIsolatedTodayCollection()) throw refused();
       if (this===storage && String(key)===STORAGE_KEY && isDetachedCollectionRecoveryPending()) throw refused();
       if (this===storage && String(key)===STORAGE_KEY && !checkedProfileWrite && !checkedCollectionWrite && isIsolatedTaskCollectionSelected(true)) {
         const previous=parseTaskPointsStorageJson(storage.getItem(STORAGE_KEY),null);
@@ -105,7 +124,9 @@
       return setItem.call(this,key,value);
     };
     prototype.removeItem=function collectionCheckedRemoveItem(key) {
-      if (this===storage && (isolatedProfileWriteBlocked() || (!checkedProfileWrite && String(key)===STORAGE_KEY && isIsolatedCollectionRecoveryHeld()))) throw refused();
+      if (this===storage && (isolatedProfileWriteBlocked() || (!checkedProfileWrite && (
+        (String(key)===STORAGE_KEY && isIsolatedCollectionRecoveryHeld())
+        || (String(key)===TODAY_LIST_KEY && usesIsolatedTodayCollection()))))) throw refused();
       return removeItem.call(this,key);
     };
     prototype.clear=function collectionCheckedClear() {
@@ -462,8 +483,8 @@
     return messages[error.message] || 'Task completion could not be confirmed. Check the Task before retrying.';
   }
 
-  const TODAY_LIST_KEY = 'taskpoints_today_view_v1';
   const TODAY_DAY_MAPS = ['tasksByDay','notesByDay','selectedHabitIdsByDay','orderByDay'];
+  const OWNED_TODAY_DAY_MAPS = [...TODAY_DAY_MAPS,'verifiedCompletionDismissalsByDay','excludedTasksByDay'];
 
   function parseIsolatedTodayList(raw) {
     if (raw === null) return {};
@@ -513,7 +534,17 @@
     }
   }
 
-  async function reconcileIsolatedTodayList(edit, expectedRaw) {
+  function reconcileIsolatedTodayRecords(list, proof) {
+    for (const completion of proof.completions) {
+      for (const day of proof.completionMembershipDays(completion)) removeIsolatedTodayTask(list,day,completion.taskId);
+    }
+    reconcileIsolatedTodayTaskMembership(list,proof.tasks,proof.permanentIds,proof.statusReceipts,
+      [...(proof.weekMembershipChanges || []),...(proof.historyMembershipChanges || [])]);
+  }
+
+  async function reconcileIsolatedTodayList(edit, expectedRaw, action) {
+    if (usesIsolatedTodayCollection())
+      return global.TaskPointsStateRuntimeV2.commitIsolatedTodayCollection(edit,expectedRaw,action);
     if (!usesIsolatedTaskScoring()) throw new Error('Isolated Today reconciliation is inactive.');
     const locks = global.navigator?.locks;
     if (typeof locks?.request !== 'function') throw new Error('Today list lock is unavailable.');
@@ -526,11 +557,7 @@
       const original = JSON.stringify(list);
       if (edit) edit(list, structuredClone(proof.completions));
 
-      for (const completion of proof.completions) {
-        for (const day of proof.completionMembershipDays(completion)) removeIsolatedTodayTask(list,day,completion.taskId);
-      }
-      reconcileIsolatedTodayTaskMembership(list,proof.tasks,proof.permanentIds,proof.statusReceipts,
-        [...(proof.weekMembershipChanges || []),...(proof.historyMembershipChanges || [])]);
+      reconcileIsolatedTodayRecords(list,proof);
 
       const candidate = JSON.stringify(list);
       parseIsolatedTodayList(candidate);
@@ -11829,6 +11856,10 @@ return Number(cappedScore.toFixed(1));
     readScoringCompletions,
     parseIsolatedTodayList,
     reconcileIsolatedTodayList,
+    reconcileIsolatedTodayRecords,
+    usesIsolatedTodayCollection,
+    usesDetachedTodayCollection,
+    OWNED_TODAY_DAY_MAPS,
     removeIsolatedTodayTask,
     reconcileIsolatedTodayTaskMembership,
     ISOLATED_TODAY_LIST_KEY: TODAY_LIST_KEY,

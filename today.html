@@ -295,7 +295,10 @@
       let appState = null;
       let todayStore = null;
       let renderedTodayRaw;
+      let ownedTodayProof, renderedTodayBasis, ownedTodayPending=false;
       const usesVerifiedToday = () => Boolean(window.TaskPointsCore?.usesIsolatedTaskScoring?.());
+      const ownsToday = () => Boolean(window.TaskPointsCore?.usesIsolatedTodayCollection?.());
+      const preservesToday = () => ownsToday() || usesVerifiedToday() || window.TaskPointsCore?.usesDetachedTodayCollection?.();
 
       function reportTodayWriteFailure(error) {
         console.warn('Today list update refused:', error.message);
@@ -303,9 +306,26 @@
 
       function replayTodayCleanup() {
         if (!usesVerifiedToday()) return;
-        TaskPointsCore.reconcileIsolatedTodayList().then(changed=>{
+        return TaskPointsCore.reconcileIsolatedTodayList().then(changed=>{
+          if (ownsToday()) return refreshOwnedToday();
           if (changed) scheduleRender(renderTodayList);
         }).catch(reportTodayWriteFailure);
+      }
+
+      async function refreshOwnedToday() {
+        if (!ownsToday()) return;
+        try {
+          const next=await TaskPointsStateRuntimeV2.readIsolatedTodayCollection();
+          const sameBasis=JSON.stringify(ownedTodayProof?.basis)===JSON.stringify(next.basis);
+          const sameDay=todayStore?.dayKey===dayKeyNow();
+          if (sameBasis && sameDay) return;
+          ownedTodayProof=next;
+          if (!sameDay) renderDatePill();
+        } catch (error) {
+          ownedTodayProof=null;
+          reportTodayWriteFailure(error);
+        }
+        if (!dragState.item) scheduleRender(renderTodayList);
       }
 
       function safeParse(json, fallback) { try { return JSON.parse(json); } catch { return fallback; } }
@@ -350,7 +370,8 @@
 
 function loadTodayDb() {
   const raw = localStorage.getItem(TODAY_STORE_KEY);
-  if (usesVerifiedToday()) {
+  if (preservesToday()) {
+    if (ownsToday()) return ownedTodayProof?.payload ?? {};
     try { return TaskPointsCore.parseIsolatedTodayList(raw); }
     catch (_) { return {}; } // Display can still use verified completions.
   }
@@ -376,7 +397,8 @@ function loadTodayStore(dayKey, db = loadTodayDb()) {
     taskIds: Array.isArray(db.tasksByDay?.[dayKey]) ? db.tasksByDay[dayKey] : [],
     selectedHabitIds: Array.isArray(db.selectedHabitIdsByDay?.[dayKey]) ? db.selectedHabitIdsByDay[dayKey] : [],
     notes: Array.isArray(db.notesByDay?.[dayKey]) ? db.notesByDay[dayKey] : [],
-    order: Array.isArray(db.orderByDay?.[dayKey]) ? db.orderByDay[dayKey] : []
+    order: Array.isArray(db.orderByDay?.[dayKey]) ? db.orderByDay[dayKey] : [],
+    excludedTasks: Array.isArray(db.excludedTasksByDay?.[dayKey]) ? db.excludedTasksByDay[dayKey] : []
   };
 }
 
@@ -390,8 +412,8 @@ function saveTodayStore(store = todayStore) {
   localStorage.setItem(TODAY_STORE_KEY, JSON.stringify(db));
 }
 
-      function editTodayStore(edit, {after, expectedRaw, dismissOwned = false} = {}) {
-        if (!usesVerifiedToday()) {
+      function editTodayStore(edit, {after, expectedRaw, dismissOwned = false, action} = {}) {
+        if (!preservesToday()) {
           edit(todayStore);
           saveTodayStore();
           after?.();
@@ -399,10 +421,11 @@ function saveTodayStore(store = todayStore) {
           return;
         }
         const day = todayStore.dayKey;
-        return TaskPointsCore.reconcileIsolatedTodayList((db,completions) => {
+        const apply=(db,completions=[]) => {
+          if (day!==dayKeyNow()) throw new Error('Today changed days.');
           const store = loadTodayStore(day,db);
           const fields = {taskIds:'tasksByDay', selectedHabitIds:'selectedHabitIdsByDay',
-            notes:'notesByDay', order:'orderByDay'};
+            notes:'notesByDay', order:'orderByDay',excludedTasks:'excludedTasksByDay'};
           const before = Object.fromEntries(Object.keys(fields).map(key => [key,JSON.stringify(store[key])]));
           edit(store);
           for (const [key,map] of Object.entries(fields)) {
@@ -426,14 +449,31 @@ function saveTodayStore(store = todayStore) {
               db[VERIFIED_COMPLETION_DISMISSALS] = {...dismissed,[day]:ids.length===1 ? ids[0] : ids};
             }
           }
-        },expectedRaw).then(() => {
-          after?.();
-          scheduleRender(renderTodayList);
-        },error => {
+        };
+        if (ownsToday() && ownedTodayPending) return;
+        const fail=error=>{
           reportTodayWriteFailure(error);
           alert('The Today list could not be saved. Reopen it and try again.');
           scheduleRender(renderTodayList);
-        });
+        };
+        if (preservesToday() && day!==dayKeyNow()) return fail(new Error('Today changed days.'));
+        if (!usesVerifiedToday()) {
+          return TaskPointsStateRuntimeV2.editDetachedTodayCollection(expectedRaw ?? renderedTodayRaw,apply).then(()=>{
+            after?.();
+            scheduleRender(renderTodayList);
+          },fail);
+        }
+        if (ownsToday() && !renderedTodayBasis) return fail(new Error('Verified Today is unavailable.'));
+        const request=ownsToday() ? {id:makeId(),action:[day,...action]} : undefined;
+        if (ownsToday()) ownedTodayPending=true;
+        return TaskPointsCore.reconcileIsolatedTodayList(apply,ownsToday() ? renderedTodayBasis : expectedRaw,request).then(async () => {
+          if (ownsToday()) await refreshOwnedToday();
+          after?.();
+          scheduleRender(renderTodayList);
+        },async error=>{
+          if (ownsToday()) await refreshOwnedToday();
+          fail(error);
+        }).finally(()=>{ownedTodayPending=false;});
       }
 
       function setTodayOrderItem(store, kind, id, include) {
@@ -466,7 +506,7 @@ function saveTodayStore(store = todayStore) {
           .filter(Boolean);
 
         const set = new Set(todayStore.taskIds);
-        dueToday.forEach(id => set.add(id));
+        dueToday.forEach(id => {if (!todayStore.excludedTasks.includes(id)) set.add(id);});
 
         // drop ids that no longer exist or aren't due today (unless completed today)
         const existingIds = new Set(tasks.filter(t => t && !t.deletedAtISO && t.status !== 'trashed').map(t => t.id).filter(Boolean));
@@ -474,7 +514,7 @@ function saveTodayStore(store = todayStore) {
           if (!existingIds.has(id)) return false;
           return dueToday.includes(id) || hasTaskCompletionToday(id, dayKey);
         });
-        if (!usesVerifiedToday()) {
+        if (!preservesToday()) {
           syncTodayOrder();
           saveTodayStore();
         }
@@ -673,13 +713,14 @@ const habits = getActiveHabits().filter(h => {
           input.addEventListener('change', () => {
             const id = input.getAttribute('data-habit-pick');
             const checked = input.checked;
+            if (ownsToday()) input.checked=todayStore.selectedHabitIds.includes(id);
             editTodayStore(store=>{
               const set = new Set(store.selectedHabitIds);
               if (checked) set.add(id); else set.delete(id);
               store.selectedHabitIds = Array.from(set);
-              if (usesVerifiedToday()) setTodayOrderItem(store,'habit',id,checked);
+              if (preservesToday()) setTodayOrderItem(store,'habit',id,checked);
               else syncTodayOrder();
-            });
+            },{action:['set-habit',id,checked]});
           });
         });
       }
@@ -698,14 +739,27 @@ const habits = getActiveHabits().filter(h => {
         try {
           // Use the already loaded state; a full reload on every interaction blocks the UI.
           const dayKey = dayKeyNow();
+          if (ownsToday()) {
+            const blocked=!ownedTodayProof;
+            for (const button of ['#addNoteBtn','#clearDoneBtn','#toggleHabitPickerBtn']) $(button).disabled=blocked;
+            $('#todayEmpty').textContent=blocked ? 'Today’s list could not be verified. Refresh to try again.'
+              : 'Nothing here yet. Add a write-in or pick habits.';
+            if (blocked) {
+              $('#todayList').replaceChildren();
+              $('#todayEmpty').classList.remove('hidden');
+              $('#habitPicker').classList.add('hidden');
+              renderedTodayBasis=undefined;
+              return;
+            }
+          }
           let dismissed;
-          if (usesVerifiedToday()) {
-            renderedTodayRaw = localStorage.getItem(TODAY_STORE_KEY);
-            let source = {};
-            try { source = TaskPointsCore.parseIsolatedTodayList(renderedTodayRaw); }
-            catch (_) { /* Keep the original bytes. */ }
+          if (preservesToday()) {
+            renderedTodayBasis=ownedTodayProof?.basis;
+            renderedTodayRaw=ownsToday() ? undefined : localStorage.getItem(TODAY_STORE_KEY);
+            const source=loadTodayDb();
             todayStore = loadTodayStore(dayKey,source);
             dismissed = source[VERIFIED_COMPLETION_DISMISSALS]?.[dayKey];
+            if (ownsToday()) maybeRenderHabitPicker();
           }
           const writeFixture = window.TaskPointsCore?.usesIsolatedTaskDone?.();
           const legacyTasks = Array.isArray(appState.tasks) ? appState.tasks : [];
@@ -849,21 +903,21 @@ const habits = getActiveHabits().filter(h => {
       }
 
       function orderItems(items) {
-        if (!usesVerifiedToday()) {
+        if (!preservesToday()) {
           const changed = syncTodayOrder();
           if (changed) saveTodayStore();
         }
         const order = Array.isArray(todayStore.order) ? todayStore.order : [];
         const map = new Map(items.map(item => [makeItemKey(item.kind, item.id), item]));
-        if (usesVerifiedToday()) return [...new Set([...order,...map.keys()])].map(key=>map.get(key)).filter(Boolean);
+        if (preservesToday()) return [...new Set([...order,...map.keys()])].map(key=>map.get(key)).filter(Boolean);
         return order.map(key => map.get(key)).filter(Boolean);
       }
 
       function updateOrderFromDom() {
         const list = $('#todayList');
-        const scoped = usesVerifiedToday();
+        const scoped = preservesToday();
         const keys = Array.from(list.querySelectorAll('.today-item')).filter(item=>
-          !scoped || !item.matches('[data-key="task:t1"].is-done'))
+          !scoped || !item.matches('[data-kind="task"].is-done') || todayStore.order.includes(item.getAttribute('data-key')))
           .map(item => item.getAttribute('data-key')).filter(Boolean);
         if (!keys.length) return;
         if (!scoped) {
@@ -875,7 +929,8 @@ const habits = getActiveHabits().filter(h => {
           const ordered = keys.slice();
           const visible = new Set(ordered);
           store.order = store.order.map(key=>visible.has(key) && ordered.length ? ordered.shift() : key).concat(ordered);
-        },{expectedRaw:renderedTodayRaw});
+        },{expectedRaw:renderedTodayRaw,action:['reorder',keys]});
+        if (ownsToday()) renderTodayList();
       }
 
       function onListClick(e) {
@@ -901,10 +956,14 @@ const habits = getActiveHabits().filter(h => {
         if (kind === 'task') {
           if (row.classList.contains('is-done')) return; // one-way here (like main app)
           const finish=ok=>{if (ok) {
+            if (ownsToday() && TaskPointsCore.usesIsolatedTaskDone?.(id)) {
+              replayTodayCleanup();
+              return;
+            }
             editTodayStore(store=>{
               if (!store.taskIds.includes(id)) store.taskIds.push(id);
-              if (usesVerifiedToday()) setTodayOrderItem(store,'task',id,true);
-            });
+              if (preservesToday()) setTodayOrderItem(store,'task',id,true);
+            },{action:['keep-completed-task',id]});
           }};
           const result=completeTask(id);
           if (result?.then) result.then(finish);
@@ -921,10 +980,11 @@ const habits = getActiveHabits().filter(h => {
         }
 
         if (kind === 'note') {
+          const done=!todayStore.notes.find(note=>note?.id===id)?.done;
           editTodayStore(store=>{
             const idx = store.notes.findIndex(n => n && n.id === id);
-            if (idx !== -1) store.notes[idx] = { ...store.notes[idx], done: !store.notes[idx].done };
-          });
+            if (idx !== -1) store.notes[idx] = { ...store.notes[idx], done };
+          },{action:['set-note-done',id,done]});
         }
       }
 
@@ -935,43 +995,52 @@ const habits = getActiveHabits().filter(h => {
 
         const note = { id: makeId(), text, done: false };
         editTodayStore(store=>{
-          store.notes.push(note);
+          if (!store.notes.some(row=>row?.id===note.id)) store.notes.push(note);
           setTodayOrderItem(store,'note',note.id,true);
-        },{after:()=>{
+        },{action:['add-note',note],after:()=>{
           if (input.value.trim() === text) input.value = '';
         }});
       }
 
       function clearDone() {
         const dayKey = dayKeyNow();
-        const habits = Array.isArray(appState.habits) ? appState.habits : [];
-        const habitsById = new Map(habits.filter(h => h && h.id).map(h => [h.id, h]));
         editTodayStore(store=>{
+          let habits=appState.habits;
+          if (ownsToday() || window.TaskPointsCore?.usesDetachedTodayCollection?.()) {
+            const current=TaskPointsCore.parseTaskPointsStorageJson(localStorage.getItem(STORAGE_KEY),null);
+            if (!Array.isArray(current?.habits)) throw new Error('Today Habit evidence is unavailable.');
+            TaskPointsCore.applyPendingHabitDeltas(current);
+            habits=current.habits;
+          }
+          const habitsById = new Map((Array.isArray(habits) ? habits : []).filter(h=>h && h.id).map(h=>[h.id,h]));
           const removed = new Set();
           const keep = (kind,id,done) => {
             if (done) removed.add(makeItemKey(kind,id));
             return !done;
           };
-          store.notes = store.notes.filter(note=>note ? keep('note',note.id,note.done) : usesVerifiedToday());
+          store.notes = store.notes.filter(note=>note ? keep('note',note.id,note.done) : preservesToday());
           store.taskIds = store.taskIds.filter(id=>keep('task',id,hasTaskCompletionToday(id,dayKey)));
           store.selectedHabitIds = store.selectedHabitIds.filter(id=>{
             const habit = habitsById.get(id);
-            return keep('habit',id,!habit || (Array.isArray(habit.doneKeys) && habit.doneKeys.includes(dayKey)));
+            return keep('habit',id,habit ? (Array.isArray(habit.doneKeys) && habit.doneKeys.includes(dayKey)) : !preservesToday());
           });
-          if (usesVerifiedToday()) store.order = store.order.filter(key=>!removed.has(key));
+          if (preservesToday()) store.order = store.order.filter(key=>!removed.has(key));
           else syncTodayOrder();
-        },{dismissOwned:true});
+        },{dismissOwned:true,action:['clear-done']});
       }
 
       function removeTodayItem(kind, id) {
         if (!kind || !id) return;
         editTodayStore(store=>{
-          if (kind === 'task') store.taskIds = store.taskIds.filter(taskId=>taskId!==id);
+          if (kind === 'task') {
+            store.taskIds = store.taskIds.filter(taskId=>taskId!==id);
+            if ((ownsToday() || TaskPointsCore?.usesDetachedTodayCollection?.()) && !store.excludedTasks.includes(id)) store.excludedTasks.push(id);
+          }
           else if (kind === 'habit') store.selectedHabitIds = store.selectedHabitIds.filter(habitId=>habitId!==id);
           else if (kind === 'note') store.notes = store.notes.filter(note=>!(note && note.id===id));
-          if (usesVerifiedToday()) setTodayOrderItem(store,kind,id,false);
+          if (preservesToday()) setTodayOrderItem(store,kind,id,false);
           else syncTodayOrder();
-        },{dismissOwned:kind==='task' && id});
+        },{dismissOwned:kind==='task' && id,action:['remove',kind,id]});
       }
 
       function toggleHabitPicker(forceOpen) {
@@ -983,6 +1052,7 @@ const habits = getActiveHabits().filter(h => {
 
 async function init() {
   if (window.TaskPointsCore?.usesIsolatedTaskScoring?.()) await TaskPointsCore.refreshIsolatedTaskScoring();
+  if (ownsToday()) await replayTodayCleanup();
   const dayKey = dayKeyNow();
 
   loadApp();
@@ -990,7 +1060,7 @@ async function init() {
   todayStore = loadTodayStore(dayKey);
 
   ensureAutoTasks(dayKey);   // this mutates todayStore.taskIds
-  if (!usesVerifiedToday()) saveTodayStore();          // persist after auto-add
+  if (!preservesToday()) saveTodayStore();          // persist after auto-add
 
   renderDatePill();
   scheduleRender(renderTodayList);
@@ -1008,10 +1078,17 @@ async function init() {
     });
   });
   window.addEventListener('storage',event=>{
-    if (!usesVerifiedToday() || event.key !== TODAY_STORE_KEY) return;
+    if (!preservesToday() || event.key !== TODAY_STORE_KEY) return;
     scheduleRender(renderTodayList);
     replayTodayCleanup();
   });
+  if (ownsToday()) {
+    const channel=typeof BroadcastChannel==='function' ? new BroadcastChannel('taskpoints-isolated-today') : null;
+    channel?.addEventListener('message',()=>refreshOwnedToday());
+    window.addEventListener('focus',()=>replayTodayCleanup());
+    document.addEventListener('visibilitychange',()=>{if (!document.hidden) replayTodayCleanup();});
+    window.setInterval(()=>{if (!document.hidden) refreshOwnedToday();},2000);
+  }
 
         $('#todayList').addEventListener('click', onListClick);
         $('#todayList').addEventListener('pointerdown', onDragStart, { passive: false });
@@ -1028,7 +1105,7 @@ async function init() {
           if (window.TaskPointsCore?.usesIsolatedTaskScoring?.()) await TaskPointsCore.refreshIsolatedTaskScoring();
           loadApp();
           todayStore = loadTodayStore(dayKeyNow());
-          if (!usesVerifiedToday()) saveTodayStore();
+          if (!preservesToday()) saveTodayStore();
           replayTodayCleanup();
           renderDatePill();
           renderHabitPicker();
@@ -1172,6 +1249,12 @@ async function init() {
       function onDragStart(e) {
         const row = e.target.closest('.today-item');
         if (!row || dragState.active) return;
+        if (ownsToday() || window.TaskPointsCore?.usesDetachedTodayCollection?.()) {
+          // The previous drag may have removed its original click target.
+          // A new pointer press is a new gesture, even before the row repaints.
+          dragState.suppressClick = false;
+          if (e.target.closest('[data-remove]')) return;
+        }
         // A mouse press on the owned Task checkbox is an activation. The
         // rest of its row still supports the existing reorder gesture.
         if (row.dataset.kind === 'task' && e.target.closest('.today-check')
@@ -1277,7 +1360,8 @@ async function init() {
               // ignore
             }
           }
-          if (dragState.pressReady) dragState.suppressClick = true;
+          if (dragState.pressReady && !(ownsToday() || window.TaskPointsCore?.usesDetachedTodayCollection?.()))
+            dragState.suppressClick = true;
           resetDragState();
           return;
         }
@@ -1301,7 +1385,8 @@ async function init() {
         }
 
         $('#todayList').classList.remove('is-dragging');
-        updateOrderFromDom();
+        if (e.type==='pointercancel' && ownsToday()) renderTodayList();
+        else updateOrderFromDom();
         resetDragState();
       }
 
