@@ -93,3 +93,33 @@ test('Audit uses the selected-day optimization without removing existing checks'
   assert.match(source, /runStickyFieldPreservationAudit\(state\)/);
   assert.match(source, /runWeightVo2HistorySavePathAudit\(state\)/);
 });
+
+
+test('Audit catch-up uses real score math for an immediately journaled Sleep Score', () => {
+  const audit=fs.readFileSync(path.join(__dirname,'..','audit.html'),'utf8');
+  const start=audit.indexOf('    function loadAuditStateAfterPendingScores(');
+  const end=audit.indexOf('    function executeAudit()',start);
+  const catchUp=new Function(audit.slice(start,end)+';return loadAuditStateAfterPendingScores;')();
+  const day='2026-11-30';
+  const state=core.normalizeState({
+    completions:[completion('login',day,{points:1}),completion('sleep',day,{title:'Sleep Score (88) — Rest 0',points:6.77,source:'metric'})],
+    matchups:[{id:'you',dateKey:day,playerAId:'YOU',playerBId:'npc',scoreA:1,scoreB:57.4},
+      {id:'npc',dateKey:day,playerAId:'npc1',playerBId:'npc2',scoreA:60,scoreB:50}]
+  });
+  const expected=core.youDailyTotalsWithInertia(core.syncDerivedPoints(state).state)[day];
+  const result=catchUp({
+    getTaskMutationJournalStatus:()=>({completionUpserts:1,completionDeletes:0}),
+    loadAppState:()=>({state,pendingTaskMutations:1}),
+    syncDerivedPoints:core.syncDerivedPoints,
+    syncYouMatchups:core.syncYouMatchups,
+    repairSeasonChampionshipData:core.repairSeasonChampionshipData
+  });
+  const you=result.state.matchups.find(m=>m.id==='you');
+  assert.ok(you);
+  assert.equal(you.scoreA,expected);
+  assert.equal(you.playerAScore,expected);
+  assert.equal(you.scoreB,57.4);
+  assert.equal(result.state.matchups.find(m=>m.id==='npc').scoreA,60);
+  assert.equal(result.state.matchups.find(m=>m.id==='npc').scoreB,50);
+  assert.equal(result.auditPendingScoreCatchUp,true);
+});
