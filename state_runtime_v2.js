@@ -10539,6 +10539,28 @@
       committed:true,writeOutcomeUncertain:true});}
   }
 
+  function inspectProjectRecords(projects) {
+    const seenProjects=new Set();
+    let subtaskCount=0;
+    for (const project of projects) {
+      if (!project || typeof project!=='object' || Array.isArray(project)
+        || typeof project.id!=='string' || !project.id || project.id.length>128 || seenProjects.has(project.id))
+        return {reason:'legacy_project_ids_invalid'};
+      seenProjects.add(project.id);
+      if (project.subtasks==null) continue;
+      if (!Array.isArray(project.subtasks)) return {reason:'legacy_project_subtasks_invalid'};
+      const seenSubtasks=new Set();
+      for (const subtask of project.subtasks) {
+        if (!subtask || typeof subtask!=='object' || Array.isArray(subtask) || typeof subtask.id!=='string'
+          || !subtask.id || subtask.id.length>128 || seenSubtasks.has(subtask.id))
+          return {reason:'legacy_project_subtasks_invalid'};
+        seenSubtasks.add(subtask.id);
+        subtaskCount++;
+      }
+    }
+    return {subtaskCount};
+  }
+
   // PREVIEW-ONLY source inventory for the independent Projects mini-app.
   // Projects live in tp_projects_v1, NOT the main TaskPoints snapshot. This
   // validator deliberately does not normalize, seed, rewrite, or migrate.
@@ -10567,28 +10589,9 @@
         if (!Array.isArray(projects))
           return refuse('legacy_projects_array_required');
       } else return refuse('legacy_projects_source_unreadable');
-      const seenProjects=new Set();
-      for (const project of projects) {
-        if (!project || typeof project!=='object' || Array.isArray(project)
-          || typeof project.id!=='string' || !project.id
-          || project.id.length>128 || seenProjects.has(project.id))
-          return refuse('legacy_project_ids_invalid');
-        seenProjects.add(project.id);
-        if (project.subtasks!=null) {
-          if (!Array.isArray(project.subtasks))
-            return refuse('legacy_project_subtasks_invalid');
-          const seenSubtasks=new Set();
-          for (const subtask of project.subtasks) {
-            if (!subtask || typeof subtask!=='object'
-              || Array.isArray(subtask) || typeof subtask.id!=='string'
-              || !subtask.id || subtask.id.length>128
-              || seenSubtasks.has(subtask.id))
-              return refuse('legacy_project_subtasks_invalid');
-            seenSubtasks.add(subtask.id);
-            subtaskCount+=1;
-          }
-        }
-      }
+      const source=inspectProjectRecords(projects);
+      if (source.reason) return refuse(source.reason);
+      subtaskCount=source.subtaskCount;
       if (captureReadOnlyFullStorageInventory()!==inventory
         || global.localStorage.getItem(key)!==raw)
         return refuse('legacy_projects_changed_during_capture');
@@ -20170,7 +20173,7 @@
       if (global.localStorage.getItem(key) !== null) throw new Error('recovery_evidence_blocks_task_write');
     if (fixture.taskCollection===true || fixture.homeTaskId !== undefined) {
       if ((fixture.taskCollection!==true && (typeof fixture.homeTaskId !== 'string' || !fixture.homeTaskId))
-      || (scoringRead ? !recoveryLoader && !/^\/experiments\/v2-home-plus-one-day\/full\/(index|today|game|matchups|week|trash|archive|log|settings)\.html$/.test(global.location.pathname)
+      || (scoringRead ? !recoveryLoader && !/^\/experiments\/v2-home-plus-one-day\/full\/(index|today|game|matchups|week|trash|archive|log|settings|projects)\.html$/.test(global.location.pathname)
         : global.location.pathname !== '/experiments/v2-home-plus-one-day/full/index.html')
       || global.localStorage.getItem('taskpoints_storage_guard_incident_v1') !== null)
       throw new Error('owned_home_task_context_or_recovery_conflict');
@@ -20336,24 +20339,25 @@
     const seed={id:OWNED_TASK_META,schemaVersion:1,fixtureId:fixture.id,generation,revision:0,mode:'owned',
       baseline,source,collection,completionTimeZone:localCompletionTimeZone(),
       completionEvidence:true,...(fixture.taskCreate ? {taskCreate:true} : {}),...(fixture.weekControls ? {weekControls:true} : {}),
-      ...(fixture.logControls ? {logControls:true} : {}),...(fixture.todayCollection ? {todayCollection:true} : {})};
+      ...(fixture.logControls ? {logControls:true} : {}),
+      ...Object.fromEntries(sidecarsFor(fixture).map(sidecar=>[sidecar.flag,true]))};
+    const sidecars=sidecarsFor(fixture);
     const db=await openOwnedTasks(fixture.phase==='prepared');
     try {
       if (fixture.phase==='prepared') {
-        const stores=db.transaction(fixture.todayCollection ? OWNED_TODAY_STORES : OWNED_TASK_STORES,'readwrite',{durability:'strict'});
-        const useRecords=fixture.todayCollection ? withOwnedToday : withOwnedRecords;
-        await useRecords(stores,(meta,rows,receipts,rewards,todayOwner,todayRows)=>{
+        const stores=db.transaction(sidecarStores(sidecars),'readwrite',{durability:'strict'});
+        await withOwnedRecords(stores,(meta,rows,receipts,rewards,...values)=>{
           if (storage.getItem(OWNED_TASK_FIXTURE)!==marker) throw new Error('owned_collection_marker_changed');
           if (meta) {
             if (meta.revision!==0 || meta.mode!=='owned') throw new Error('existing_v2_evidence_preserved');
             const prior=verifyOwnedSnapshot(fixture,meta,rows,receipts,rewards);
             if (prior.sourceDrift) throw new Error('owned_collection_source_changed');
-            if (fixture.todayCollection && !verifyOwnedToday(fixture,prior,receipts,todayOwner,todayRows,storage.getItem(core.ISOLATED_TODAY_LIST_KEY)))
-              throw new Error('owned_today_not_admitted');
+            sidecarValues(sidecars,values,(sidecar,owner,records)=>sidecarProof(sidecar,fixture,prior,receipts,owner,records,
+              storage.getItem(sidecar.key)));
             return;
           }
           if (rows.length || receipts.length || rewards.length
-            || todayOwner || todayRows?.length
+            || values.some((value,index)=>index%2 ? value.length : Boolean(value))
             || stableJson(ownedLegacyEvidence())!==stableJson(source)) throw new Error('owned_collection_source_changed');
           const txRows=baseline.tasks;
           txRows.forEach((value,legacyIndex)=>{
@@ -20361,19 +20365,20 @@
               ownerRevision:0,ownerGeneration:generation});
           });
           for (const value of seedRows) stores.objectStore('completions').add({id:'isolated-score:'+value.id,value,ownerGeneration:generation});
-          if (fixture.todayCollection) {
-            const raw=new Map(source).get(core.ISOLATED_TODAY_LIST_KEY) ?? null;
-            writeOwnedToday(stores,fixture,generation,null,core.parseIsolatedTodayList(raw),raw,global.crypto.randomUUID(),'admit',null,raw!==null);
+          const sourceEntries=new Map(source);
+          for (const sidecar of sidecars) {
+            const raw=sourceEntries.get(sidecar.key) ?? null;
+            writeOwnedSidecar(sidecar,stores,fixture,generation,null,sidecar.parse(raw),raw,global.crypto.randomUUID(),'admit',null,raw!==null);
           }
           stores.objectStore('meta').add(seed);
-        });
+        },sidecarReads(stores,sidecars));
       }
       const proof=await withOwnedRecords(db.transaction(OWNED_TASK_STORES,'readonly'),
         (...records)=>verifyOwnedSnapshot(fixture,...records));
       if (proof.sourceDrift || proof.meta.mode!=='owned' || storage.getItem(OWNED_TASK_FIXTURE)!==marker
         || ownedTaskSourceConflict(proof.meta))
         throw new Error('owned_collection_source_changed');
-      if (fixture.todayCollection) await inspectOwnedTodayDb(db,fixture,proof);
+      await inspectOwnedSidecars(db,fixture,proof);
       if (fixture.phase==='prepared') {
         const sealed=JSON.stringify({...fixture,phase:'sealed',legacyCompletionDeletes:proof.meta.collection.legacyDeletes});
         storage.setItem(OWNED_TASK_FIXTURE,sealed);
@@ -21241,7 +21246,7 @@
       || (meta.taskCreate === true) !== (fixture.taskCreate === true)
       || (meta.weekControls === true) !== (fixture.weekControls === true)
       || (meta.logControls === true) !== (fixture.logControls === true)
-      || (meta.todayCollection === true) !== (fixture.todayCollection === true)
+      || OWNED_SIDECARS.some(({flag})=>(meta[flag]===true)!==(fixture[flag]===true))
       || (meta.completionEvidence === true) !== (fixture.completionEvidence === true)
       || (meta.adoptLegacyTrash === true) !== (fixture.adoptLegacyTrash === true)
       || new Set(meta.baseline.tasks.map(t=>t.id)).size !== meta.baseline.tasks.length)
@@ -21564,9 +21569,23 @@
     return done.then(()=>result, error=>{ throw failure || error; });
   }
 
-  const OWNED_TODAY_META = 'isolated-today-owner-v1';
-  const OWNED_TODAY_CHANGE = 'isolated-today-change';
-  const OWNED_TODAY_STORES = [...OWNED_TASK_STORES,'todayDays'];
+  const OWNED_TODAY = {
+    name:'today', flag:'todayCollection', key:core.ISOLATED_TODAY_LIST_KEY, store:'todayDays',
+    empty:()=>({}), parse:core.parseIsolatedTodayList, rows:ownedTodayRows, payload:ownedTodayPayload
+  };
+  const OWNED_PROJECTS = {
+    name:'projects', flag:'projectsCollection', key:core.PROJECTS_STORAGE_KEY, store:'projects',
+    empty:()=>[], parse:parseOwnedProjects, rows:ownedProjectsRows, payload:ownedProjectsPayload,
+    forbidIdReuse:true
+  };
+  const OWNED_SIDECARS=[OWNED_TODAY,OWNED_PROJECTS];
+  const sidecarsFor=fixture=>OWNED_SIDECARS.filter(sidecar=>fixture[sidecar.flag]===true);
+  const sidecarStores=sidecars=>[...OWNED_TASK_STORES,...sidecars.map(sidecar=>sidecar.store)];
+  const sidecarMeta=sidecar=>'isolated-'+sidecar.name+'-owner-v1';
+  const sidecarChange=sidecar=>'isolated-'+sidecar.name+'-change';
+  const sidecarArchive=sidecar=>sidecar.name+'Authority';
+  const sidecarJournal=(sidecar,receipts)=>receipts.filter(row=>row.type===sidecarChange(sidecar))
+    .sort((a,b)=>a.revision-b.revision);
 
   function ownedTodayRows(payload) {
     core.parseIsolatedTodayList(JSON.stringify(payload));
@@ -21602,20 +21621,50 @@
     return payload;
   }
 
-  function verifyOwnedToday(fixture,task,receipts,owner,rows,sourceRaw,allowProfileTransition=false) {
-    const journal=receipts.filter(row=>row.type===OWNED_TODAY_CHANGE).sort((a,b)=>a.revision-b.revision);
+  function parseOwnedProjects(raw) {
+    const projects=raw===null ? [] : JSON.parse(raw);
+    ownedProjectsRows(projects);
+    return projects;
+  }
+
+  function ownedProjectsRows(projects) {
+    if (!Array.isArray(projects)) throw new Error('owned_projects_array_required');
+    const {reason}=inspectProjectRecords(projects);
+    if (reason) throw new Error(reason==='legacy_project_ids_invalid'
+      ? 'owned_projects_record_unverified' : 'owned_projects_subtasks_unverified');
+    const rows=projects.map((value,legacyIndex)=>{
+      if (!value.id.trim() || ['name','notes','category'].some(key=>value[key]!=null && typeof value[key]!=='string'))
+        throw new Error('owned_projects_record_unverified');
+      if (value.subtasks?.some(row=>!row.id.trim() || (row.text!=null && typeof row.text!=='string')))
+        throw new Error('owned_projects_subtasks_unverified');
+      return {id:value.id,legacyIndex,value};
+    });
+    if (rows.length>2048 || JSON.stringify(rows).length>2097152) throw new Error('owned_projects_collection_too_large');
+    return rows;
+  }
+
+  function ownedProjectsPayload(rows) {
+    const ordered=rows.slice().sort((a,b)=>a.legacyIndex-b.legacyIndex);
+    const projects=ordered.map(row=>row.value);
+    if (stableJson(ownedProjectsRows(projects))!==stableJson(ordered)) throw new Error('owned_projects_rows_unverified');
+    return projects;
+  }
+
+  function verifyOwnedSidecar(sidecar,fixture,task,receipts,owner,rows,sourceRaw,allowProfileTransition=false) {
+    const journal=sidecarJournal(sidecar,receipts);
+    const change=sidecarChange(sidecar), error=reason=>new Error('owned_'+sidecar.name+'_'+reason);
     if (!owner && !rows.length && !journal.length) return null;
     if (!owner || owner.fixtureId!==fixture.id || (!allowProfileTransition && owner.sourceRaw!==sourceRaw)
       || !journal.length || owner.revision!==journal.length-1 || owner.head!==journal.at(-1).id)
-      throw new Error('owned_today_authority_unverified');
+      throw error('authority_unverified');
     const transitions=new Map(task.journal.filter(row=>row.type===OWNED_COLLECTION_RECOVERY).map(row=>[row.intent.actionId,row]));
     const generations=new Set([task.meta.initialGeneration ?? task.meta.generation,...Array.from(transitions.values(),row=>row.nextGeneration)]);
-    const expected=new Map();
+    const expected=new Map(), retired=new Set();
     let verifiedSource;
     for (const [revision,entry] of journal.entries()) {
       const transition=transitions.get(entry.actionId);
       if (entry.fixtureId!==fixture.id || entry.revision!==revision || !generations.has(entry.generation)
-        || entry.id!==`${OWNED_TODAY_CHANGE}:${entry.actionId}` || !Array.isArray(entry.changes)
+        || entry.id!==`${change}:${entry.actionId}` || !Array.isArray(entry.changes)
         || !core.isIsolatedCreatedTaskId('v2-task-'+entry.actionId) || typeof entry.present!=='boolean'
         || (revision===0 ? entry.action!=='admit' || entry.prior!==null || entry.basis!==null || !Object.hasOwn(entry,'sourceRaw')
           : entry.prior!==journal[revision-1].id)
@@ -21626,62 +21675,105 @@
         || (entry.basis && (entry.basis.revision!==revision-1 || !Number.isSafeInteger(entry.basis.taskRevision)
           || entry.basis.taskRevision<0 || entry.basis.taskRevision>task.meta.revision))
         || new Set(entry.changes.map(row=>row.id)).size!==entry.changes.length)
-        throw new Error('owned_today_receipt_unverified');
+        throw error('receipt_unverified');
+      if (entry.retiredIds!==undefined) {
+        if (!sidecar.forbidIdReuse || revision!==0 || transition?.intent.operation!==DETACHED_COLLECTION_READMISSION
+          || !Array.isArray(entry.retiredIds) || entry.retiredIds.some(id=>typeof id!=='string' || !id)
+          || new Set(entry.retiredIds).size!==entry.retiredIds.length) throw error('receipt_unverified');
+        for (const id of entry.retiredIds) retired.add(id);
+        if (entry.changes.some(row=>retired.has(row.id))) throw error('retired_id');
+      }
       if (Object.hasOwn(entry,'sourceRaw')) {
-        if (entry.sourceRaw!==null && typeof entry.sourceRaw!=='string') throw new Error('owned_today_receipt_unverified');
+        if (entry.sourceRaw!==null && typeof entry.sourceRaw!=='string') throw error('receipt_unverified');
         verifiedSource=entry.sourceRaw;
       }
       for (const {id,before,after} of entry.changes) {
         if (stableJson(expected.get(id) ?? null)!==stableJson(before) || (after && after.id!==id))
-          throw new Error('owned_today_receipt_unverified');
-        if (after) expected.set(id,after);
-        else expected.delete(id);
+          throw error('receipt_unverified');
+        if (after) {
+          if (sidecar.forbidIdReuse && !before && retired.has(id) && !transition) throw error('retired_id');
+          expected.set(id,after);
+        } else {
+          retired.add(id);
+          expected.delete(id);
+        }
       }
     }
     if (rows.length!==expected.size || rows.some(row=>stableJson(row)!==stableJson(expected.get(row.id)))
       || verifiedSource!==owner.sourceRaw || journal.at(-1).present!==owner.present || typeof owner.present!=='boolean')
-      throw new Error('owned_today_rows_unverified');
-    const payload=ownedTodayPayload(rows);
-    if (!owner.present && Object.keys(payload).length) throw new Error('owned_today_absence_unverified');
-    return {owner,rows,journal,payload,basis:{generation:task.meta.generation,taskRevision:task.meta.revision,revision:owner.revision}};
+      throw error('rows_unverified');
+    const payload=sidecar.payload(rows);
+    if (!owner.present && stableJson(payload)!==stableJson(sidecar.empty())) throw error('absence_unverified');
+    return {owner,rows,journal,payload,retired,basis:{generation:task.meta.generation,taskRevision:task.meta.revision,revision:owner.revision}};
   }
 
-  function writeOwnedToday(tx,fixture,generation,current,payload,sourceRaw,actionId,action,basis,present) {
-    const rows=ownedTodayRows(payload);
+  function writeOwnedSidecar(sidecar,tx,fixture,generation,current,payload,sourceRaw,actionId,action,basis,present,retiredIds=[]) {
+    const rows=sidecar.rows(payload);
+    const change=sidecarChange(sidecar);
     const before=new Map((current?.rows ?? []).map(row=>[row.id,row]));
     const after=new Map(rows.map(row=>[row.id,row]));
     const changes=[];
     for (const id of new Set([...before.keys(),...after.keys()])) {
       const old=before.get(id) ?? null, next=after.get(id) ?? null;
+      if (sidecar.forbidIdReuse && !old && next && current?.retired.has(id)
+        && !['restore-full-profile','restore-historical-profile'].includes(action)) throw new Error('owned_projects_retired_id');
       if (stableJson(old)!==stableJson(next)) changes.push({id,before:old,after:next});
     }
     if (current && !changes.length && current.owner.present===present && current.owner.sourceRaw===sourceRaw && action==='reconcile') return null;
-    const receipt={id:`${OWNED_TODAY_CHANGE}:${actionId}`,type:OWNED_TODAY_CHANGE,fixtureId:fixture.id,
+    const receipt={id:`${change}:${actionId}`,type:change,fixtureId:fixture.id,
       actionId,action,basis,revision:(current?.owner.revision ?? -1)+1,generation,changes,present,
       ...(!current || current.owner.sourceRaw!==sourceRaw ? {sourceRaw} : {}),
+      ...(retiredIds.length ? {retiredIds} : {}),
       prior:current?.owner.head ?? null};
-    const dayStore=tx.objectStore('todayDays');
+    const store=tx.objectStore(sidecar.store);
     for (const row of changes) {
-      if (row.after) dayStore.put(row.after);
-      else dayStore.delete(row.id);
+      if (row.after) store.put(row.after);
+      else store.delete(row.id);
     }
     tx.objectStore('mutations').add(receipt);
-    tx.objectStore('meta').put({id:OWNED_TODAY_META,fixtureId:fixture.id,revision:receipt.revision,sourceRaw,present,head:receipt.id});
+    tx.objectStore('meta').put({id:sidecarMeta(sidecar),fixtureId:fixture.id,revision:receipt.revision,sourceRaw,present,head:receipt.id});
     return receipt;
   }
 
-  function withOwnedToday(tx,consume) {
-    return withOwnedRecords(tx,consume,[tx.objectStore('meta').get(OWNED_TODAY_META),tx.objectStore('todayDays').getAll()]);
+  function sidecarReads(tx,sidecars) {
+    return sidecars.flatMap(sidecar=>[tx.objectStore('meta').get(sidecarMeta(sidecar)),tx.objectStore(sidecar.store).getAll()]);
   }
 
-  function inspectOwnedTodayDb(db,fixture,task,allowProfileTransition=false) {
-    return withOwnedToday(db.transaction(OWNED_TODAY_STORES,'readonly'),(meta,tasks,receipts,rewards,owner,rows)=>{
+  function sidecarValues(sidecars,values,operation) {
+    return Object.fromEntries(sidecars.map((sidecar,index)=>[sidecar.name,operation(sidecar,values[index*2],values[index*2+1])]));
+  }
+
+  function sidecarProof(sidecar,fixture,task,receipts,owner,rows,raw,allowProfileTransition=false) {
+    const proof=verifyOwnedSidecar(sidecar,fixture,task,receipts,owner,rows,raw,allowProfileTransition);
+    if (!proof) throw new Error('owned_'+sidecar.name+'_not_admitted');
+    return proof;
+  }
+
+  const archiveSidecar=({owner,rows,journal})=>({owner,rows,journal});
+
+  function inspectOwnedSidecars(db,fixture,task) {
+    const sidecars=sidecarsFor(fixture);
+    if (!sidecars.length) return Promise.resolve({});
+    const tx=db.transaction(sidecarStores(sidecars),'readonly');
+    return withOwnedRecords(tx,(meta,tasks,receipts,rewards,...values)=>{
       if (stableJson([meta,tasks,ownedTaskJournal(receipts),rewards])!==stableJson([task.meta,task.rows,task.journal,task.completionRows]))
-        throw new Error('owned_today_revision_conflict');
-      const today=verifyOwnedToday(fixture,task,receipts,owner,rows,global.localStorage.getItem(core.ISOLATED_TODAY_LIST_KEY),allowProfileTransition);
-      if (!today) throw new Error('owned_today_not_admitted');
-      return {owner:today.owner,rows:today.rows,journal:today.journal};
+        throw new Error('owned_sidecar_task_revision_conflict');
+      return sidecarValues(sidecars,values,(sidecar,owner,rows)=>archiveSidecar(
+        sidecarProof(sidecar,fixture,task,receipts,owner,rows,global.localStorage.getItem(sidecar.key))));
+    },sidecarReads(tx,sidecars));
+  }
+
+  function assertArchivedSidecars(sidecars,archives,values,receipts) {
+    sidecarValues(sidecars,values,(sidecar,owner,rows)=>{
+      if (stableJson({owner,rows,journal:sidecarJournal(sidecar,receipts)})!==stableJson(archives[sidecar.name]))
+        throw new Error('owned_'+sidecar.name+'_revision_conflict');
     });
+  }
+
+  function verifySidecarArchive(sidecar,archived,fixture,task,sourceRaw) {
+    if (!archived || !Array.isArray(archived.rows) || !Array.isArray(archived.journal))
+      throw new Error('owned_'+sidecar.name+'_checkpoint_unverified');
+    return sidecarProof(sidecar,fixture,task,archived.journal,archived.owner,archived.rows,sourceRaw);
   }
 
   function ownedTodayTaskProof(task) {
@@ -21693,66 +21785,83 @@
         && before.dueDateISO!==after?.dueDateISO ? [{taskId,day:before.dueDateISO}] : [])};
   }
 
-  async function accessIsolatedToday(edit,expected,request,seed=false) {
+  async function accessIsolatedSidecar(sidecar,edit,expected,request,readOnly=false) {
     const fixture=ownedTaskContext(false,true);
-    if (!fixture.taskCollection || fixture.todayCollection!==true) throw new Error('owned_today_not_selected');
-    const marker=global.localStorage.getItem(OWNED_TASK_FIXTURE), key=core.ISOLATED_TODAY_LIST_KEY;
+    const error=reason=>new Error('owned_'+sidecar.name+'_'+reason);
+    if (!fixture.taskCollection || fixture[sidecar.flag]!==true) throw error('not_selected');
+    const stores=sidecarStores([sidecar]);
+    const marker=global.localStorage.getItem(OWNED_TASK_FIXTURE), key=sidecar.key;
     const action=request?.action ?? 'reconcile', actionId=request?.id ?? global.crypto.randomUUID();
-    if (!core.isIsolatedCreatedTaskId('v2-task-'+actionId)) throw new Error('owned_today_action_invalid');
+    if (!core.isIsolatedCreatedTaskId('v2-task-'+actionId)) throw error('action_invalid');
     const db=await openOwnedTasks(false,true);
-    const read=()=>withOwnedToday(db.transaction(OWNED_TODAY_STORES,'readonly'),(meta,tasks,receipts,rewards,owner,rows)=>{
-      const task=verifyOwnedSnapshot(fixture,meta,tasks,receipts,rewards);
-      if (task.sourceDrift || meta.mode!=='owned' || global.localStorage.getItem(OWNED_TASK_FIXTURE)!==marker)
-        throw new Error('owned_today_authority_unverified');
-      return verifyOwnedToday(fixture,task,receipts,owner,rows,global.localStorage.getItem(key));
-    });
+    const read=()=>{
+      const tx=db.transaction(stores,'readonly');
+      return withOwnedRecords(tx,(meta,tasks,receipts,rewards,owner,rows)=>{
+        const task=verifyOwnedSnapshot(fixture,meta,tasks,receipts,rewards);
+        if (task.sourceDrift || meta.mode!=='owned' || global.localStorage.getItem(OWNED_TASK_FIXTURE)!==marker)
+          throw error('authority_unverified');
+        return sidecarProof(sidecar,fixture,task,receipts,owner,rows,global.localStorage.getItem(key));
+      },sidecarReads(tx,[sidecar]));
+    };
     try {
-      if (seed) {
-        const current=await read();
-        if (!current) throw new Error('owned_today_not_admitted');
-        return current;
-      }
+      if (readOnly) return await read();
       let changed=false;
-      const tx=db.transaction(OWNED_TODAY_STORES,'readwrite',{durability:'strict'});
-      const receipt=await withOwnedToday(tx,(meta,tasks,receipts,rewards,owner,rows)=>{
+      const tx=db.transaction(stores,'readwrite',{durability:'strict'});
+      const receipt=await withOwnedRecords(tx,(meta,tasks,receipts,rewards,owner,rows)=>{
         const task=verifyOwnedSnapshot(fixture,meta,tasks,receipts,rewards);
         const raw=global.localStorage.getItem(key);
         if (task.sourceDrift || meta.mode!=='owned' || global.localStorage.getItem(OWNED_TASK_FIXTURE)!==marker
-          || ownedTaskContext(false,true).id!==fixture.id) throw new Error('owned_today_authority_unverified');
-        const current=verifyOwnedToday(fixture,task,receipts,owner,rows,raw);
-        if (!current) throw new Error('owned_today_not_admitted');
+          || ownedTaskContext(false,true).id!==fixture.id) throw error('authority_unverified');
+        const current=sidecarProof(sidecar,fixture,task,receipts,owner,rows,raw);
         const previous=current.journal.find(row=>row.actionId===actionId);
         if (previous) {
           if (stableJson(previous.action)!==stableJson(action) || stableJson(previous.basis)!==stableJson(expected ?? null)
-            || meta.generation!==previous.generation) throw new Error('owned_today_action_conflict');
+            || meta.generation!==previous.generation) throw error('action_conflict');
           return previous;
         }
-        if (expected!==undefined && stableJson(expected)!==stableJson(current.basis)) throw new Error('owned_today_revision_conflict');
-        const payload=action==='clear-all' ? {} : clone(current.payload);
+        if (expected!==undefined && stableJson(expected)!==stableJson(current.basis)) throw error('revision_conflict');
+        const payload=action==='clear-all' ? sidecar.empty() : clone(current.payload);
         if (edit) edit(payload,clone(task.completionRewards));
-        core.reconcileIsolatedTodayRecords(payload,ownedTodayTaskProof(task));
+        if (sidecar===OWNED_TODAY) core.reconcileIsolatedTodayRecords(payload,ownedTodayTaskProof(task));
         const present=action==='clear-all' ? false : current.owner.present || Object.keys(payload).length>0;
         ownedScoringSource(fixture,marker,meta,task.completionOrigins,task.ownedIds);
-        if (global.localStorage.getItem(key)!==raw) throw new Error('owned_today_source_changed');
-        const result=writeOwnedToday(tx,fixture,meta.generation,current,payload,raw,actionId,action,expected ?? null,present);
+        if (global.localStorage.getItem(key)!==raw) throw error('source_changed');
+        const result=writeOwnedSidecar(sidecar,tx,fixture,meta.generation,current,payload,raw,actionId,action,expected ?? null,present);
         changed=Boolean(result?.changes.length) || present!==owner.present;
         return result;
-      });
+      },sidecarReads(tx,[sidecar]));
       const verified=await read();
       if (!verified || (receipt && !verified.journal.some(row=>stableJson(row)===stableJson(receipt))))
-        throw new Error('owned_today_readback_unverified');
+        throw error('readback_unverified');
       if (changed && typeof global.BroadcastChannel==='function') {
-        const channel=new global.BroadcastChannel('taskpoints-isolated-today');
+        const channel=new global.BroadcastChannel('taskpoints-isolated-'+sidecar.name);
         try {channel.postMessage(verified.basis);} finally {channel.close();}
       }
       return {...verified,changed,receipt};
     } finally {db.close();}
   }
 
+  async function commitIsolatedSidecar(sidecar,edit,expected,request) {
+    if ((edit || request) && (!expected || !request)) throw new Error('owned_'+sidecar.name+'_basis_required');
+    if (request && request.action!=='clear-all' && !Array.isArray(request.action))
+      throw new Error('owned_'+sidecar.name+'_action_invalid');
+    return accessIsolatedSidecar(sidecar,edit,expected,request);
+  }
+
   async function commitIsolatedTodayCollection(edit,expected,request) {
-    if ((edit || request) && (!expected || !request)) throw new Error('owned_today_basis_required');
-    if (request && request.action!=='clear-all' && !Array.isArray(request.action)) throw new Error('owned_today_action_invalid');
-    return (await accessIsolatedToday(edit,expected,request)).changed;
+    return (await commitIsolatedSidecar(OWNED_TODAY,edit,expected,request)).changed;
+  }
+
+  async function readIsolatedSidecar(sidecar) {
+    const {payload,basis,owner}=await accessIsolatedSidecar(sidecar,null,undefined,undefined,true);
+    return {payload,basis,present:owner.present};
+  }
+
+  async function commitIsolatedProjectsCollection(edit,expected,request) {
+    if (typeof edit!=='function' || !expected || !request || !Array.isArray(request.action))
+      throw new Error('owned_projects_action_invalid');
+    const {payload,basis,owner,receipt}=await commitIsolatedSidecar(OWNED_PROJECTS,edit,expected,request);
+    return {payload,basis,present:owner.present,receipt};
   }
 
   function ownedCreatedSourceIsClean(taskIds) {
@@ -22424,6 +22533,29 @@
       if (storage.getItem(key)!==next) throw new Error('owned_today_readback_unverified');
     });
   }
+
+  function readDetachedProjectsCollection() {
+    const storage=global.localStorage, key=core.PROJECTS_STORAGE_KEY;
+    if (!core.usesDetachedProjectsCollection() || storage.getItem(OWNED_TASK_FIXTURE)!==null || storage.getItem(ROLLBACK_HOLD)!==null)
+      throw new Error('owned_projects_detached_profile_unverified');
+    const raw=storage.getItem(key);
+    return {payload:parseOwnedProjects(raw),basis:raw,present:raw!==null};
+  }
+
+  function editDetachedProjectsCollection(expectedRaw,edit) {
+    if (!core.usesDetachedProjectsCollection()) throw new Error('owned_projects_detached_profile_unverified');
+    return global.navigator.locks.request(OWNED_COMPLETION_ROLLBACK,()=>{
+      const storage=global.localStorage, key=core.PROJECTS_STORAGE_KEY;
+      const {payload:projects,basis}=readDetachedProjectsCollection();
+      if (basis!==expectedRaw) throw new Error('owned_projects_detached_source_changed');
+      edit(projects);
+      ownedProjectsRows(projects);
+      const raw=JSON.stringify(projects);
+      core.withDetachedProjectsWrite(()=>storage.setItem(key,raw));
+      if (storage.getItem(key)!==raw) throw new Error('owned_projects_readback_unverified');
+      return readDetachedProjectsCollection();
+    });
+  }
   const OWNED_COLLECTION_BACKUP = 'taskpoints-isolated-task-collection-backup-1';
   const OWNED_COLLECTION_CHECKPOINT = 'isolated-task-collection-recovery-checkpoint';
   const OWNED_COLLECTION_RECOVERY_INTENT = 'isolated-task-collection-recovery-intent';
@@ -22783,7 +22915,9 @@
 
   function collectionRecoveryContext() {
     const fixture=ownedTaskContext(false,true);
-    if (!fixture.taskCollection || !/\/(index|settings)\.html$/.test(global.location.pathname))
+    const path=global.location.pathname;
+    if (!fixture.taskCollection || (!/\/(index|settings)\.html$/.test(path)
+      && !(fixture.projectsCollection===true && path.endsWith('/projects.html'))))
       throw new Error('owned_collection_recovery_context_unverified');
     return fixture;
   }
@@ -23296,12 +23430,28 @@
       || checksum!==await previewRecoveryFingerprint(payload)
       || stableJson(core.parseTaskPointsStorageJson(payload.raw))!==stableJson(payload.snapshot))
       throw new Error('rollback_detached_checkpoint_unverified');
-    if (payload.todayAuthority) {
-      const {owner,rows,journal}=payload.todayAuthority;
-      if (!owner || !Array.isArray(rows) || !Array.isArray(journal)
-        || owner.present!==(typeof payload.todayAfterTrash==='string')) throw new Error('owned_today_checkpoint_unverified');
-      ownedTodayPayload(rows);
-      if (owner.present) ownedTodayRows(core.parseIsolatedTodayList(payload.todayAfterTrash));
+    for (const sidecar of OWNED_SIDECARS) {
+      const archive=payload[sidecarArchive(sidecar)];
+      if (!archive) continue;
+      const {owner,rows,journal}=archive;
+      if (!owner || typeof owner.present!=='boolean' || !Array.isArray(rows) || !Array.isArray(journal))
+        throw new Error('owned_'+sidecar.name+'_checkpoint_unverified');
+      const projected=sidecar.payload(rows);
+      if (sidecar===OWNED_TODAY) {
+        if (owner.present!==(typeof payload.todayAfterTrash==='string')) throw new Error('owned_today_checkpoint_unverified');
+        if (owner.present) ownedTodayRows(core.parseIsolatedTodayList(payload.todayAfterTrash));
+      } else if (stableJson(projected)!==stableJson(payload.snapshot.projects)
+        || stableJson(projected)!==stableJson(payload.expected.projects)) {
+        throw new Error('owned_projects_checkpoint_unverified');
+      }
+    }
+    if (payload.v2Frozen && payload.projectsAuthority) {
+      const {fixture,meta,rows,completionRows}=payload.authority || {};
+      if (fixture?.projectsCollection!==true || meta?.generation!==payload.generation || meta?.revision!==payload.revision)
+        throw new Error('owned_projects_checkpoint_unverified');
+      const task=verifyOwnedSnapshot(fixture,meta,rows,payload.receipts,completionRows);
+      verifySidecarArchive(OWNED_PROJECTS,payload.projectsAuthority,fixture,task,
+        new Map(payload.currentLegacySource).get(OWNED_PROJECTS.key) ?? null);
     }
     return {verified:true,checksum,restorable:payload.v2Frozen,tasks:payload.expected.tasks.length,
       completions:payload.expected.completions.length};
@@ -23337,7 +23487,12 @@
     const rollbackBase=meta.collection ? core.applyPendingTaskMutations(canonical,pending) : canonical;
     const snapshot = replaceOwnedRollbackRows(rollbackBase,meta.homeTaskId,tasks,rewards,pending,prior);
     const expected = replaceOwnedRollbackRows(effective,meta.homeTaskId,tasks,rewards,pending,prior);
-    const todayAuthority=fixture.todayCollection ? await inspectOwnedTodayDb(db,fixture,prior) : undefined;
+    const sidecars=sidecarsFor(fixture), archives=await inspectOwnedSidecars(db,fixture,prior);
+    const todayAuthority=archives.today;
+    if (archives.projects) {
+      snapshot.projects=ownedProjectsPayload(archives.projects.rows);
+      expected.projects=clone(snapshot.projects);
+    }
     const todayRaw = legacyEntries.get(core.ISOLATED_TODAY_LIST_KEY);
     let todayAfterTrash;
     const statusReceipts = journal.filter(row=>row.type===OWNED_TASK_STATUS);
@@ -23386,7 +23541,7 @@
       ...(native ? {nativeSource:native} : {}),
       ...(meta.collection ? {taskCollectionVersion:1} : {}),
       ...(authority ? {authority} : {}),
-      ...(todayAuthority ? {todayAuthority} : {}),
+      ...Object.fromEntries(sidecars.map(sidecar=>[sidecarArchive(sidecar),archives[sidecar.name]])),
       ...(todayAfterTrash !== undefined ? {todayAfterTrash} : {}),
       ...(prior.permanentIds.length ? {permanentIds:prior.permanentIds} : {}),
       ...(deletedCompletionIds.length ? {deletedCompletionIds} : {}),
@@ -23401,7 +23556,7 @@
     // Seal only after verifying the detached candidate. Recheck all authority
     // records in the transaction that freezes V2, and check localStorage at
     // that boundary. Legacy databases and localStorage are separate stores.
-    const tx = db.transaction(todayAuthority ? OWNED_TODAY_STORES : OWNED_TASK_STORES,freeze || fullProfile ? 'readwrite' : 'readonly',
+    const tx = db.transaction(sidecarStores(sidecars),freeze || fullProfile ? 'readwrite' : 'readonly',
       freeze || fullProfile ? {durability:'strict'} : {});
     const nativeKey=native ? NATIVE_PROFILE_BACKUP+native.digest : null;
     const rotationKey=automatic && native ? NATIVE_PROFILE_ROTATION+native.kind : null;
@@ -23410,14 +23565,11 @@
     let selected={...payload,checksum};
     await withOwnedRecords(tx, (current,tasks,mutations,completions,...aux) => {
       const [existingNative,rotation]=aux.slice(0,nativeReads.length);
-      const [savedToday,savedDays]=aux.slice(nativeReads.length);
+      assertArchivedSidecars(sidecars,archives,aux.slice(nativeReads.length),mutations);
       const receipts = ownedTaskJournal(mutations);
       if (ownedTaskContext(false,true,Boolean(nativeSource) && !automatic).id !== fixture.id || global.localStorage.getItem(OWNED_TASK_FIXTURE) !== marker
         || stableJson(currentLegacySource) !== stableJson(ownedLegacyEvidence())
         || stableJson([meta, rows, journal, completionRows]) !== stableJson([current, tasks, receipts, completions])
-        || (todayAuthority && (stableJson(savedToday)!==stableJson(todayAuthority.owner)
-          || stableJson(savedDays)!==stableJson(todayAuthority.rows)
-          || stableJson(mutations.filter(row=>row.type===OWNED_TODAY_CHANGE).sort((a,b)=>a.revision-b.revision))!==stableJson(todayAuthority.journal)))
         || (meta.mode === 'rollback-frozen' && meta.rollbackChecksum !== checksum))
         throw new Error('rollback_revision_conflict');
       if (freeze && meta.mode === 'owned') {
@@ -23445,15 +23597,13 @@
         metaStore.put({id:rotationKey,archives:[...next,{digest:native.digest,checksum}]});
       }
     },[...nativeReads,
-      ...(todayAuthority ? [tx.objectStore('meta').get(OWNED_TODAY_META),tx.objectStore('todayDays').getAll()] : [])]);
+      ...sidecarReads(tx,sidecars)]);
     if (freeze && meta.collection) return readFrozenCollectionCheckpoint(db,{...meta,rollbackChecksum:checksum});
     return selected;
   }
 
   async function prepareIsolatedTaskCollectionPackage(freeze = false, fullProfile = false) {
-    const fixture=ownedTaskContext(false,true);
-    if (!fixture.taskCollection || !/\/(index|settings)\.html$/.test(global.location.pathname))
-      throw new Error('owned_collection_recovery_context_unverified');
+    collectionRecoveryContext();
     const db=await openOwnedTasks(false,true);
     try {
       const prior=await readOwnedSnapshot(db,true);
@@ -23653,6 +23803,7 @@
   async function stageIsolatedFullProfileRecovery(operation,checkpoint,nativeSource) {
     const fixture=nativeSource ? ownedTaskContext(false,true,true) : collectionRecoveryContext();
     if (!fixture.taskCollection) throw new Error('profile_recovery_source_unverified');
+    if (core.isIsolatedProfileWriteBlocked()) throw new Error('profile_recovery_request_stale');
     const reset=operation==='reset-full-profile';
     const historical=operation==='restore-historical-profile';
     if (!reset && ((!historical && operation!=='restore-full-profile') || checkpoint?.profileRecoveryVersion!==1))
@@ -23678,7 +23829,8 @@
         rollbackLegacyState();
         const before={entries:fullProfileEntries(),databases:await captureRollbackDatabases(), authority:{
           meta,rows:prior.rows,journal:prior.journal,completions:prior.completionRows}};
-        if (fixture.todayCollection) before.today=await inspectOwnedTodayDb(db,fixture,prior);
+        const sidecars=sidecarsFor(fixture);
+        Object.assign(before,await inspectOwnedSidecars(db,fixture,prior));
         if (nativeSource && stableJson(await nativeProfileBackupIdentity(nativeSource,before.entries,before.databases))!==stableJson(checkpoint.nativeSource))
           throw new Error('profile_recovery_native_source_unverified');
         const actionId=global.crypto.randomUUID(),epoch='isolated-recovery-'+actionId;
@@ -23697,14 +23849,14 @@
         const after={entries:[...entries].sort(([a],[b])=>a<b?-1:a>b?1:0),
           databases:reset ? before.databases.map(database=>({...database,stores:database.stores.map(store=>({...store,rows:[]}))}))
             : historical ? historicalProfileDatabases(before.databases,checkpoint.databases) : checkpoint.databases};
-        if (before.today) {
-          if (reset) after.today={present:false,payload:{}};
+        for (const sidecar of sidecars) {
+          if (reset) after[sidecar.name]={present:false,payload:sidecar.empty()};
           else {
-            const archived=checkpoint.todayAuthority;
-            if (!archived || stableJson(archived.journal)!==stableJson(before.today.journal.slice(0,archived.journal.length))
-              || !verifyOwnedToday(fixture,prior,archived.journal,archived.owner,archived.rows,entries.get(core.ISOLATED_TODAY_LIST_KEY) ?? null))
-              throw new Error('owned_today_recovery_lineage_unverified');
-            after.today={present:archived.owner.present,payload:ownedTodayPayload(archived.rows)};
+            const archived=checkpoint[sidecarArchive(sidecar)];
+            const proof=verifySidecarArchive(sidecar,archived,fixture,prior,entries.get(sidecar.key) ?? null);
+            if (stableJson(proof.journal)!==stableJson(before[sidecar.name].journal.slice(0,proof.journal.length)))
+              throw new Error('owned_'+sidecar.name+'_recovery_lineage_unverified');
+            after[sidecar.name]={present:proof.owner.present,payload:proof.payload};
           }
         }
         const nextSchemas=new Map(profileDatabaseSchemas(after.databases).map(schema=>[schema.name,stableJson(schema)]));
@@ -23736,14 +23888,12 @@
         const intent=collectionRecoveryIntent({operation,actionId,generation:meta.generation,expectedRevision:meta.revision,
           ...(historical ? {source:{generation:checkpoint.generation,revision:checkpoint.revision,checksum:checkpoint.checksum}} : {}),
           profile:{epoch,shadow,planDigest,...(retiredHandoff ? {retiredHandoff:true} : {})}});
-        const tx=db.transaction(before.today ? OWNED_TODAY_STORES : OWNED_TASK_STORES,'readwrite',{durability:'strict'}),store=tx.objectStore('meta');
-        await withOwnedRecords(tx,(current,tasks,mutations,rewards,registered,pending,todayOwner,todayRows)=>{
+        const tx=db.transaction(sidecarStores(sidecars),'readwrite',{durability:'strict'}),store=tx.objectStore('meta');
+        await withOwnedRecords(tx,(current,tasks,mutations,rewards,registered,pending,...values)=>{
           if (stableJson([current,tasks,ownedTaskJournal(mutations),rewards])!==stableJson([meta,prior.rows,prior.journal,prior.completionRows])
             || marker!==storage.getItem(OWNED_TASK_FIXTURE) || stableJson(before.entries)!==stableJson(fullProfileEntries())
-            || storage.getItem(ROLLBACK_HOLD)!==null) throw new Error('profile_recovery_source_changed');
-          if (before.today && (stableJson(todayOwner)!==stableJson(before.today.owner) || stableJson(todayRows)!==stableJson(before.today.rows)
-            || stableJson(mutations.filter(row=>row.type===OWNED_TODAY_CHANGE).sort((a,b)=>a.revision-b.revision))!==stableJson(before.today.journal)))
-            throw new Error('owned_today_revision_conflict');
+            || storage.getItem(ROLLBACK_HOLD)!==null || core.isIsolatedProfileWriteBlocked()) throw new Error('profile_recovery_source_changed');
+          assertArchivedSidecars(sidecars,before,values,mutations);
           if (pending?.generation===meta.generation) throw new Error('profile_recovery_resume_previous_request');
           if (!reset && (!registered || registered.generation!==checkpoint.generation || registered.revision!==checkpoint.revision
             || stableJson(checkpoint.receipts)!==stableJson(prior.journal.slice(0,checkpoint.revision))))
@@ -23754,7 +23904,7 @@
           // whose view of the localStorage recovery hold is delayed.
           store.put({...meta,mode:'profile-recovery',profilePlan:actionId});
         },[store.get(FULL_PROFILE_BACKUP+(checkpoint?.checksum ?? '')),store.get(FULL_PROFILE_RECOVERY),
-          ...(before.today ? [store.get(OWNED_TODAY_META),tx.objectStore('todayDays').getAll()] : [])]);
+          ...sidecarReads(tx,sidecars)]);
         const hold=profileRecoveryHold(intent);
         storage.setItem(ROLLBACK_HOLD,hold);
         if (storage.getItem(ROLLBACK_HOLD)!==hold) throw new Error('profile_recovery_hold_unverified');
@@ -23817,9 +23967,9 @@
         if (!intent.profile || intent.actionId!==actionId || !evidence || await previewRecoveryFingerprint(evidence)!==intent.profile.planDigest
           || storage.getItem(OWNED_TASK_FIXTURE)!==evidence.marker) throw new Error('profile_recovery_plan_unverified');
         const {before,after,marker}=evidence,fixture=JSON.parse(marker),hold=profileRecoveryHold(intent);
-        if (Boolean(fixture.todayCollection)!==Boolean(before.today) || Boolean(before.today)!==Boolean(after.today))
-          throw new Error('owned_today_recovery_lineage_unverified');
-        const todayKey=core.ISOLATED_TODAY_LIST_KEY;
+        const sidecars=sidecarsFor(fixture);
+        if (OWNED_SIDECARS.some(sidecar=>sidecars.includes(sidecar)!==Boolean(before[sidecar.name])
+          || Boolean(before[sidecar.name])!==Boolean(after[sidecar.name]))) throw new Error('owned_sidecar_recovery_lineage_unverified');
         const state=async()=>withOwnedRecords(db.transaction(OWNED_TASK_STORES,'readonly'),(...records)=>verifyOwnedSnapshot(fixture,...records));
         const initial=await state();
         const existing=initial.journal.find(row=>row.type===OWNED_COLLECTION_RECOVERY && row.intent.actionId===actionId);
@@ -23827,8 +23977,9 @@
         if (existing && activeHold===null) {
           if (initial.meta.mode!=='owned' || initial.meta.generation!==intent.profile.epoch || initial.sourceDrift)
             throw new Error('profile_recovery_request_stale');
-          if (before.today && !(await inspectOwnedTodayDb(db,fixture,initial)).journal.some(row=>row.actionId===actionId))
-            throw new Error('owned_today_readback_unverified');
+          const archives=await inspectOwnedSidecars(db,fixture,initial);
+          if (Object.values(archives).some(({journal})=>!journal.some(row=>row.actionId===actionId)))
+            throw new Error('owned_sidecar_readback_unverified');
           return {confirmedDurable:true,replayed:true,receipt:existing};
         }
         if ((activeHold!==null && activeHold!==hold) || (existing ? initial.meta.mode!=='owned' || initial.meta.generation!==intent.profile.epoch
@@ -23862,9 +24013,8 @@
           for (const [name,value] of after.entries) if (storage.getItem(name)!==value) storage.setItem(name,value);
           if (stableJson(fullProfileEntries())!==stableJson(after.entries)) throw new Error('profile_recovery_storage_readback_failed');
         },intent.profile.retiredHandoff===true);
-        const tx=db.transaction(before.today ? OWNED_TODAY_STORES : OWNED_TASK_STORES,'readwrite',{durability:'strict'});
-        const readRecords=before.today ? withOwnedToday : withOwnedRecords;
-        const receipt=await readRecords(tx,(meta,rows,journal,rewards,todayOwner,todayRows)=>{
+        const tx=db.transaction(sidecarStores(sidecars),'readwrite',{durability:'strict'});
+        const receipt=await withOwnedRecords(tx,(meta,rows,journal,rewards,...values)=>{
           const current=verifyOwnedSnapshot(fixture,meta,rows,journal,rewards,intent.source?.revision);
           if (storage.getItem(ROLLBACK_HOLD)!==hold || storage.getItem(OWNED_TASK_FIXTURE)!==marker
             || stableJson(fullProfileEntries())!==stableJson(after.entries)) throw new Error('profile_recovery_source_changed');
@@ -23874,13 +24024,14 @@
             before.authority.journal,before.authority.completions])) throw new Error('profile_recovery_request_stale');
           const effect=collectionRecoveryEffect(intent,new Map(rows.map(row=>[row.id,row])),current.rewardLedger,current.recoverySource);
           const saved=collectionRecoveryReceipt(intent,effect,nowIso());
-          if (before.today) {
-            const today=verifyOwnedToday(fixture,current,journal,todayOwner,todayRows,storage.getItem(todayKey),true);
-            if (!today || stableJson([today.owner,today.rows,today.journal])!==stableJson([before.today.owner,before.today.rows,before.today.journal]))
-              throw new Error('owned_today_revision_conflict');
-            writeOwnedToday(tx,fixture,saved.nextGeneration,today,after.today.payload,storage.getItem(todayKey),actionId,
-              intent.operation,today.basis,after.today.present);
-          }
+          assertArchivedSidecars(sidecars,before,values,journal);
+          sidecarValues(sidecars,values,(sidecar,owner,records)=>{
+            const raw=storage.getItem(sidecar.key);
+            const currentSidecar=sidecarProof(sidecar,fixture,current,journal,owner,records,raw,true);
+            const target=after[sidecar.name];
+            writeOwnedSidecar(sidecar,tx,fixture,saved.nextGeneration,currentSidecar,target.payload,raw,actionId,
+              intent.operation,currentSidecar.basis,target.present);
+          });
           for (const row of rows) {
             if (intent.operation==='reset-full-profile') tx.objectStore('tasks').delete(row.id);
             else tx.objectStore('tasks').put({...row,ownerGeneration:saved.nextGeneration});
@@ -23892,12 +24043,13 @@
           tx.objectStore('meta').put({...released,mode:'owned',initialGeneration:meta.initialGeneration ?? meta.generation,
             generation:saved.nextGeneration,revision:saved.revision,profileTransition:intent.profile});
           return saved;
-        });
+        },sidecarReads(tx,sidecars));
         const verified=await state();
-        if (before.today) {
-          const {owner,rows,journal}=await inspectOwnedTodayDb(db,fixture,verified);
-          if (journal.at(-1)?.actionId!==actionId || owner.present!==after.today.present
-            || stableJson(ownedTodayPayload(rows))!==stableJson(after.today.payload)) throw new Error('owned_today_readback_unverified');
+        const archives=await inspectOwnedSidecars(db,fixture,verified);
+        for (const sidecar of sidecars) {
+          const {owner,rows,journal}=archives[sidecar.name], target=after[sidecar.name];
+          if (journal.at(-1)?.actionId!==actionId || owner.present!==target.present
+            || stableJson(sidecar.payload(rows))!==stableJson(target.payload)) throw new Error('owned_'+sidecar.name+'_readback_unverified');
         }
         if (verified.sourceDrift || !verified.journal.some(row=>stableJson(row)===stableJson(receipt))
           || stableJson(after.databases)!==stableJson(await captureRollbackDatabases())
@@ -23912,7 +24064,7 @@
   function detachedRestoreReceipt(payload, checksum) {
     return JSON.stringify({checksum,generation:payload.generation,revision:payload.revision,
       ...(payload.authority?.handoffVersion===3 ? {evidenceVersion:1} : {}),
-      ...(payload.todayAuthority ? {todayAuthority:1} : {})});
+      ...Object.fromEntries(OWNED_SIDECARS.filter(sidecar=>payload[sidecarArchive(sidecar)]).map(sidecar=>[sidecarArchive(sidecar),1]))});
   }
 
   function rollbackTaskProtection(payload) {
@@ -24041,18 +24193,32 @@
     const original=verifyOwnedSnapshot(fixture,meta,rows,payload.receipts,completionRows);
     if (meta.mode!=='owned' || meta.revision!==payload.revision || meta.generation!==payload.generation
       || stableJson(original.completionRewards)!==stableJson(payload.completions)) throw new Error('collection_handoff_source_unverified');
-    const todayKey=core.ISOLATED_TODAY_LIST_KEY, savedToday=payload.todayAuthority;
-    if (Boolean(savedToday)!==Boolean(fixture.todayCollection) || (savedToday && !verifyOwnedToday(fixture,original,
-      savedToday.journal,savedToday.owner,savedToday.rows,new Map(payload.currentLegacySource).get(todayKey) ?? null)))
-      throw new Error('owned_today_checkpoint_unverified');
+    const sidecars=sidecarsFor(fixture), sources=new Map(payload.currentLegacySource), sidecarSources=new Map();
+    for (const sidecar of OWNED_SIDECARS) {
+      const archive=payload[sidecarArchive(sidecar)];
+      if (Boolean(archive)!==sidecars.includes(sidecar)) throw new Error('owned_'+sidecar.name+'_checkpoint_unverified');
+      if (archive) sidecarSources.set(sidecar,verifySidecarArchive(sidecar,archive,fixture,original,sources.get(sidecar.key) ?? null));
+    }
     const checkpointShadow=core.isolatedTaskCollectionShadow(payload.snapshot,meta.collection.legacyDeletes);
     const prepared=JSON.stringify({...fixture,detachedReadmission:true,phase:'prepared'});
     const sealed=JSON.stringify({...fixture,detachedReadmission:true,phase:'sealed'});
     const hold=JSON.stringify({active:true,retainUntilManualRecovery:true,isolatedCollectionRollback:true,token:actionId});
     return global.navigator.locks.request(OWNED_COMPLETION_ROLLBACK,async()=>{
       const storage=global.localStorage;
-      const todayRaw=fixture.todayCollection ? storage.getItem(todayKey) : null;
-      const todayPayload=fixture.todayCollection ? core.parseIsolatedTodayList(todayRaw) : null;
+      const nextSidecars=new Map(sidecars.map(sidecar=>{
+        const raw=storage.getItem(sidecar.key), data=sidecar.parse(raw);
+        const archived=sidecarSources.get(sidecar);
+        const retired=new Set();
+        if (sidecar.forbidIdReuse) {
+          const frozenIds=new Set(archived.rows.map(row=>row.id)), ids=new Set(sidecar.rows(data).map(row=>row.id));
+          for (const id of archived.retired) if (!frozenIds.has(id)) {
+            if (ids.has(id)) throw new Error('owned_projects_retired_id');
+            retired.add(id);
+          }
+          for (const id of frozenIds) if (!ids.has(id)) retired.add(id);
+        }
+        return [sidecar,{raw,data,retired:[...retired].sort()}];
+      }));
       const marker=storage.getItem(OWNED_TASK_FIXTURE);
       const lock=storage.getItem(ROLLBACK_HOLD);
       const done=marker===sealed && lock===null;
@@ -24120,23 +24286,23 @@
       }
       const db=await openOwnedDatabase(!done);
       try {
-        const stores=fixture.todayCollection ? OWNED_TODAY_STORES : OWNED_TASK_STORES;
-        const tx=db.transaction(stores,done ? 'readonly' : 'readwrite',done ? undefined : {durability:'strict'});
+        const tx=db.transaction(sidecarStores(sidecars),done ? 'readonly' : 'readwrite',done ? undefined : {durability:'strict'});
         const destinationFixture=JSON.parse(sealed);
         const receiptId='isolated-collection-recovery:'+intent.actionId;
-        const readRecords=fixture.todayCollection ? withOwnedToday : withOwnedRecords;
-        const result=await readRecords(tx,(existing,tasks,receipts,rewards,todayOwner,todayRows)=>{
-          if (fixture.todayCollection && storage.getItem(todayKey)!==todayRaw) throw new Error('owned_today_source_changed');
+        const result=await withOwnedRecords(tx,(existing,tasks,receipts,rewards,...values)=>{
+          for (const [sidecar,{raw}] of nextSidecars) if (storage.getItem(sidecar.key)!==raw)
+            throw new Error('owned_'+sidecar.name+'_source_changed');
           if (ownedTaskSourceConflict(nextMeta)) throw new Error('collection_handoff_destination_changed');
           if (existing) {
             const current=verifyOwnedSnapshot(destinationFixture,existing,tasks,receipts,rewards);
             const receipt=current.journal.find(row=>row.id===receiptId);
             if (current.sourceDrift || stableJson(receipt?.intent)!==stableJson(intent)) throw new Error('collection_handoff_destination_changed');
-            if (fixture.todayCollection && !verifyOwnedToday(destinationFixture,current,receipts,todayOwner,todayRows,todayRaw))
-              throw new Error('owned_today_not_admitted');
+            sidecarValues(sidecars,values,(sidecar,owner,records)=>sidecarProof(sidecar,destinationFixture,current,receipts,owner,records,
+              nextSidecars.get(sidecar).raw));
             return receipt;
           }
-          if (done || storage.getItem(ROLLBACK_HOLD)!==hold || tasks.length || receipts.length || rewards.length)
+          if (done || storage.getItem(ROLLBACK_HOLD)!==hold || tasks.length || receipts.length || rewards.length
+            || values.some((value,index)=>index%2 ? value.length : Boolean(value)))
             throw new Error('collection_handoff_destination_changed');
           const receipt=collectionRecoveryReceipt(intent,effect,nowIso());
           const changes=new Map(effect.changes.map(change=>[change.id,change.after]));
@@ -24148,15 +24314,15 @@
           for (const row of original.rewardLedger.rows.values()) tx.objectStore('completions').add(row);
           for (const row of [...payload.receipts,receipt]) tx.objectStore('mutations').add(row);
           tx.objectStore('meta').add({...nextMeta,generation:receipt.nextGeneration,revision:receipt.revision});
-          if (fixture.todayCollection) writeOwnedToday(tx,destinationFixture,receipt.nextGeneration,null,todayPayload,todayRaw,
-            actionId,'admit',null,todayRaw!==null);
+          for (const [sidecar,{raw,data,retired}] of nextSidecars) writeOwnedSidecar(sidecar,tx,destinationFixture,receipt.nextGeneration,null,
+            data,raw,actionId,'admit',null,raw!==null,retired);
           return receipt;
-        });
+        },sidecarReads(tx,sidecars));
         const verified=await withOwnedRecords(db.transaction(OWNED_TASK_STORES,'readonly'),
           (...args)=>verifyOwnedSnapshot(destinationFixture,...args));
         if (verified.sourceDrift || !verified.journal.some(row=>stableJson(row)===stableJson(result))
           || (!done && storage.getItem(ROLLBACK_HOLD)!==hold)) throw new Error('collection_handoff_readback_unverified');
-        if (fixture.todayCollection) await inspectOwnedTodayDb(db,destinationFixture,verified);
+        await inspectOwnedSidecars(db,destinationFixture,verified);
         if (!done) {
           storage.setItem(OWNED_TASK_SCORING,fixture.id);
           storage.setItem(OWNED_TASK_FIXTURE,sealed);
@@ -24186,18 +24352,22 @@
       if (payload.taskCollectionVersion!==undefined && payload.taskCollectionVersion!==1)
         throw new Error('rollback_detached_checkpoint_unverified');
       const collection=payload.taskCollectionVersion===1;
-      if (payload.todayAuthority) await verifyIsolatedCollectionPackage(checkpoint);
+      const archivedSidecars=OWNED_SIDECARS.filter(sidecar=>payload[sidecarArchive(sidecar)]);
+      if (archivedSidecars.length) await verifyIsolatedCollectionPackage(checkpoint);
       const priorHandoff=payload.authority?.meta?.detachedHandoff;
       const archivedKeys=[OWNED_COLLECTION_RESTORE_RECEIPT,OWNED_COLLECTION_ROLLBACK_JOURNAL,OWNED_COLLECTION_DESTINATION,
         core.ISOLATED_ROLLBACK_TOMBSTONES_KEY];
       const archive=priorHandoff ? payload.currentLegacySource.filter(([key])=>archivedKeys.includes(key)) : [];
       const entries=payload.currentLegacySource.filter(([key])=>key!==OWNED_TASK_SCORING
         && key!==core.ISOLATED_PROFILE_GENERATION_KEY
-        && (!payload.todayAuthority || key!==core.ISOLATED_TODAY_LIST_KEY)
+        && !archivedSidecars.some(sidecar=>key===sidecar.key)
         && (!collection || key!==OWNED_COLLECTION_JOURNAL) && (!priorHandoff || !archivedKeys.includes(key)))
         .map(([key,value])=>[key,key===core.STORAGE_KEY ? payload.raw
           : key===core.ISOLATED_TODAY_LIST_KEY ? (payload.todayAfterTrash ?? value) : value]);
-      if (payload.todayAuthority?.owner.present) entries.push([core.ISOLATED_TODAY_LIST_KEY,payload.todayAfterTrash]);
+      for (const sidecar of archivedSidecars) {
+        const {owner,rows}=payload[sidecarArchive(sidecar)];
+        if (owner.present) entries.push([sidecar.key,sidecar===OWNED_TODAY ? payload.todayAfterTrash : JSON.stringify(sidecar.payload(rows))]);
+      }
       if (archive.length) {
         const key='taskpoints_isolated_collection_earlier_handoff:'+priorHandoff.checksum;
         if (entries.some(([other])=>other===key)) throw new Error('rollback_collection_archive_key_collision');
@@ -24392,12 +24562,13 @@
     initializeIsolatedTaskCollection,
     readIsolatedOwnedTasks,
     readIsolatedTaskScoring,
-    async readIsolatedTodayCollection() {
-      const {payload,basis,owner}=await accessIsolatedToday(null,undefined,undefined,true);
-      return {payload,basis,present:owner.present};
-    },
+    readIsolatedTodayCollection:()=>readIsolatedSidecar(OWNED_TODAY),
     commitIsolatedTodayCollection,
+    readIsolatedProjectsCollection:()=>readIsolatedSidecar(OWNED_PROJECTS),
+    commitIsolatedProjectsCollection,
     editDetachedTodayCollection,
+    editDetachedProjectsCollection,
+    readDetachedProjectsCollection,
     inspectIsolatedStandaloneMetric,
     prepareIsolatedStandaloneCorrection,
     prepareIsolatedSleepCorrection,

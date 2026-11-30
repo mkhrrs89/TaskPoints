@@ -35,7 +35,7 @@ before(async()=>{
       const resolved=path.resolve(root,file);
       const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png','.svg':'image/svg+xml','.json':'application/json'}[path.extname(file)];
       if(!mime||!resolved.startsWith(root+path.sep)||file.startsWith('experiments/'))throw Error('Outside experiment');
-      const homeBundle=file==='scoring_core.js'&&['index.html','inbox.html','today.html','game.html','matchups.html','week.html','trash.html','archive.html','log.html','settings.html'].some(page=>new URL(req.headers.referer||'http://localhost').pathname===prefix+page);
+      const homeBundle=file==='scoring_core.js'&&['index.html','inbox.html','today.html','game.html','matchups.html','week.html','trash.html','archive.html','log.html','settings.html','projects.html'].some(page=>new URL(req.headers.referer||'http://localhost').pathname===prefix+page);
       const content=homeBundle?bundle:fs.readFileSync(resolved);
       res.writeHead(200,{'Content-Type':mime,'Cache-Control':'no-store'});
       res.end(content);
@@ -7565,9 +7565,9 @@ test('V2 standalone concurrent legacy admissions keep one independent calorie en
 
 const collectionFixtureKey='taskpoints_isolated_task_fixture_v1';
 const collectionJournalKey='taskpoints_pending_task_mutations_v1';
-async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false,todaySeed}={}) {
+async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false,todaySeed,projectsSeed}={}) {
   const result=await fixture(t,context);
-  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey,todaySeed})=>{
+  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey,todaySeed,projectsSeed})=>{
     const core=TaskPointsCore,snapshot=core.readTaskPointsStoredState();
     const reward=(id,taskId,title,points,completedAtISO='2026-11-16T17:00:00.000Z')=>
       ({id,taskId,title,points,completedAtISO,unknownReward:{keep:id}});
@@ -7616,6 +7616,7 @@ async function stageTaskCollection(t,context,{large=false,withMatchups=false,res
       for (const key of ['gameHistory','matchups','goldLedger','players','schedule','opponentDripSchedules']) snapshot[key]=[];
       snapshot.goldEconomy=null;
     }
+    if (projectsSeed) snapshot.tasks[0].projectId='project-a';
     core.writeTaskPointsStoredState(snapshot);
     const bravo=snapshot.tasks.find(row=>row.id==='bravo');
     const journal={schemaVersion:1,tasks:[{...bravo,title:'Synthetic Bravo from pending journal',points:7.25}],
@@ -7629,10 +7630,15 @@ async function stageTaskCollection(t,context,{large=false,withMatchups=false,res
       fixture.todayCollection=true;
       if (todaySeed!==null) localStorage.setItem('taskpoints_today_view_v1',JSON.stringify(todaySeed));
     }
+    if (projectsSeed!==undefined) {
+      fixture.projectsCollection=true;
+      if (projectsSeed===null) localStorage.removeItem('tp_projects_v1');
+      else localStorage.setItem('tp_projects_v1',JSON.stringify(projectsSeed));
+    }
     localStorage.setItem('taskpoints_isolated_task_scoring_read_v1',fixture.id);
     localStorage.setItem(marker,JSON.stringify(fixture));
     return {fixture,journal};
-  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey,todaySeed});
+  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey,todaySeed,projectsSeed});
   return {...result,...seed};
 }
 const admitCollection=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.initializeIsolatedTaskCollection());
@@ -9681,4 +9687,314 @@ test('M03 refuses incomplete day-row evidence without replacing the legacy sourc
   });
   await assert.rejects(readToday(page),/owned_today_rows_unverified/);
   assert.equal(await page.evaluate(key=>localStorage.getItem(key),todayOwnerKey),before);
+});
+
+const projectsSeed=[
+  {id:'project-b',name:'Synthetic Beta',category:'Synthetic',done:65,notes:'Beta notes',createdAt:120,updatedAt:250,
+    subtasks:[],unknown:{preserve:[1,null]}},
+  {id:'project-a',name:'Synthetic Alpha Project',category:'Synthetic Related',done:10,notes:'Alpha notes',
+    createdAt:100,updatedAt:200,taskIds:['alpha'],unknown:{preserve:true},subtasks:[
+      {id:'sub-a',text:'Keep me',done:true,metadata:{ref:'alpha'}},{id:'sub-b',text:'Move me',done:false}]}
+];
+const readProjects=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedProjectsCollection());
+const projectControl=(page,action,id)=>page.locator('[data-action="'+action+'"][data-id="'+id+'"]');
+async function editProject(page,id){
+  await projectControl(page,'edit',id).click();
+  await page.locator('#modal.show').waitFor();
+}
+async function saveProjectModal(page){
+  await page.locator('#saveBtn').click();
+  await page.locator('#modal').waitFor({state:'hidden'});
+}
+async function addProject(page,name){
+  await page.locator('#addProjectBtn').click();
+  await page.locator('#projName').fill(name);
+  await saveProjectModal(page);
+}
+const projectOf=(proof,id)=>proof.payload.find(project=>project.id===id);
+
+test('M04 real Projects controls own the collection and preserve order, Project links, Today and Task state through restart',async t=>{
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,todaySeed:m03TodaySeed(),projectsSeed});
+  await admitCollection(page);
+  await page.reload();
+  await waitCollectionHome(page);
+  const projects=await openScoringPage(context,'projects.html'),peer=await openScoringPage(context,'projects.html');
+  await projectControl(projects,'edit','project-a').waitFor();
+  await projectControl(peer,'edit','project-a').waitFor();
+  assert.deepEqual((await readProjects(projects)).payload,projectsSeed);
+  const todayBefore=await readToday(page);
+  const tasksBefore=(await owned(page)).tasks;
+  await editProject(projects,'project-a');
+  await projects.locator('#projName').fill('Synthetic Renamed Project');
+  await projects.locator('#projCategory').fill('Changed Category');
+  await projects.locator('#projSubtasks').fill('Move me\nKeep me\nNew modal line');
+  await saveProjectModal(projects);
+  await peer.getByText('Synthetic Renamed Project',{exact:true}).waitFor();
+  const edited=projectOf(await readProjects(projects),'project-a');
+  assert.equal(edited.createdAt,100);
+  assert.deepEqual(edited.taskIds,['alpha']);
+  assert.deepEqual(edited.unknown,{preserve:true});
+  assert.deepEqual(edited.subtasks.slice(0,2),[projectsSeed[1].subtasks[1],projectsSeed[1].subtasks[0]]);
+  assert.equal(edited.subtasks[2].text,'New modal line');
+  await projectControl(projects,'bump','project-a').filter({hasText:'+10'}).click();
+  await projects.waitForFunction(()=>state.projects.find(p=>p.id==='project-a')?.done===20);
+  const input=projectControl(projects,'setInput','project-a');
+  await input.fill('46');
+  await input.press('Tab');
+  await projects.waitForFunction(()=>state.projects.find(p=>p.id==='project-a')?.done===46);
+  await projectControl(projects,'toggle','project-a').click();
+  const note=projectControl(projects,'notes','project-a');
+  await note.fill('Synthetic Project note on blur');
+  await note.press('Tab');
+  await projects.waitForFunction(()=>state.projects.find(p=>p.id==='project-a')?.notes==='Synthetic Project note on blur');
+  const sub=projectControl(projects,'editSubText','project-a').and(projects.locator('[data-subid="sub-b"]'));
+  await sub.fill('First proven edit');
+  await sub.fill('Final proven edit');
+  await sub.press('Tab');
+  await projects.waitForFunction(()=>state.projects.find(p=>p.id==='project-a')?.subtasks.find(s=>s.id==='sub-b')?.text==='Final proven edit');
+  const checkbox=projectControl(projects,'toggleSub','project-a').and(projects.locator('[data-subid="sub-b"]'));
+  await checkbox.click();
+  await projects.waitForFunction(()=>state.projects.find(p=>p.id==='project-a')?.subtasks.find(s=>s.id==='sub-b')?.done);
+  await projectControl(projects,'newSubText','project-a').fill('Added inline');
+  await projectControl(projects,'addSub','project-a').click();
+  await projects.waitForFunction(()=>state.projects.find(p=>p.id==='project-a')?.subtasks.some(s=>s.text==='Added inline'));
+  const added=projectOf(await readProjects(projects),'project-a').subtasks.find(s=>s.text==='Added inline');
+  await projectControl(projects,'delSub','project-a').and(projects.locator('[data-subid="'+added.id+'"]')).click();
+  await projects.waitForFunction(id=>!state.projects.find(p=>p.id==='project-a')?.subtasks.some(s=>s.id===id),added.id);
+  await addProject(projects,'Synthetic Duplicate Name');
+  await addProject(projects,'Synthetic Duplicate Name');
+  const preDelete=await readProjects(projects);
+  const duplicates=preDelete.payload.filter(p=>p.name==='Synthetic Duplicate Name');
+  assert.equal(new Set(duplicates.map(p=>p.id)).size,2);
+  await editProject(projects,duplicates[0].id);
+  allowRecoveryDialogs(projects);
+  await projects.locator('#deleteBtn').click();
+  await projects.locator('#modal').waitFor({state:'hidden'});
+  const saved=await readProjects(projects);
+  assert.deepEqual(saved.payload.map(p=>p.id),[duplicates[1].id,'project-b','project-a']);
+  await projects.locator('#sortSelect').selectOption('name_asc');
+  assert.deepEqual(await readProjects(projects),saved,'view sort leaves stored order alone');
+  await assert.rejects(projects.evaluate(()=>localStorage.setItem('tp_projects_v1','[]')),/verified detached rollback/);
+  assert.equal(await projects.evaluate(()=>localStorage.getItem('tp_projects_v1')),JSON.stringify(projectsSeed));
+  assert.deepEqual(await readToday(page),todayBefore);
+  assert.deepEqual((await owned(page)).tasks,tasksBefore);
+  const afterRestart=await openScoringPage(await profile.restart(),'projects.html');
+  await afterRestart.getByText('Synthetic Renamed Project',{exact:true}).waitFor();
+  assert.deepEqual(await readProjects(afterRestart),saved);
+  allowRecoveryDialogs(afterRestart);
+  await projectControl(afterRestart,'toggle','project-a').click();
+  await projectControl(afterRestart,'delete','project-a').click();
+  await projectControl(afterRestart,'edit','project-a').waitFor({state:'detached'});
+  assert.equal(projectOf(await readProjects(afterRestart),'project-a'),undefined);
+  const restartedHome=await openScoringPage(afterRestart.context(),'index.html');
+  assert.deepEqual((await owned(restartedHome)).tasks,tasksBefore,'deleting a Project preserves its linked Task and metadata');
+  await afterRestart.goto(origin+prefix+'today.html');
+  assert.deepEqual((await readToday(afterRestart)).payload,todayBefore.payload);
+});
+
+function appendProject(page,basis,request,row){
+  return page.evaluate(([basis,request,row])=>TaskPointsStateRuntimeV2.commitIsolatedProjectsCollection(
+    projects=>projects.unshift(row),basis,request),[basis,request,row]);
+}
+const projectRequest=(page,row)=>page.evaluate(row=>({id:crypto.randomUUID(),action:['create',row]}),row);
+
+test('M04 competing Projects tabs refuse stale modal edits, abort quota writes and verify exact retries after restart',async t=>{
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,projectsSeed});
+  await admitCollection(page);
+  const left=await openScoringPage(context,'projects.html'),right=await openScoringPage(context,'projects.html');
+  await editProject(left,'project-a');
+  await editProject(right,'project-a');
+  await left.locator('#projName').fill('Synthetic winner');
+  await saveProjectModal(left);
+  const alerts=[];
+  allowRecoveryDialogs(right,alerts);
+  await right.locator('#projNotes').fill('Synthetic uncommitted stale draft');
+  await right.locator('#saveBtn').click();
+  await right.waitForFunction(()=>document.querySelector('#saveBtn').disabled===false);
+  assert.ok(alerts.some(value=>value.includes('could not be verified')),alerts.join('\n'));
+  assert.equal(await right.locator('#projNotes').inputValue(),'Synthetic uncommitted stale draft');
+  assert.equal(projectOf(await readProjects(left),'project-a').notes,'Alpha notes');
+  const basis=(await readProjects(left)).basis;
+  const row={id:'new-proof',name:'Synthetic lost response'};
+  const request=await projectRequest(left,row);
+  await left.evaluate(()=>{
+    const add=IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add=function(row){
+      if (row?.type==='isolated-projects-change') throw new DOMException('Synthetic Projects quota','QuotaExceededError');
+      return add.apply(this,arguments);
+    };
+    window.restoreProjectsAdd=()=>{IDBObjectStore.prototype.add=add;};
+  });
+  await assert.rejects(appendProject(left,basis,request,row),/Synthetic Projects quota/);
+  assert.deepEqual((await readProjects(left)).basis,basis);
+  assert.equal(projectOf(await readProjects(left),row.id),undefined);
+  await left.evaluate(()=>restoreProjectsAdd());
+  await left.evaluate(([basis,request,row])=>{window.lostProjectsResponse=TaskPointsStateRuntimeV2.commitIsolatedProjectsCollection(
+    projects=>projects.unshift(row),basis,request);},[basis,request,row]);
+  await right.waitForFunction(id=>state.projects.some(row=>row.id===id),row.id);
+  const restarted=await openScoringPage(await profile.restart(),'projects.html');
+  const result=await appendProject(restarted,basis,request,row);
+  assert.equal(result.receipt.actionId,request.id);
+  assert.equal(result.payload.filter(p=>p.id===row.id).length,1);
+  await assert.rejects(appendProject(restarted,basis,{...request,action:['different']},row),/owned_projects_action_conflict/);
+  const latest=(await readProjects(restarted)).basis;
+  await restarted.evaluate(([basis,id])=>TaskPointsStateRuntimeV2.commitIsolatedProjectsCollection(
+    projects=>projects.splice(projects.findIndex(p=>p.id===id),1),basis,{id:crypto.randomUUID(),action:['delete',id]}),[latest,row.id]);
+  await assert.rejects(appendProject(restarted,(await readProjects(restarted)).basis,await projectRequest(restarted,row),row),/owned_projects_retired_id/);
+});
+
+test('M04 full-profile JSON and ZIP, native backup and Reset All carry Projects with Today and recover after interruption',async t=>{
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,todaySeed:m03TodaySeed(),projectsSeed});
+  await admitCollection(page);
+  await page.reload();
+  await waitCollectionHome(page);
+  const projects=await openScoringPage(context,'projects.html');
+  await projects.setViewportSize({width:390,height:844});
+  await projectControl(projects,'edit','project-a').waitFor();
+  await addProject(projects,'Synthetic archived Project');
+  const saved=await readProjects(projects);
+  const today=await readToday(page);
+  await settleRollbackSourceMirror(page);
+  const exportReports=[];
+  allowRecoveryDialogs(projects,exportReports);
+  const exportControl=projects.locator('[data-export-button]');
+  await exportControl.waitFor();
+  const fromProjects=await readCollectionDownload(projects,exportControl)
+    .catch(error=>assert.fail([error.message,...exportReports].join('\n')));
+  assert.deepEqual(fromProjects.snapshot.projects,saved.payload);
+  assert.ok(fromProjects.projectsAuthority);
+  const loader=await rollbackLoader(context);
+  await loader.evaluate(()=>{
+    const core=TaskPointsCore;
+    const state=core.parseTaskPointsStorageJson(localStorage.getItem(core.STORAGE_KEY));
+    localStorage.setItem('taskpoints_backup_latest',JSON.stringify({timestamp:new Date().toISOString(),reason:'M04 synthetic rolling',
+      storageKey:core.STORAGE_KEY,summary:{tasks:state.tasks.length,completions:state.completions.length},state}));
+  });
+  assert.equal((await loader.evaluate(()=>TaskPointsStateRuntimeV2.captureIsolatedNativeProfileBackup('rolling:latest'))).verified,true);
+  const backup=await loader.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedNativeProfileBackup('rolling:latest'));
+  assert.equal(backup.nativeSource.kind,'rolling');
+  assert.deepEqual(backup.snapshot.projects,saved.payload);
+  assert.equal(backup.projectsAuthority.rows.length,3);
+  assert.ok(backup.todayAuthority);
+  await addProject(projects,'Synthetic Project after archive');
+  const stale=(await readProjects(projects)).basis;
+  const action=await loader.evaluate(checksum=>TaskPointsStateRuntimeV2.startIsolatedNativeProfileRecovery('rolling:latest',checksum),backup.checksum);
+  await loader.evaluate(()=>{
+    const add=IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add=function(row){
+      if (row?.type==='isolated-projects-change') throw new DOMException('Interrupted Projects transition','QuotaExceededError');
+      return add.apply(this,arguments);
+    };
+  });
+  await assert.rejects(fullProfileResume(loader,action),/Interrupted Projects transition/);
+  await assert.rejects(readProjects(projects),/recover/);
+  const resumedContext=await profile.restart();
+  const reopened=await rollbackLoader(resumedContext);
+  assert.equal((await fullProfileResume(reopened,action)).confirmedDurable,true);
+  assert.equal((await fullProfileResume(reopened,action)).replayed,true);
+  const restored=await openScoringPage(resumedContext,'projects.html');
+  await restored.getByText('Synthetic archived Project',{exact:true}).waitFor();
+  assert.deepEqual((await readProjects(restored)).payload,saved.payload);
+  assert.notEqual((await readProjects(restored)).basis.generation,stale.generation);
+  assert.deepEqual(await profileImage(reopened),[0,17,254,255]);
+  const freshHome=await openScoringPage(resumedContext,'index.html');
+  assert.deepEqual((await readToday(freshHome)).payload,today.payload);
+  await settleRollbackSourceMirror(freshHome);
+  const json=await freshHome.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(false,true));
+  assert.deepEqual(json.expected.projects,saved.payload);
+  const zip=await freshHome.evaluate(async backup=>Array.from(new Uint8Array(await (await buildZipBlobFallback([
+    {path:'checkpoint.json',blob:new Blob([JSON.stringify(backup)])}
+  ])).arrayBuffer())),json);
+  await addProject(restored,'Synthetic ZIP import removes this');
+  const settings=await openScoringPage(resumedContext,'settings.html');
+  allowRecoveryDialogs(settings);
+  await settings.locator('#settingsImportInput').setInputFiles({name:'checkpoint.zip',mimeType:'application/zip',buffer:Buffer.from(zip)});
+  await settings.waitForURL(/rollback\.html\?profile=/);
+  await fullProfileStatus(settings).getByText('Full profile verified.').waitFor();
+  await restored.getByText('Synthetic ZIP import removes this',{exact:true}).waitFor({state:'hidden'});
+  assert.deepEqual((await readProjects(restored)).payload,saved.payload);
+  const jsonHome=await openScoringPage(resumedContext,'index.html');
+  await settleRollbackSourceMirror(jsonHome);
+  const secondJson=await jsonHome.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(false,true));
+  await assert.rejects(fullProfileWrite(restored,'restore-full-profile',secondJson),/profile_recovery_request_stale/);
+  const jsonProjects=await openScoringPage(resumedContext,'projects.html');
+  await jsonProjects.setViewportSize({width:390,height:844});
+  await addProject(jsonProjects,'Synthetic JSON import removes this');
+  const importReports=[];
+  allowRecoveryDialogs(jsonProjects,importReports);
+  await jsonProjects.locator('[data-import-input]').setInputFiles({name:'checkpoint.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(secondJson))});
+  await jsonProjects.waitForURL(/rollback\.html\?profile=/)
+    .catch(error=>assert.fail([error.message,...importReports].join('\n')));
+  await fullProfileStatus(jsonProjects).getByText('Full profile verified.').waitFor();
+  const afterJson=await openScoringPage(resumedContext,'projects.html');
+  assert.deepEqual((await readProjects(afterJson)).payload,saved.payload);
+  const finalHome=await openScoringPage(resumedContext,'index.html');
+  const reset=await fullProfileWrite(finalHome,'reset-full-profile');
+  assert.equal((await fullProfileResume(settings,reset)).confirmedDurable,true);
+  assert.deepEqual((await readProjects(afterJson)).payload,[]);
+  assert.equal((await readProjects(afterJson)).present,false);
+  assert.equal((await readToday(finalHome)).present,false);
+});
+
+test('M04 frozen detached V1 Projects changes survive authorized readmission and preserve deletion lineage',async t=>{
+  const third={id:'project-c',name:'Synthetic deletable during V1'};
+  const {page,context}=await stageTaskCollection(t,undefined,{resettable:true,projectsSeed:[...projectsSeed,third]});
+  await admitCollection(page);
+  await page.reload();
+  await waitCollectionHome(page);
+  const projects=await openScoringPage(context,'projects.html');
+  await projectControl(projects,'edit','project-a').waitFor();
+  await editProject(projects,'project-b');
+  allowRecoveryDialogs(projects);
+  await projects.locator('#deleteBtn').click();
+  await projects.locator('#modal').waitFor({state:'hidden'});
+  await settleRollbackSourceMirror(page);
+  const checkpoint=await page.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));
+  const destination=await completionProfile(t);
+  await configureContext(destination.context);
+  const loader=await rollbackLoader(destination.context);
+  await restoreCompletionCheckpoint(loader,checkpoint);
+  const legacy=await openScoringPage(destination.context,'projects.html');
+  await editProject(legacy,'project-a');
+  await legacy.locator('#projNotes').fill('Synthetic detached V1 changes');
+  await legacy.locator('#projSubtasks').fill('Move me\nKeep me');
+  await saveProjectModal(legacy);
+  await addProject(legacy,'Synthetic detached V1 creation');
+  allowRecoveryDialogs(legacy);
+  await editProject(legacy,third.id);
+  await legacy.locator('#deleteBtn').click();
+  await legacy.locator('#modal').waitFor({state:'hidden'});
+  const expected=await legacy.evaluate(()=>JSON.parse(localStorage.getItem('tp_projects_v1')));
+  const code=await loader.evaluate(checkpoint=>TaskPointsStateRuntimeV2.getIsolatedCollectionDestination(checkpoint),checkpoint);
+  const grant=await page.evaluate(code=>TaskPointsStateRuntimeV2.authorizeIsolatedCollectionDestination(code),code);
+  const readmit=loader=>loader.evaluate(([checkpoint,grant])=>TaskPointsStateRuntimeV2.readmitIsolatedDetachedCollection(checkpoint,grant),[checkpoint,grant]);
+  assert.equal((await readmit(loader)).confirmedDurable,true);
+  assert.equal((await readmit(loader)).confirmedDurable,true);
+  const revived=await openScoringPage(await destination.restart(),'projects.html');
+  await revived.getByText('Synthetic detached V1 creation',{exact:true}).waitFor();
+  const read=await readProjects(revived);
+  assert.deepEqual(read.payload,expected);
+  assert.deepEqual(projectOf(read,'project-a').subtasks,projectsSeed[1].subtasks.slice().reverse());
+  assert.deepEqual(await profileImage(revived),[0,17,254,255]);
+  await assert.rejects(appendProject(revived,read.basis,await projectRequest(revived,projectsSeed[0]),projectsSeed[0]),/owned_projects_retired_id/);
+  await assert.rejects(appendProject(revived,read.basis,await projectRequest(revived,third),third),/owned_projects_retired_id/);
+});
+
+test('M04 preserves malformed source and the ordinary V1 Projects controls retain their storage path',async t=>{
+  const malformed=[{id:'x',name:'Synthetic bad first'},{id:'x',name:'Synthetic duplicate ID'}];
+  const held=await stageTaskCollection(t,undefined,{resettable:true,projectsSeed:malformed});
+  await assert.rejects(admitCollection(held.page),/owned_projects_record_unverified/);
+  assert.equal(await held.page.evaluate(()=>localStorage.getItem('tp_projects_v1')),JSON.stringify(malformed));
+  const control=await fixture(t);
+  const projects=await openScoringPage(control.context,'projects.html');
+  await addProject(projects,'Synthetic ordinary V1 Project');
+  await projects.reload();
+  await projects.getByText('Synthetic ordinary V1 Project',{exact:true}).waitFor();
+  const raw=await projects.evaluate(()=>JSON.parse(localStorage.getItem('tp_projects_v1')));
+  assert.equal(raw[0].name,'Synthetic ordinary V1 Project');
+  assert.equal(raw[1].unknown,'keep');
+  assert.equal(await projects.evaluate(()=>document.querySelector('#projectStorageStatus').hidden),true);
 });

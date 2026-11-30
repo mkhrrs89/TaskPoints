@@ -3325,8 +3325,12 @@ async function applyImportedStateFallback(rootOrPayload) {
   window.location.reload();
 }
 
+function readsOwnedProjectsOnThisPage() {
+  return /\/projects\.html$/.test(location.pathname) && document.documentElement.dataset.tpProjectsOwner==='v2';
+}
+
 async function importFileFallback(ev) {
-  if (window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.() && /\/(index|settings)\.html$/.test(location.pathname)) {
+  if (readsOwnedProjectsOnThisPage() || (window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.() && /\/(index|settings)\.html$/.test(location.pathname))) {
     return importCollectionRecoveryFile(ev);
   }
   if (window.TaskPointsCore?.isIsolatedCollectionRecoveryHeld?.()) {
@@ -3395,7 +3399,7 @@ async function importFileFallback(ev) {
 }
 
 function importPasteFallback() {
-  if (window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.() && /\/(index|settings)\.html$/.test(location.pathname)) {
+  if (readsOwnedProjectsOnThisPage() || (window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.() && /\/(index|settings)\.html$/.test(location.pathname))) {
     const text=prompt('Paste a verified TaskPoints collection package:');
     if (text) Promise.resolve().then(()=>runCollectionRecovery('restore-task-fields',JSON.parse(text)))
       .catch(error=>alert(`Collection recovery stopped. ${error.message}`));
@@ -3461,7 +3465,7 @@ function exportBackupWithImages() {
 
 async function downloadCollectionPackage(freeze, fullProfile = false) {
   try {
-    if (!/\/(index|settings)\.html$/.test(location.pathname)) throw new Error('Open Home or Settings to export the collection.');
+    if (!readsOwnedProjectsOnThisPage() && !/\/(index|settings)\.html$/.test(location.pathname)) throw new Error('Open Home or Settings to export the collection.');
     if (freeze && !confirm('Freeze Task editing in this synthetic profile and download a checkpoint for a fresh V1 profile?')) return;
     const runtime=window.TaskPointsStateRuntimeV2;
     const checkpoint=await runtime.prepareIsolatedTaskCollectionPackage(freeze,fullProfile);

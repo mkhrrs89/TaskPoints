@@ -1292,3 +1292,43 @@ one source-revision conflict during the verified-scoring rollback setup.
 All 19 Task component cases passed. The 1,760-test Main, Today, Gold, recovery
 and V2 contract run had 1,730 passes, the same 29 failures, and the same one
 TODO on the baseline and candidate.
+
+## M04 Projects collection acceptance
+
+Projects reuse the existing preview record shape `{id, legacyIndex, value}`
+and the Today receipt and profile recovery machinery. Admission verifies the
+whole supported list before sealing authority. Its V1 bytes are retained
+while V2 owns the list. Each change checks the current generation and
+revisions, commits the changed rows and receipt together, then reads them back.
+
+- [x] Inventory the Projects modal, quick progress controls, inline notes and
+  subtasks, both delete controls, display sort and filtering, and the shared
+  Home, Settings and toolbar backup routes.
+- [x] Preserve Project order, IDs, timestamps, unknown fields, link evidence,
+  and the existing behavior that deleting a Project leaves Tasks and rewards
+  intact. Unchanged subtask lines keep their IDs and metadata when reordered.
+- [x] Exercise the real controls, competing edits, exact receipt retry,
+  quota failure, reload, navigation, and Chromium restart.
+- [x] Download and reopen the verified full-profile JSON from the real
+  Projects toolbar at a mobile viewport. Restore through the Projects JSON
+  picker and the Settings ZIP picker. Carry Projects and Today together
+  through native rolling backup recovery, interruption, and Reset All.
+- [x] Refuse full-profile recovery from a tab opened before the last
+  generation change, before it can stage a new recovery plan.
+- [x] Restore to disposable V1, make supported Projects edits there,
+  and readmit them through the signed handoff. Keep deleted checkpoint IDs
+  retired.
+- [ ] Qualify the physical iPhone handoff, retirement of older clients,
+  and the complete cross-domain recovery rehearsal. Malformed or oversized
+  source collections and recovery files without verified Projects lineage
+  stay preserved for review. Other native backup formats use the shared
+  profile code and still need their Project-specific production qualification.
+
+M04 remains **Working**. M05 Notes can proceed in synthetic storage with the
+same revision and recovery boundary. The outstanding M02 and M03 safeguards
+continue to apply.
+
+The final Chromium run passed all 18 cases, including the five M04 cases.
+The same 13 existing cases passed on `03691f8c`. The broader 1,760-case
+comparison had 1,730 passes, the same 29 failures, and the same one TODO on
+both revisions.

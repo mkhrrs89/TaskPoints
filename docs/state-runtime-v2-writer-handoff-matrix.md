@@ -1118,3 +1118,19 @@ barriers above still apply.
 | Home flat Today cleanup and Settings Clear Today/Safe Storage Cleanup | The experiment routes through verified V2 Today reconciliation or an explicit V2 clear. Detached V1 uses the shared recovery lock for cooperating Today edits. |
 | Full-profile JSON/ZIP, Reset All, native checkpoints, and detached export/re-admission | The existing package and transition carry Today rows and receipt lineage. Registered in-place recovery uses the same generation transition. The V1 destination receives the compatible Today key, including its absence when absent. Older packages without Today ownership evidence and contradictory records are held for review. |
 | Direct legacy Today storage methods and older tabs | Participating Storage methods refuse changes while the Today owner is selected. A change to the frozen source is detected during verification. Browser-native assignment, old pages, and the physical iPhone handoff remain outside this guarantee. |
+
+## M04 synthetic Projects writer handoff
+
+The Projects page owns the separate `tp_projects_v1` list in V1. Its ordered
+records carry IDs, names, categories, progress, notes, timestamps, ordered
+subtasks, and any extra fields. No V1 code cascades a Project deletion into
+Tasks or reward history.
+
+| Route | Synthetic writer handoff |
+| --- | --- |
+| Projects Add, Edit, Save, and both Delete controls | Verified V2 transactions create, update, or retire Project IDs. A stale modal cannot update a changed or deleted Project. Identical names remain allowed. |
+| Quick progress buttons, numeric progress input, inline Notes, and subtask controls | The same receipt and revision checks cover increments, direct values, note blur, and subtask add, check, rename, and remove. Reordering lines in the modal preserves the IDs and metadata of unchanged subtasks. |
+| Project sort, search, and category filter | Display-only controls. The persisted Project array retains its order and the existing newest-first insertion rule. |
+| Projects toolbar, Home, and Settings import/export | The real mobile Projects toolbar exports verified full-profile JSON and accepts its JSON import. The Settings ZIP picker restores the same Project records. Authorized restore and Reset All advance the same generation as Tasks and Today. Stale tabs cannot stage a recovery plan, and legacy storage methods cannot replace the selected V2 list. |
+| Native backup and detached V1 | Native sealing carries Project rows and proof with the verified profile. The detached Projects page uses the existing rollback lock, and signed readmission admits supported edits, order, additions, and deletions. |
+| Older code and direct browser storage aliases | The frozen source check holds on unexpected raw changes. A browser-native property setter or an uncooperative old tab remains beyond the participating writer guard. |
