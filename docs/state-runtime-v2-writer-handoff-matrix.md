@@ -1150,3 +1150,19 @@ independent text writer.
 | Settings Notes Recovery and supported backup-history merges | Confirmed replace, append and supported JSON merge use verified Notes revisions. Independent history and Notes save separately, with partial results reported if the second save is refused. The recovery source remains available. |
 | Notes toolbar, full-profile imports, rolling backup recovery and Reset All | Packages carry the verified Notes bundle alongside Tasks, Today and Projects. Pending drafts must be resolved before profile recovery or export. Restore and reset use the shared generation transition. |
 | Detached V1, signed readmission and older clients | Detached V1 establishes both Notes flags before releasing the destination. Its editor writes the cache under the handoff lock, and readmission adopts it on verification. Old clients and browser-native storage aliases remain outside the participating writer guard. |
+
+## M06 synthetic Game writer handoff
+
+The demonstrated owner covers display preferences in a disposable loopback
+profile. The remaining routes continue through their existing V1 writers and
+the established scoring and recovery guards.
+
+| Route | Evidence and remaining work |
+| --- | --- |
+| Game sort, group-active switch and portrait or landscape gallery columns | All use the shared V2 sidecar transaction. The checked compatibility checkpoint preserves missing keys, exact strings and unknown Gallery fields. The ordinary V1 controls keep their existing isolated keys when opted out. |
+| Preference startup, peer refresh, and raw aliases | The Players page reads verified V2 preferences on startup and refreshes from the receipt after commit. Participating raw set and remove calls are refused. Uninstrumented old clients and browser-native aliases still need the controlled handoff. |
+| Profile JSON/ZIP, rolling backup, reset, rollback and signed readmission | Reuse the established generation and checkpoint transaction for the preference bundle. A detached V1 preference edit is readmitted by the signed successor. Game and image data remain in their existing profile and IndexedDB paths. |
+| Game and Player Profile Add, Edit, Delete, active toggle, ratings and PID | `game.html` and `player_profile.js` use player-journal and full-snapshot paths. Achievements can update player badges. Active roster changes can rebuild schedules. Preserve these relationships and pending patches under one owner before handing off the roster. |
+| Player and YOU upload, clear and crop | Images use the `taskpoints/images` IndexedDB store and references saved in the V1 snapshot. The existing upload can remove the previous bytes before the snapshot save completes. Stage and verify attachment bytes before retiring a live link. Generic transfer still preserves pre-existing images. |
+| Home and Game automatic schedule and simulation, Schedule, Season, Tournament, Matchups and Audit | These writers can change the schedule, drip plans, matchup results, game history, and current or archived Season records. Include ranking, automatic repairs and season rollovers. Synced Main recorded-NPC protection and verified Task scoring still apply. |
+| Explicit historical score edits, settled results, recovery and Gold | Score aliases and Game results can change alongside V1 Gold adjustments. The synchronized Main save and Gold protections remain in place. A verified archive can restore a reward that matches already-settled history. A changed historical settlement still needs a linked durable transition that preserves original ledger IDs and independently verifies both outcomes. |

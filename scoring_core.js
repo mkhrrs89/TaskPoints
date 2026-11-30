@@ -14,6 +14,7 @@
   const ISOLATED_PROFILE_GENERATION_KEY = 'taskpoints_isolated_profile_generation_v1';
   const TODAY_LIST_KEY = 'taskpoints_today_view_v1';
   const PROJECTS_STORAGE_KEY = 'tp_projects_v1';
+  const GAME_PREFERENCE_KEYS = ['taskpoints_gallery_columns','taskpoints_player_sort_mode','taskpoints_group_active_players'];
   const ISOLATED_PROFILE_HANDOFF_SOURCE_KEY = 'taskpoints_isolated_profile_handoff_source_v1';
   const ISOLATED_NATIVE_BACKUP_DATABASES = Object.freeze({
     secondary:'taskpoints_verified_secondary_v1',vault:'taskpoints_safety_vault_v1'
@@ -27,6 +28,7 @@
   let isolatedTodaySelected = false;
   let isolatedProjectsSelected = false;
   let isolatedNotesSelected = false;
+  let isolatedGamePreferencesSelected = false;
   let isolatedCollectionDeletedRewards = new Set();
 
   function rememberIsolatedCollection(raw) {
@@ -106,6 +108,20 @@
     } catch (_) { return false; }
   }
 
+  function usesIsolatedGamePreferences() {
+    if (!isolatedCompletionOrigin) return false;
+    try {
+      const fixture=JSON.parse(global.localStorage.getItem(ISOLATED_TASK_FIXTURE_KEY));
+      isolatedGamePreferencesSelected ||= fixture?.syntheticOnly===true && fixture.taskCollection===true
+        && fixture.gamePreferencesCollection===true;
+    } catch (_) { /* Retain the owner if an already-observed marker is damaged. */ }
+    return isolatedGamePreferencesSelected;
+  }
+
+  function isolatedGamePreferenceWriteBlocked(key) {
+    return !checkedProfileWrite && GAME_PREFERENCE_KEYS.includes(String(key)) && usesIsolatedGamePreferences();
+  }
+
   let checkedDetachedNotesWrite = false;
   function withDetachedNotesWrite(write) {
     if (!usesDetachedNotesCollection() || isolatedProfileWriteBlocked()) throw new Error('Detached Notes are unavailable.');
@@ -174,6 +190,7 @@
       if (this===storage && isolatedProfileWriteBlocked()) throw refused();
       if (this===storage && isolatedProjectsWriteBlocked(key)) throw refused();
       if (this===storage && isolatedNotesWriteBlocked(key)) throw refused();
+      if (this===storage && isolatedGamePreferenceWriteBlocked(key)) throw refused();
       if (this===storage && String(key)===TODAY_LIST_KEY && !checkedProfileWrite && usesIsolatedTodayCollection()) throw refused();
       if (this===storage && String(key)===STORAGE_KEY && isDetachedCollectionRecoveryPending()) throw refused();
       if (this===storage && String(key)===STORAGE_KEY && !checkedProfileWrite && !checkedCollectionWrite && isIsolatedTaskCollectionSelected(true)) {
@@ -187,7 +204,7 @@
       if (this===storage && (isolatedProfileWriteBlocked() || (!checkedProfileWrite && (
         (String(key)===STORAGE_KEY && isIsolatedCollectionRecoveryHeld())
         || (String(key)===TODAY_LIST_KEY && usesIsolatedTodayCollection()) || isolatedProjectsWriteBlocked(key)
-        || isolatedNotesWriteBlocked(key))))) throw refused();
+        || isolatedNotesWriteBlocked(key) || isolatedGamePreferenceWriteBlocked(key))))) throw refused();
       return removeItem.call(this,key);
     };
     prototype.clear=function collectionCheckedClear() {
@@ -12185,6 +12202,7 @@ return Number(cappedScore.toFixed(1));
     usesIsolatedProjectsCollection,
     usesDetachedProjectsCollection,
     usesIsolatedNotesCollection,
+    usesIsolatedGamePreferences,
     usesDetachedNotesCollection,
     withDetachedNotesWrite,
     withDetachedProjectsWrite,

@@ -6206,46 +6206,17 @@
     const generation=currentGeneration({create:false});
     if(!generation)return refuse('generation_unavailable');
     const epoch=darkMirrorModeEpoch;
-    const keys=[
-      'taskpoints_gallery_columns',
-      'taskpoints_player_sort_mode',
-      'taskpoints_group_active_players'
-    ];
+    const keys=GAME_PREFERENCE_KEYS;
     let inventory,raw;
     try{
       inventory=captureReadOnlyFullStorageInventory();
       raw=keys.map(key=>global.localStorage.getItem(key));
     }catch(_){return refuse('game_preferences_source_unreadable');}
+    let preferences;
+    try{preferences=projectGamePreferences(raw);}
+    catch(error){return refuse(error.message);}
+    const {portrait,landscape,sort,groupActive}=preferences;
     const [columnsRaw,sortRaw,groupRaw]=raw;
-    let portrait=2,landscape=3,sort='name-asc',groupActive=false;
-    if(columnsRaw!==null && columnsRaw!==''){
-      let parsed;
-      try{parsed=JSON.parse(columnsRaw);}
-      catch(_){return refuse('game_preferences_gallery_json_invalid');}
-      // The production reader may fall back to defaults here. V2 must not
-      // turn an unrecognized explicitly stored value into canonical data.
-      if(!parsed || typeof parsed!=='object' || Array.isArray(parsed)
-        || !Object.prototype.hasOwnProperty.call(parsed,'portrait')
-        || !Object.prototype.hasOwnProperty.call(parsed,'landscape')
-        || ![2,3].includes(parsed.portrait)
-        || ![3,4].includes(parsed.landscape))
-        return refuse('game_preferences_gallery_value_invalid');
-      portrait=parsed.portrait;
-      landscape=parsed.landscape;
-    }
-    if(sortRaw!==null && sortRaw!==''){
-      const modes=['name-asc','name-desc','pid-asc','pid-desc',
-        'avg-desc','overall-desc','ranking-asc','baseline-desc',
-        'created-desc','created-asc'];
-      if(!modes.includes(sortRaw))
-        return refuse('game_preferences_sort_invalid');
-      sort=sortRaw;
-    }
-    if(groupRaw!==null){
-      if(groupRaw!=='true'&&groupRaw!=='false')
-        return refuse('game_preferences_group_invalid');
-      groupActive=groupRaw==='true';
-    }
     const current=()=>isWalTestPreviewHost()&&isDarkEnabled()
       && epoch===darkMirrorModeEpoch
       && currentGeneration({create:false})===generation
@@ -6276,6 +6247,36 @@
       productionWritersFenced:false,readAuthority:'legacy_only',
       mutationAuthority:'legacy_only'
     };
+  }
+
+  function projectGamePreferences([columnsRaw,sortRaw,groupRaw]) {
+    let portrait=2,landscape=3,sort='name-asc',groupActive=false;
+    if(columnsRaw!==null && columnsRaw!==''){
+      let parsed;
+      try{parsed=JSON.parse(columnsRaw);}
+      catch(_){throw Error('game_preferences_gallery_json_invalid');}
+      // The production reader may fall back to defaults here. V2 must not
+      // turn an unrecognized explicitly stored value into canonical data.
+      if(!parsed || typeof parsed!=='object' || Array.isArray(parsed)
+        || !Object.prototype.hasOwnProperty.call(parsed,'portrait')
+        || !Object.prototype.hasOwnProperty.call(parsed,'landscape')
+        || ![2,3].includes(parsed.portrait)
+        || ![3,4].includes(parsed.landscape))
+        throw Error('game_preferences_gallery_value_invalid');
+      portrait=parsed.portrait;
+      landscape=parsed.landscape;
+    }
+    if(sortRaw!==null && sortRaw!==''){
+      if(!GAME_SORT_MODES.includes(sortRaw))
+        throw Error('game_preferences_sort_invalid');
+      sort=sortRaw;
+    }
+    if(groupRaw!==null){
+      if(groupRaw!=='true'&&groupRaw!=='false')
+        throw Error('game_preferences_group_invalid');
+      groupActive=groupRaw==='true';
+    }
+    return {portrait,landscape,sort,groupActive};
   }
 
 
@@ -6692,6 +6693,8 @@
     'youSecondaryColor'];
   const GAME_PREFERENCE_KEYS=['taskpoints_gallery_columns',
     'taskpoints_player_sort_mode','taskpoints_group_active_players'];
+  const GAME_SORT_MODES=['name-asc','name-desc','pid-asc','pid-desc',
+    'avg-desc','overall-desc','ranking-asc','baseline-desc','created-desc','created-asc'];
 
   function openGamePreviewDb(generation,epoch) {
     return new Promise((resolve,reject)=>{
@@ -21567,12 +21570,22 @@
     name:'notes', flag:'notesCollection', store:'meta', recordId:NOTES_BUNDLE_ID,
     empty:()=>null, parse:parseOwnedNotes, rows:ownedNotesRows, payload:ownedNotesPayload
   };
-  const OWNED_SIDECARS=[OWNED_TODAY,OWNED_PROJECTS,OWNED_NOTES];
+  const OWNED_GAME_PREFERENCES = {
+    name:'gamePreferences', flag:'gamePreferencesCollection', store:'meta', recordId:'isolated-game-preferences-v1',
+    keys:GAME_PREFERENCE_KEYS, empty:()=>({}), parse:parseOwnedGamePreferences,
+    rows:ownedGamePreferencesRows, payload:ownedGamePreferencesPayload
+  };
+  const OWNED_SIDECARS=[OWNED_TODAY,OWNED_PROJECTS,OWNED_NOTES,OWNED_GAME_PREFERENCES];
   const NOTES_KEYS=['taskpoints_notes_v1','taskpoints_notes_dirty_v1','taskpoints_notes_authoritative_v1'];
   const NOTES_DRAFT_PREFIX='taskpoints_isolated_notes_draft_v1:';
   const NOTES_MAX_LENGTH=1048576;
-  const readSidecarRaw=(sidecar,source=global.localStorage)=>sidecar===OWNED_NOTES ? ownedNotesSource(source)
-    : (source.getItem ? source.getItem(sidecar.key) : source.get(sidecar.key)) ?? null;
+  function readSidecarRaw(sidecar,source=global.localStorage) {
+    if (sidecar===OWNED_NOTES) return ownedNotesSource(source);
+    const get=key=>(source.getItem ? source.getItem(key) : source.get(key)) ?? null;
+    if (!sidecar.keys) return get(sidecar.key);
+    const values=Object.fromEntries(sidecar.keys.map(key=>[key,get(key)]).filter(([,value])=>value!==null));
+    return Object.keys(values).length ? JSON.stringify(values) : null;
+  }
   const sidecarsFor=fixture=>OWNED_SIDECARS.filter(sidecar=>fixture[sidecar.flag]===true);
   const sidecarStores=sidecars=>[...new Set([...OWNED_TASK_STORES,...sidecars.map(sidecar=>sidecar.store)])];
   const sidecarMeta=sidecar=>'isolated-'+sidecar.name+'-owner-v1';
@@ -21642,6 +21655,44 @@
     const projects=ordered.map(row=>row.value);
     if (stableJson(ownedProjectsRows(projects))!==stableJson(ordered)) throw new Error('owned_projects_rows_unverified');
     return projects;
+  }
+
+  function parseOwnedGamePreferences(raw) {
+    const values=raw===null ? {} : JSON.parse(raw);
+    if (!values || typeof values!=='object' || Array.isArray(values)
+      || Object.entries(values).some(([key,value])=>!GAME_PREFERENCE_KEYS.includes(key) || typeof value!=='string'))
+      throw Error('owned_game_preferences_source_unverified');
+    projectGamePreferences(GAME_PREFERENCE_KEYS.map(key=>values[key] ?? null));
+    return values;
+  }
+
+  function ownedGamePreferencesRows(values) {
+    const data=parseOwnedGamePreferences(JSON.stringify(values));
+    return Object.keys(data).length ? [{id:OWNED_GAME_PREFERENCES.recordId,value:data}] : [];
+  }
+
+  function ownedGamePreferencesPayload(rows) {
+    if (!rows.length) return {};
+    if (rows.length!==1 || stableJson(rows)!==stableJson(ownedGamePreferencesRows(rows[0]?.value)))
+      throw Error('owned_game_preferences_bundle_unverified');
+    return rows[0].value;
+  }
+
+  function applyOwnedGamePreference(values,action) {
+    const [kind,key,value]=Array.isArray(action) ? action : [];
+    const [columns,sort,group]=GAME_PREFERENCE_KEYS;
+    if (kind!=='game-preference' || action.length!==3) throw Error('owned_game_preferences_action_invalid');
+    if (key===columns && Array.isArray(value) && value.length===2) {
+      const [orientation,count]=value;
+      if (!(orientation==='portrait' && [2,3].includes(count) || orientation==='landscape' && [3,4].includes(count)))
+        throw Error('owned_game_preferences_action_invalid');
+      values[key]=JSON.stringify({portrait:2,landscape:3,...JSON.parse(values[key] || '{}'),[orientation]:count});
+    } else if (key===sort && GAME_SORT_MODES.includes(value)) {
+      values[key]=value;
+    } else if (key===group && typeof value==='boolean') {
+      values[key]=String(value);
+    } else throw Error('owned_game_preferences_action_invalid');
+    return values;
   }
 
   // The live Notes row uses the preview bundle's content and source fields.
@@ -21742,6 +21793,8 @@
         if (entry.sourceRaw!==null && typeof entry.sourceRaw!=='string') throw error('receipt_unverified');
         verifiedSource=entry.sourceRaw;
       }
+      const preferenceEdit=sidecar===OWNED_GAME_PREFERENCES && revision>0 && !transition;
+      const beforePreferences=preferenceEdit ? clone(sidecar.payload([...expected.values()])) : null;
       for (const {id,before,after} of entry.changes) {
         if (stableJson(expected.get(id) ?? null)!==stableJson(before) || (after && after.id!==id))
           throw error('receipt_unverified');
@@ -21753,6 +21806,8 @@
           expected.delete(id);
         }
       }
+      if (preferenceEdit && (!entry.present || stableJson(applyOwnedGamePreference(beforePreferences,entry.action))
+        !==stableJson(sidecar.payload([...expected.values()])))) throw error('receipt_unverified');
       if (sidecar===OWNED_NOTES && revision>0 && !transition) {
         const [operation,editor,text,submitted]=Array.isArray(entry.action) ? entry.action : [];
         if (!validNotesBasis(submitted) || submitted.generation!==entry.generation || submitted.revision>entry.basis.revision
@@ -21766,6 +21821,8 @@
       throw error('rows_unverified');
     const payload=sidecar.payload(rows);
     if (!owner.present && stableJson(payload)!==stableJson(sidecar.empty())) throw error('absence_unverified');
+    if (sidecar===OWNED_GAME_PREFERENCES && owner.present!==Boolean(Object.keys(payload).length))
+      throw error('presence_unverified');
     return {owner,rows,journal,payload,retired,basis:{generation:task.meta.generation,taskRevision:task.meta.revision,revision:owner.revision}};
   }
 
@@ -21898,6 +21955,10 @@
         } else if (expected!==undefined && stableJson(expected)!==stableJson(current.basis)) throw error('revision_conflict');
         let payload=action==='clear-all' ? sidecar.empty() : clone(current.payload);
         if (sidecar===OWNED_NOTES) payload=parseOwnedNotes(JSON.stringify([action[2],action[2],null,'1']));
+        else if (sidecar===OWNED_GAME_PREFERENCES) {
+          applyOwnedGamePreference(payload,action);
+          if (stableJson(payload)===stableJson(current.payload)) return null;
+        }
         else if (edit) edit(payload,clone(task.completionRewards));
         if (sidecar===OWNED_TODAY) core.reconcileIsolatedTodayRecords(payload,ownedTodayTaskProof(task));
         const present=action==='clear-all' ? false : current.owner.present || (payload!==null && Object.keys(payload).length>0);
@@ -21939,6 +22000,13 @@
       throw new Error('owned_projects_action_invalid');
     const {payload,basis,owner,receipt}=await commitIsolatedSidecar(OWNED_PROJECTS,edit,expected,request);
     return {payload,basis,present:owner.present,receipt};
+  }
+
+  async function commitIsolatedGamePreference(expected,request) {
+    if (!expected || !request || !Array.isArray(request.action))
+      throw Error('owned_game_preferences_basis_required');
+    const {payload,basis,receipt}=await commitIsolatedSidecar(OWNED_GAME_PREFERENCES,null,expected,request);
+    return {payload,basis,receipt};
   }
 
   const isNotesIdentity=id=>core.isIsolatedCreatedTaskId('v2-task-'+id);
@@ -23625,17 +23693,19 @@
       } else if (sidecar===OWNED_NOTES) {
         if (effectiveOwnedNotes(projected)!==payload.snapshot.notes
           || effectiveOwnedNotes(projected)!==payload.expected.notes) throw Error('owned_notes_checkpoint_unverified');
+      } else if (sidecar===OWNED_GAME_PREFERENCES) {
+        if (owner.present!==Boolean(Object.keys(projected).length)) throw Error('owned_game_preferences_checkpoint_unverified');
       } else if (stableJson(projected)!==stableJson(payload.snapshot.projects)
         || stableJson(projected)!==stableJson(payload.expected.projects)) {
         throw new Error('owned_projects_checkpoint_unverified');
       }
     }
-    if (payload.v2Frozen && (payload.projectsAuthority || payload.notesAuthority)) {
+    if (payload.v2Frozen && (payload.projectsAuthority || payload.notesAuthority || payload.gamePreferencesAuthority)) {
       const {fixture,meta,rows,completionRows}=payload.authority || {};
       if (!fixture || meta?.generation!==payload.generation || meta?.revision!==payload.revision)
         throw new Error('owned_sidecar_checkpoint_unverified');
       const task=verifyOwnedSnapshot(fixture,meta,rows,payload.receipts,completionRows);
-      for (const sidecar of [OWNED_PROJECTS,OWNED_NOTES]) {
+      for (const sidecar of [OWNED_PROJECTS,OWNED_NOTES,OWNED_GAME_PREFERENCES]) {
         const archived=payload[sidecarArchive(sidecar)];
         if (Boolean(archived)!==(fixture[sidecar.flag]===true)) throw Error('owned_sidecar_checkpoint_unverified');
         if (archived) verifySidecarArchive(sidecar,archived,fixture,task,readSidecarRaw(sidecar,new Map(payload.currentLegacySource)));
@@ -24557,7 +24627,8 @@
       const archive=priorHandoff ? payload.currentLegacySource.filter(([key])=>archivedKeys.includes(key)) : [];
       const entries=payload.currentLegacySource.filter(([key])=>key!==OWNED_TASK_SCORING
         && key!==core.ISOLATED_PROFILE_GENERATION_KEY
-        && !archivedSidecars.some(sidecar=>sidecar===OWNED_NOTES ? NOTES_KEYS.includes(key) : key===sidecar.key)
+        && !archivedSidecars.some(sidecar=>sidecar===OWNED_NOTES ? NOTES_KEYS.includes(key)
+          : sidecar.keys ? sidecar.keys.includes(key) : key===sidecar.key)
         && (!collection || key!==OWNED_COLLECTION_JOURNAL) && (!priorHandoff || !archivedKeys.includes(key)))
         .map(([key,value])=>[key,key===core.STORAGE_KEY ? payload.raw
           : key===core.ISOLATED_TODAY_LIST_KEY ? (payload.todayAfterTrash ?? value) : value]);
@@ -24567,7 +24638,11 @@
           // Detached V1 has a single writable Notes copy. Establish both
           // flags before the profile is released, even for empty notes.
           entries.push([NOTES_KEYS[0],effectiveOwnedNotes(sidecar.payload(rows))],[NOTES_KEYS[1],'1'],[NOTES_KEYS[2],'1']);
-        } else if (owner.present) entries.push([sidecar.key,sidecar===OWNED_TODAY ? payload.todayAfterTrash : JSON.stringify(sidecar.payload(rows))]);
+        } else if (sidecar.keys) {
+          entries.push(...Object.entries(sidecar.payload(rows)));
+        } else if (owner.present) {
+          entries.push([sidecar.key,sidecar===OWNED_TODAY ? payload.todayAfterTrash : JSON.stringify(sidecar.payload(rows))]);
+        }
       }
       if (archive.length) {
         const key='taskpoints_isolated_collection_earlier_handoff:'+priorHandoff.checksum;
@@ -24766,6 +24841,8 @@
     readIsolatedTodayCollection:()=>readIsolatedSidecar(OWNED_TODAY),
     commitIsolatedTodayCollection,
     readIsolatedProjectsCollection:()=>readIsolatedSidecar(OWNED_PROJECTS),
+    readIsolatedGamePreferences:()=>readIsolatedSidecar(OWNED_GAME_PREFERENCES),
+    commitIsolatedGamePreference,
     commitIsolatedProjectsCollection,
     readIsolatedNotesCollection,
     stageIsolatedNotesDraft,

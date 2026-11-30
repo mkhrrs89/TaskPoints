@@ -7567,9 +7567,9 @@ test('V2 standalone concurrent legacy admissions keep one independent calorie en
 
 const collectionFixtureKey='taskpoints_isolated_task_fixture_v1';
 const collectionJournalKey='taskpoints_pending_task_mutations_v1';
-async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false,todaySeed,projectsSeed,notesSeed}={}) {
+async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false,todaySeed,projectsSeed,notesSeed,gamePreferences}={}) {
   const result=await fixture(t,context);
-  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey,todaySeed,projectsSeed,notesSeed})=>{
+  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey,todaySeed,projectsSeed,notesSeed,gamePreferences})=>{
     const core=TaskPointsCore,snapshot=core.readTaskPointsStoredState();
     const reward=(id,taskId,title,points,completedAtISO='2026-11-16T17:00:00.000Z')=>
       ({id,taskId,title,points,completedAtISO,unknownReward:{keep:id}});
@@ -7648,10 +7648,14 @@ async function stageTaskCollection(t,context,{large=false,withMatchups=false,res
         else localStorage.setItem(key,value);
       }
     }
+    if (gamePreferences) {
+      fixture.gamePreferencesCollection=true;
+      for (const [key,value] of Object.entries(gamePreferences)) localStorage.setItem(key,value);
+    }
     localStorage.setItem('taskpoints_isolated_task_scoring_read_v1',fixture.id);
     localStorage.setItem(marker,JSON.stringify(fixture));
     return {fixture,journal};
-  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey,todaySeed,projectsSeed,notesSeed});
+  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey,todaySeed,projectsSeed,notesSeed,gamePreferences});
   return {...result,...seed};
 }
 const admitCollection=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.initializeIsolatedTaskCollection());
@@ -10363,4 +10367,229 @@ test('November sync Audit includes pending score entries and owned V2 rewards wi
   assert.equal(stored.completions.some(row=>row.id==='synthetic-audit-pending'),false);
   assert.equal(await audit.evaluate(()=>TaskPointsCore.readPendingTaskMutations().record.completionUpserts
     .filter(row=>row.id==='synthetic-audit-pending').length),1);
+});
+
+const gameGallery='taskpoints_gallery_columns';
+const gameSort='taskpoints_player_sort_mode';
+const gameGroup='taskpoints_group_active_players';
+const gamePreferenceSeed={
+  [gameGallery]:JSON.stringify({portrait:2,landscape:4,futurePreference:{keep:'synthetic'}}),
+  [gameSort]:'pid-desc'
+};
+const gamePreferenceProof=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedGamePreferences());
+const gamePreferenceWrite=(page,basis,request)=>page.evaluate(([basis,request])=>
+  TaskPointsStateRuntimeV2.commitIsolatedGamePreference(basis,request),[basis,request]);
+const requestGamePreference=(page,key,value)=>page.evaluate(([key,value])=>
+  ({id:crypto.randomUUID(),action:['game-preference',key,value]}),[key,value]);
+const legacyGamePreferences=page=>page.evaluate(keys=>
+  Object.fromEntries(keys.map(key=>[key,localStorage.getItem(key)])),[gameGallery,gameSort,gameGroup]);
+const gamePreferenceRevision=(page,revision)=>page.waitForFunction(async revision=>
+  (await TaskPointsStateRuntimeV2.readIsolatedGamePreferences()).basis.revision===revision
+    && !document.querySelector('#playerSort')?.disabled,revision);
+
+test('M06 Game preferences use the real controls, keep legacy bytes and preserve unknown options across restart',async t=>{
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,gamePreferences:gamePreferenceSeed});
+  await admitCollection(page);
+  const game=await openScoringPage(context,'game.html');
+  await game.setViewportSize({width:390,height:844});
+  await gamePreferenceRevision(game,0);
+  assert.deepEqual((await gamePreferenceProof(game)).payload,gamePreferenceSeed);
+  const original=await legacyGamePreferences(game);
+  const before=await canonicalSnapshot(game);
+  assert.equal(await game.locator('#playerSort').inputValue(),'pid-desc');
+  await game.locator('#playerSort').selectOption('name-desc');
+  await gamePreferenceRevision(game,1);
+  await game.locator('#groupActiveToggle').click();
+  await gamePreferenceRevision(game,2);
+  assert.equal(await game.locator('#groupActiveToggle').isChecked(),true);
+  await game.locator('#galleryColumnsSelect').selectOption('3');
+  await gamePreferenceRevision(game,3);
+  await game.setViewportSize({width:600,height:390});
+  await game.locator('#galleryColumnsSelect').getByText('4 cols',{exact:true}).waitFor({state:'attached'});
+  await game.locator('#galleryColumnsSelect').selectOption('3');
+  await gamePreferenceRevision(game,4);
+  const expected={
+    [gameGallery]:JSON.stringify({portrait:3,landscape:3,futurePreference:{keep:'synthetic'}}),
+    [gameSort]:'name-desc',[gameGroup]:'true'
+  };
+  assert.deepEqual((await gamePreferenceProof(game)).payload,expected);
+  const unrelated=['players','matchups','schedule','gameHistory','opponentDripSchedules','seasonHistory','goldLedger','goldEconomy'];
+  const after=await canonicalSnapshot(game);
+  for (const key of unrelated) assert.deepEqual(after[key],before[key],key);
+  assert.deepEqual(await legacyGamePreferences(game),original);
+  await assert.rejects(page.evaluate(key=>localStorage.setItem(key,'created-asc'),gameSort),/verified detached rollback/);
+  await assert.rejects(page.evaluate(key=>localStorage.removeItem(key),gameGallery),/verified detached rollback/);
+  const reopened=await openScoringPage(await profile.restart(),'game.html');
+  await reopened.setViewportSize({width:390,height:844});
+  await gamePreferenceRevision(reopened,4);
+  assert.equal(await reopened.locator('#playerSort').inputValue(),'name-desc');
+  assert.equal(await reopened.locator('#groupActiveToggle').isChecked(),true);
+  assert.equal(await reopened.locator('#galleryColumnsSelect').inputValue(),'3');
+  assert.deepEqual(await profileImage(reopened),[0,17,254,255]);
+});
+
+test('M06 Game preferences serialize stale tabs, abort quota and recover an exact receipt after restart',async t=>{
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{gamePreferences:{}});
+  await admitCollection(page);
+  const [first,second]=await Promise.all([openScoringPage(context,'game.html'),openScoringPage(context,'game.html')]);
+  const {basis,present}=await gamePreferenceProof(first);
+  assert.equal(present,false);
+  const request=await requestGamePreference(first,gameGroup,true);
+  const competing=await requestGamePreference(second,gameSort,'avg-desc');
+  await first.evaluate(()=>{
+    const add=IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add=function(row) {
+      if (row?.type==='isolated-gamePreferences-change')
+        throw new DOMException('Synthetic preference quota','QuotaExceededError');
+      return add.apply(this,arguments);
+    };
+    window.restorePreferenceAdd=()=>{IDBObjectStore.prototype.add=add;};
+  });
+  await assert.rejects(gamePreferenceWrite(first,basis,request),/Synthetic preference quota/);
+  assert.deepEqual(await gamePreferenceProof(second),{payload:{},basis,present:false});
+  await first.evaluate(()=>window.restorePreferenceAdd());
+  const race=await Promise.allSettled([
+    gamePreferenceWrite(first,basis,request),gamePreferenceWrite(second,basis,competing)
+  ]);
+  assert.equal(race.filter(result=>result.status==='fulfilled').length,1);
+  assert.match(race.find(result=>result.status==='rejected').reason.message,/revision_conflict/);
+  const winner=race.findIndex(result=>result.status==='fulfilled');
+  const committed=race[winner].value;
+  await gamePreferenceRevision([second,first][winner],1);
+  const reopened=await openScoringPage(await profile.restart(),'game.html');
+  const replay=await gamePreferenceWrite(reopened,basis,[request,competing][winner]);
+  assert.deepEqual(replay.receipt,committed.receipt);
+  assert.equal(replay.basis.revision,1);
+  const identical=await requestGamePreference(reopened,...[request,competing][winner].action.slice(1));
+  assert.equal((await gamePreferenceWrite(reopened,replay.basis,identical)).receipt,null);
+  await assert.rejects(gamePreferenceWrite(reopened,basis,{...identical,id:replay.receipt.actionId,action:['game-preference',gameSort,'name-asc']}),/action_conflict/);
+  await reopened.evaluate(receipt=>new Promise((resolve,reject)=>{
+    const request=indexedDB.open(TaskPointsStateRuntimeV2.DB_NAME);
+    request.onerror=()=>reject(request.error);
+    request.onsuccess=()=>{
+      const db=request.result,tx=db.transaction('mutations','readwrite');
+      tx.oncomplete=()=>{db.close();resolve();};
+      tx.onabort=()=>{db.close();reject(tx.error);};
+      tx.objectStore('mutations').put({...receipt,action:['game-preference','taskpoints_player_sort_mode','name-asc']});
+    };
+  }),replay.receipt);
+  await assert.rejects(gamePreferenceProof(reopened),/receipt_unverified/);
+});
+
+test('M06 Game preferences survive native recovery, signed V1 readmission and full-profile Reset All',async t=>{
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,gamePreferences:gamePreferenceSeed});
+  await admitCollection(page);
+  const game=await openScoringPage(context,'game.html');
+  await gamePreferenceRevision(game,0);
+  await game.locator('#playerSort').selectOption('name-desc');
+  await gamePreferenceRevision(game,1);
+  const original=await gamePreferenceProof(game);
+  await settleRollbackSourceMirror(page);
+  const loader=await rollbackLoader(context);
+  await loader.evaluate(()=>{
+    const core=TaskPointsCore,state=core.parseTaskPointsStorageJson(localStorage.getItem(core.STORAGE_KEY));
+    localStorage.setItem('taskpoints_backup_latest',JSON.stringify({timestamp:new Date().toISOString(),reason:'M06 synthetic rolling',
+      storageKey:core.STORAGE_KEY,summary:{tasks:state.tasks.length,completions:state.completions.length},state}));
+  });
+  assert.equal((await loader.evaluate(()=>TaskPointsStateRuntimeV2.captureIsolatedNativeProfileBackup('rolling:latest'))).verified,true);
+  const checkpoint=await loader.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedNativeProfileBackup('rolling:latest'));
+  assert.ok(checkpoint.gamePreferencesAuthority);
+  await game.locator('#playerSort').selectOption('avg-desc');
+  await gamePreferenceRevision(game,2);
+  const recovery=await loader.evaluate(checksum=>TaskPointsStateRuntimeV2.startIsolatedNativeProfileRecovery('rolling:latest',checksum),checkpoint.checksum);
+  assert.equal((await fullProfileResume(loader,recovery)).confirmedDurable,true);
+  const source=await openScoringPage(context,'index.html');
+  const recovered=await gamePreferenceProof(source);
+  assert.deepEqual(recovered.payload,original.payload);
+  assert.notEqual(recovered.basis.generation,original.basis.generation);
+  await settleRollbackSourceMirror(source);
+  const frozen=await source.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));
+  const destination=await completionProfile(t);
+  await configureContext(destination.context);
+  const target=await rollbackLoader(destination.context);
+  await restoreCompletionCheckpoint(target,frozen);
+  const legacy=await openScoringPage(destination.context,'game.html');
+  assert.equal(await legacy.locator('#playerSort').inputValue(),'name-desc');
+  assert.equal((await legacyGamePreferences(legacy))[gameGallery],gamePreferenceSeed[gameGallery]);
+  await legacy.locator('#playerSort').selectOption('created-asc');
+  assert.equal((await legacyGamePreferences(legacy))[gameSort],'created-asc');
+  const code=await target.evaluate(checkpoint=>TaskPointsStateRuntimeV2.getIsolatedCollectionDestination(checkpoint),frozen);
+  const grant=await source.evaluate(code=>TaskPointsStateRuntimeV2.authorizeIsolatedCollectionDestination(code),code);
+  const readmit=(checkpoint,grant)=>target.evaluate(([checkpoint,grant])=>
+    TaskPointsStateRuntimeV2.readmitIsolatedDetachedCollection(checkpoint,grant),[checkpoint,grant]);
+  assert.equal((await readmit(frozen,grant)).confirmedDurable,true);
+  assert.equal((await readmit(frozen,grant)).confirmedDurable,true);
+  const successor=await openScoringPage(await destination.restart(),'index.html');
+  assert.equal((await gamePreferenceProof(successor)).payload[gameSort],'created-asc');
+  assert.deepEqual(await profileImage(successor),[0,17,254,255]);
+  await settleRollbackSourceMirror(successor);
+  const reset=await fullProfileWrite(successor,'reset-full-profile');
+  const resetLoader=await rollbackLoader(successor.context());
+  assert.equal((await fullProfileResume(resetLoader,reset)).confirmedDurable,true);
+  const empty=await openScoringPage(successor.context(),'game.html');
+  assert.equal((await gamePreferenceProof(empty)).present,false);
+  assert.deepEqual((await gamePreferenceProof(empty)).payload,{});
+});
+
+test('M06 Game preference admission refuses malformed source without deleting it',async t=>{
+  const bad={[gameGallery]:'{"portrait":9,"landscape":4}'};
+  const {page}=await stageTaskCollection(t,undefined,{gamePreferences:bad});
+  await assert.rejects(admitCollection(page),/game_preferences_gallery_value_invalid/);
+  assert.equal((await legacyGamePreferences(page))[gameGallery],bad[gameGallery]);
+  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('taskpoints_isolated_task_fixture_v1')).phase),'prepared');
+});
+
+test('M06 Game preferences wait for readback and reopen a lost response from JSON and ZIP recovery',async t=>{
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,gamePreferences:gamePreferenceSeed});
+  await admitCollection(page);
+  const game=await openScoringPage(context,'game.html');
+  await gamePreferenceRevision(game,0);
+  await game.evaluate(()=>{
+    const runtime=TaskPointsStateRuntimeV2,commit=runtime.commitIsolatedGamePreference;
+    runtime.commitIsolatedGamePreference=async (...args)=>{
+      const value=await commit(...args);
+      window.interruptedGamePreference={args,receipt:value.receipt};
+      throw Error('Synthetic lost preference response');
+    };
+  });
+  await game.locator('#playerSort').selectOption('created-asc');
+  await game.waitForFunction(()=>Boolean(window.interruptedGamePreference));
+  const {args:[basis,request],receipt}=await game.evaluate(()=>window.interruptedGamePreference);
+  const reopenedContext=await profile.restart();
+  const reopened=await openScoringPage(reopenedContext,'game.html');
+  await gamePreferenceRevision(reopened,1);
+  assert.equal(await reopened.locator('#playerSort').inputValue(),'created-asc');
+  assert.deepEqual((await gamePreferenceWrite(reopened,basis,request)).receipt,receipt);
+  for (const name of ['game.json','game.zip']) {
+    const home=await openScoringPage(reopenedContext,'index.html');
+    await waitCollectionHome(home);
+    await settleRollbackSourceMirror(home);
+    const checkpoint=await home.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(false,true));
+    assert.ok(checkpoint.gamePreferencesAuthority.journal.some(row=>row.id===receipt.id));
+    const buffer=name.endsWith('.zip') ? Buffer.from(await home.evaluate(async data=>
+      Array.from(new Uint8Array(await (await buildZipBlobFallback([
+        {path:'checkpoint.json',blob:new Blob([JSON.stringify(data)])}
+      ])).arrayBuffer())),checkpoint)) : Buffer.from(JSON.stringify(checkpoint));
+    await home.close();
+    const game=await openScoringPage(reopenedContext,'game.html');
+    await game.locator('#playerSort').selectOption('avg-desc');
+    await game.waitForFunction(()=>document.querySelector('#playerSort')?.value==='avg-desc');
+    const settings=await openScoringPage(reopenedContext,'settings.html');
+    allowRecoveryDialogs(settings);
+    await settings.locator('#settingsImportInput').setInputFiles({
+      name,mimeType:name.endsWith('.zip')?'application/zip':'application/json',buffer
+    });
+    await settings.waitForURL(/rollback\.html\?profile=/);
+    await fullProfileStatus(settings).getByText('Full profile verified.').waitFor();
+    const recovered=await openScoringPage(reopenedContext,'game.html');
+    assert.equal((await gamePreferenceProof(recovered)).payload[gameSort],'created-asc');
+    assert.deepEqual(await profileImage(recovered),[0,17,254,255]);
+    await game.close();
+    await settings.close();
+    await recovered.close();
+  }
 });

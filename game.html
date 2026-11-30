@@ -1733,7 +1733,7 @@ if (rebuildGameHistoryFromMatchupsIfNeeded()) {
 let editingPlayerId = null;
 let viewMode = "gallery"; // "card" | "gallery"
 const GALLERY_COLUMNS_STORAGE_KEY = "taskpoints_gallery_columns";
-let galleryColumns = loadGalleryColumns();
+let galleryColumns = usesOwnedGamePreferences() ? {portrait:2,landscape:3} : loadGalleryColumns();
 const PLAYER_SORT_STORAGE_KEY = "taskpoints_player_sort_mode";
 const GROUP_ACTIVE_PLAYERS_STORAGE_KEY = "taskpoints_group_active_players";
 const PLAYER_SORT_OPTIONS = [
@@ -1748,8 +1748,74 @@ const PLAYER_SORT_OPTIONS = [
   "created-desc",
   "created-asc"
 ];
-let playerSortMode = loadSortMode();
-let groupActivePlayers = loadGroupActivePlayers();
+let playerSortMode = usesOwnedGamePreferences() ? "name-asc" : loadSortMode();
+let groupActivePlayers = usesOwnedGamePreferences() ? false : loadGroupActivePlayers();
+let ownedGamePreferenceBasis = null;
+let pendingGamePreference = null;
+let gamePreferenceRead = 0;
+
+function usesOwnedGamePreferences() {
+  return window.TaskPointsCore?.usesIsolatedGamePreferences?.();
+}
+
+function renderOwnedGamePreferences({payload,basis}) {
+  ownedGamePreferenceBasis = basis;
+  galleryColumns = JSON.parse(payload[GALLERY_COLUMNS_STORAGE_KEY] || '{"portrait":2,"landscape":3}');
+  playerSortMode = payload[PLAYER_SORT_STORAGE_KEY] || "name-asc";
+  groupActivePlayers = payload[GROUP_ACTIVE_PLAYERS_STORAGE_KEY] === "true";
+  updateSortSelectUI();
+  updateGroupToggleUI();
+  updateGalleryColumnsControl();
+  renderPlayers();
+}
+
+async function refreshOwnedGamePreferences() {
+  if (!usesOwnedGamePreferences()) return;
+  const read = ++gamePreferenceRead;
+  try {
+    const proof = await window.TaskPointsStateRuntimeV2.readIsolatedGamePreferences();
+    if (read === gamePreferenceRead) renderOwnedGamePreferences(proof);
+  } catch (error) {
+    if (read !== gamePreferenceRead) return;
+    ownedGamePreferenceBasis = null;
+    setOwnedGamePreferenceControlsDisabled(true);
+    console.warn("Game preferences could not be verified.", error);
+  }
+}
+
+function setOwnedGamePreferenceControlsDisabled(disabled) {
+  for (const control of [playerSortSelect,groupActiveToggle,galleryColumnsSelect]) {
+    if (control) control.disabled = disabled;
+  }
+}
+
+async function saveOwnedGamePreference(key,value) {
+  if (!ownedGamePreferenceBasis) {
+    alert("Game preferences could not be verified. Reopen Players and try again.");
+    return;
+  }
+  if (pendingGamePreference?.saving) return;
+  const action = ["game-preference",key,value];
+  if (JSON.stringify(pendingGamePreference?.request.action)!==JSON.stringify(action)) {
+    pendingGamePreference = {basis:ownedGamePreferenceBasis,request:{id:crypto.randomUUID(),action}};
+  }
+  const pending = pendingGamePreference;
+  pending.saving = true;
+  ++gamePreferenceRead;
+  setOwnedGamePreferenceControlsDisabled(true);
+  try {
+    const proof = await window.TaskPointsStateRuntimeV2.commitIsolatedGamePreference(pending.basis,pending.request);
+    renderOwnedGamePreferences(proof);
+    pendingGamePreference = null;
+  } catch (error) {
+    if (/revision_conflict|action_conflict/.test(error.message)) pendingGamePreference = null;
+    alert("Game preferences could not be saved. Check the current setting and try again.");
+    await refreshOwnedGamePreferences();
+  } finally {
+    pending.saving = false;
+    setOwnedGamePreferenceControlsDisabled(!ownedGamePreferenceBasis);
+  }
+}
 
 function loadGalleryColumns() {
   try {
@@ -4152,6 +4218,11 @@ if (playerSortSelect) {
   playerSortSelect.addEventListener("change", (e) => {
     const mode = e.target.value;
     if (!PLAYER_SORT_OPTIONS.includes(mode)) return;
+    if (usesOwnedGamePreferences()) {
+      updateSortSelectUI();
+      void saveOwnedGamePreference(PLAYER_SORT_STORAGE_KEY,mode);
+      return;
+    }
     persistSortMode(mode);
     renderPlayers();
   });
@@ -4241,6 +4312,12 @@ if (viewGalleryBtn) {
 
 if (groupActiveToggle) {
   groupActiveToggle.addEventListener("change", (e) => {
+    if (usesOwnedGamePreferences()) {
+      const group = e.target.checked;
+      updateGroupToggleUI();
+      void saveOwnedGamePreference(GROUP_ACTIVE_PLAYERS_STORAGE_KEY,group);
+      return;
+    }
     persistGroupActivePlayers(e.target.checked);
     renderPlayers();
   });
@@ -4250,6 +4327,11 @@ if (galleryColumnsSelect) {
   galleryColumnsSelect.addEventListener("change", (e) => {
     const value = Number(e.target.value);
     const orientation = getGalleryOrientation();
+    if (usesOwnedGamePreferences()) {
+      updateGalleryColumnsControl();
+      void saveOwnedGamePreference(GALLERY_COLUMNS_STORAGE_KEY,[orientation,value]);
+      return;
+    }
     if (orientation === "portrait" && (value === 2 || value === 3)) {
       persistGalleryColumns({ ...galleryColumns, portrait: value });
     }
@@ -4273,6 +4355,19 @@ galleryOrientationQuery.addEventListener("change", () => {
 // Initialize toggle styling
 updateViewToggleUI();
 updateGroupToggleUI();
+if (usesOwnedGamePreferences()) setOwnedGamePreferenceControlsDisabled(true);
+const refreshGamePreferences = async () => {
+  if (!usesOwnedGamePreferences() || pendingGamePreference?.saving) return;
+  await refreshOwnedGamePreferences();
+  setOwnedGamePreferenceControlsDisabled(!ownedGamePreferenceBasis);
+};
+if (typeof BroadcastChannel === "function" && window.__TASKPOINTS_OWNED_TASK_SYNTHETIC__ === true) {
+  const channel = new BroadcastChannel("taskpoints-isolated-gamePreferences");
+  channel.addEventListener("message", refreshGamePreferences);
+}
+window.addEventListener("focus", refreshGamePreferences);
+window.addEventListener("pageshow", refreshGamePreferences);
+void refreshGamePreferences();
 
 // ----- Create Player modal -----
 function setupPlayerEditorModal() {

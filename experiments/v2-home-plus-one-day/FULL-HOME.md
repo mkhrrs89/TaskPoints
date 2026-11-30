@@ -1368,3 +1368,52 @@ All seven new M05 Chromium cases and all 18 existing scoped Chromium cases
 passed. The same 18 existing cases passed on `856b9977`. The broader
 1,791-case comparison had 1,760 passes, the same 30 failures, and the same
 one TODO on both revisions.
+
+## M06 Game collection acceptance
+
+The synthetic Game preference owner covers the three independent V1 keys
+for roster sort, active-player grouping, and portrait and landscape gallery
+columns. The admission uses the Game preview's preference validation and
+retains absent keys and the original strings. The shared sidecar transaction
+validates and commits the action and receipt, then independently verifies
+the result. Gallery edits keep unknown fields. Supported restored V1
+preferences are admitted under the signed destination handoff.
+
+- [x] Trace the Game page, cross-page, automatic, image, and settlement
+  writer families. See the [Game writer handoff](../../docs/state-runtime-v2-writer-handoff-matrix.md#m06-synthetic-game-writer-handoff).
+- [x] Route all three real preference controls through V2, verify readback
+  before showing the new setting, and preserve their normal V1 paths.
+- [x] Cover stale revisions, quota, malformed source and receipts, exact
+  retry, lost responses, and Chromium restart. Reject participating raw
+  preference writes while owned.
+- [x] Carry the preference bundle through registered full-profile JSON and
+  ZIP, native rolling recovery, Reset All, and detached V1 readmission.
+  Preserve Game records and image bytes during demonstrated recovery.
+- [ ] Admit and verify the entire Game data bundle. Preserve roster IDs,
+  profile and player journals, badges, images, schedules, results, ranking
+  and season metadata. Qualify player creation, edits, deletion, image
+  replacement, and every cross-page reader and writer together.
+- [ ] Establish a restart-safe Game result and Gold settlement relationship.
+  The existing Main result edit can correct score aliases, change a settled
+  outcome, and append Gold adjustments to a single V1 snapshot. A V2 Game
+  receipt alone cannot acknowledge that operation while Gold is still a
+  separately persisted V1 ledger. Keep its source checks and the
+  changed-settlement hold until the linked transaction is demonstrated.
+- [ ] Qualify the entire Game bundle in profile recovery, including supported
+  detached V1 roster or result edits and attachment replacement. Qualify
+  the physical iPhone handoff, older clients, and production separately.
+
+M06 remains **Working**. The next implementation should use a single
+settled matchup correction to prove the shared boundary needed by M06 and
+M07. It needs the original outcome and Gold adjustment identities, exact
+source revisions, durable unfinished work, and verified restart and
+readback. Independent synthetic Gold work can use the existing recovery
+infrastructure. Gold settlement authority still needs this shared proof.
+
+The candidate passed all five M06 Chromium cases and all nine selected
+Task, Today, Projects, Notes, scoring, and recovery cases. The synchronized
+baseline `08d3d9f8` passed eight of those nine on its first run. Its
+reward-recovery checkpoint refused a concurrent source revision and passed
+the focused rerun. The Node comparison ran 3,183 tests per revision,
+including the separately run idle-maintenance file. Each revision had
+3,163 passes, the same 19 failures, and one TODO.
