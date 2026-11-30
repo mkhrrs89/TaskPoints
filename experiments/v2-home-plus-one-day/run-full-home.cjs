@@ -35,7 +35,7 @@ before(async()=>{
       const resolved=path.resolve(root,file);
       const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png','.svg':'image/svg+xml','.json':'application/json'}[path.extname(file)];
       if(!mime||!resolved.startsWith(root+path.sep)||file.startsWith('experiments/'))throw Error('Outside experiment');
-      const homeBundle=file==='scoring_core.js'&&['index.html','inbox.html','today.html','game.html','matchups.html','week.html','trash.html','archive.html','log.html','settings.html','projects.html','notes.html','audit.html'].some(page=>new URL(req.headers.referer||'http://localhost').pathname===prefix+page);
+      const homeBundle=file==='scoring_core.js'&&['index.html','inbox.html','today.html','game.html','matchups.html','week.html','trash.html','archive.html','log.html','settings.html','projects.html','notes.html','audit.html','achievements.html'].some(page=>new URL(req.headers.referer||'http://localhost').pathname===prefix+page);
       const content=homeBundle?bundle:fs.readFileSync(resolved);
       res.writeHead(200,{'Content-Type':mime,'Cache-Control':'no-store'});
       res.end(content);
@@ -138,7 +138,7 @@ async function fixture(t,provided,{beforeHome,coldCanonical=false}={}){
     const saved=TaskPointsCore.readTaskPointsStoredState();
     return {changed:result.changed,message:saved.inboxMessages?.find(item=>item.id===id),
       journaled:TaskPointsCore.getInboxMutationJournalStatus().pending};
-  },inboxEventId);
+  },inboxEventId).catch(error=>{throw new Error([error.message,...errors].join('\n'));});
   assert.equal(generated.changed,true);
   assert.equal(generated.journaled,true);
   assert.equal(generated.message?.title,'Top-50 score');
@@ -7567,9 +7567,9 @@ test('V2 standalone concurrent legacy admissions keep one independent calorie en
 
 const collectionFixtureKey='taskpoints_isolated_task_fixture_v1';
 const collectionJournalKey='taskpoints_pending_task_mutations_v1';
-async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos=false}={}) {
+async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos=false,gameRoster=false}={}) {
   const result=await fixture(t,context);
-  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos})=>{
+  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos,gameRoster})=>{
     const core=TaskPointsCore,snapshot=core.readTaskPointsStoredState();
     const reward=(id,taskId,title,points,completedAtISO='2026-11-16T17:00:00.000Z')=>
       ({id,taskId,title,points,completedAtISO,unknownReward:{keep:id}});
@@ -7635,6 +7635,12 @@ async function stageTaskCollection(t,context,{large=false,withMatchups=false,res
     if (automaticNativeBackups) fixture.automaticNativeBackups=true;
     if (settlementSeed) fixture.matchupSettlementCorrection=true;
     if (gamePhotos) fixture.gamePhotoChanges=true;
+    if (gameRoster) {
+      fixture.gameRosterCollection=true;
+      localStorage.setItem('taskpoints_pending_player_edits_v1',JSON.stringify({version:1,edits:[
+        {playerId:snapshot.players[0].id,patch:{notes:'Synthetic pending profile note'}}
+      ]}));
+    }
     if (todaySeed!==undefined) {
       fixture.todayCollection=true;
       if (todaySeed!==null) localStorage.setItem('taskpoints_today_view_v1',JSON.stringify(todaySeed));
@@ -7659,7 +7665,7 @@ async function stageTaskCollection(t,context,{large=false,withMatchups=false,res
     localStorage.setItem('taskpoints_isolated_task_scoring_read_v1',fixture.id);
     localStorage.setItem(marker,JSON.stringify(fixture));
     return {fixture,journal};
-  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos});
+  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos,gameRoster});
   return {...result,...seed};
 }
 const admitCollection=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.initializeIsolatedTaskCollection());
@@ -10635,12 +10641,12 @@ function settlementFixture(){
     ]
   };
 }
-async function startSettlementFixture(t){
+async function startSettlementFixture(t,seed=settlementFixture()){
   const profile=await completionProfile(t);
-  const f=await stageTaskCollection(t,profile.context,{resettable:true,gamePreferences:gamePreferenceSeed,settlementSeed:settlementFixture()});
+  const f=await stageTaskCollection(t,profile.context,{resettable:true,gamePreferences:gamePreferenceSeed,settlementSeed:seed});
   await admitCollection(f.page);
   const game=await openScoringPage(profile.context,'matchups.html');
-  await game.locator('#matchupsChronological .matchup-item').filter({hasText:'Synthetic Gold Alpha'}).waitFor({state:'attached'});
+  await game.locator('#matchupsChronological .matchup-item').filter({hasText:'Synthetic Gold Beta'}).waitFor({state:'attached'});
   await settleRollbackSourceMirror(game);
   return {...f,profile,game};
 }
@@ -10655,6 +10661,7 @@ const settlementStatus=page=>fullProfileStatus(page).getByText('Matchup and Gold
 function verifyFlippedSettlement(before,after,{allowNewToday=false}={}){
   assert.deepEqual([after.row.scoreA,after.row.playerAScore,after.row.scoreB,after.row.playerBScore],[38,38,40,40]);
   assert.equal(after.row.goldOutcome.winnerId,'GP-B');
+  assert.deepEqual([after.row.result,after.row.winnerId,after.row.diff],['b-win','GP-B',-2]);
   assert.equal(after.row.goldOutcome.adjustmentRevision,1);
   assert.deepEqual(after.row.futureField,before.row.futureField);
   assert.deepEqual(after.ledger.slice(0,before.ledger.length),before.ledger);
@@ -10792,7 +10799,7 @@ test('M06 settlement rejects stale and competing inputs, preserves ambiguous evi
   assert.equal((await fullProfileResume(loader,id)).confirmedDurable,true);
   const current=await openScoringPage(context,'matchups.html');
   const saved=await savedSettlement(current);
-  await assert.rejects(startSettlement(current,saved.row,[36,40]),/matchup_settlement_source_unverified/);
+  await assert.rejects(startSettlement(current,saved.row,[saved.row.scoreA,saved.row.scoreB]),/matchup_settlement_source_unverified/);
   assert.deepEqual(await savedSettlement(current),saved);
 });
 
@@ -10909,4 +10916,295 @@ test('M06 Game photo stages replacement bytes before the link, recovers, and cle
   await restoreCompletionCheckpoint(target,frozen);
   assert.equal((await canonicalSnapshot(target)).youImageId,'');
   assert.deepEqual(await photoBytes(target,newId),plan.bytes);
+});
+
+const verifiedRoster=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedGameRoster());
+async function rosterGamePage(context){
+  const game=await openScoringPage(context,'game.html');
+  await game.locator('#playersList [data-player-id="YOU"]').first().waitFor();
+  return game;
+}
+async function playerChangeVerified(page) {
+  await page.waitForURL(/rollback\.html\?profile=/).catch(async error=>{
+    throw new Error([error.message,await page.locator('#gamePhotoStatus').textContent().catch(()=>null)].join('\n'));
+  });
+  await fullProfileStatus(page).getByText('Player change verified.').waitFor();
+}
+
+test('M06 roster admits pending player edits and uses the real Create, Save, PID and Delete controls',async t=>{
+  const profile=await completionProfile(t);
+  const seed=settlementFixture();
+  seed.players[0].opaqueRosterField={keep:'synthetic'};
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,gameRoster:true,settlementSeed:seed});
+  await admitCollection(page);
+  const stale=await rosterGamePage(context);
+  const game=await rosterGamePage(context);
+  const pending=await game.evaluate(()=>localStorage.getItem('taskpoints_pending_player_edits_v1'));
+  assert.equal((await verifiedRoster(game)).payload.players[0].notes,'Synthetic pending profile note');
+  await assert.rejects(game.evaluate(()=>localStorage.removeItem('taskpoints_pending_player_edits_v1')),/verified detached rollback/);
+  await settleRollbackSourceMirror(game);
+  await game.locator('#openCreatePlayerModalBtn').click();
+  await game.locator('#playerName').fill('Synthetic V2 rookie');
+  await game.locator('#playerActive').check();
+  await game.locator('#createPlayerForm button[type=submit]').click();
+  await playerChangeVerified(game);
+  const created=(await canonicalSnapshot(game)).players.find(row=>row.name==='Synthetic V2 rookie');
+  assert.match(created.id,/^player-v2-/);
+  assert.equal(created.active,true);
+  const originalPlan=await game.evaluate(async id=>{
+    const db=await new Promise((resolve,reject)=>{
+      const open=indexedDB.open(TaskPointsStateRuntimeV2.DB_NAME);
+      open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);
+    });
+    try {return await new Promise((resolve,reject)=>{
+      const get=db.transaction('meta').objectStore('meta').get('isolated-full-profile-recovery:'+id);
+      get.onsuccess=()=>resolve(get.result);get.onerror=()=>reject(get.error);
+    });} finally {db.close();}
+  },new URL(game.url()).searchParams.get('profile'));
+  assert.ok(originalPlan.evidence.before.entries.some(([key,value])=>key==='taskpoints_pending_player_edits_v1' && value===pending));
+  const staleProof=await verifiedRoster(stale);
+  await assert.rejects(stale.evaluate(([id,basis])=>TaskPointsStateRuntimeV2.startIsolatedGameRoster({
+    mode:'edit',playerId:id,fields:{name:'Stale overwrite'},basis
+  }),[created.id,staleProof.basis]),/profile_recovery_request_stale/);
+  const openEditor=async game=>{
+    await game.locator('#viewCardBtn').click();
+    await game.locator(`[data-act="edit"][data-id="${created.id}"]`).click();
+    return game.locator('#playerEditorContent');
+  };
+  const edit=await rosterGamePage(context);
+  const panel=await openEditor(edit);
+  await panel.locator('[data-field="name"]').fill('Synthetic V2 rookie edited');
+  await panel.locator('[data-field="baseline"]').fill('74');
+  await panel.locator('[data-field="active"]').uncheck();
+  const png=await edit.evaluate(async()=>{
+    const canvas=document.createElement('canvas');canvas.width=16;canvas.height=16;
+    const ctx=canvas.getContext('2d');ctx.fillStyle='#345678';ctx.fillRect(0,0,16,16);
+    return Array.from(new Uint8Array(await (await new Promise(resolve=>canvas.toBlob(resolve,'image/png'))).arrayBuffer()));
+  });
+  await panel.locator('[data-field="image"]').setInputFiles({name:'synthetic.png',mimeType:'image/png',buffer:Buffer.from(png)});
+  await panel.locator('[data-act="save"]').click();
+  await edit.locator('#cropApplyBtn').click();
+  await playerChangeVerified(edit);
+  const edited=(await canonicalSnapshot(edit)).players.find(row=>row.id===created.id);
+  assert.deepEqual([edited.name,edited.baseline,edited.active],['Synthetic V2 rookie edited',74,false]);
+  assert.match(edited.imageId,/^img_v2_/);
+  const cropped=await photoBytes(edit,edited.imageId);
+  assert.ok(cropped.length>0);
+  assert.deepEqual((await canonicalSnapshot(edit)).players[0].opaqueRosterField,seed.players[0].opaqueRosterField);
+  const resumed=await profile.restart();
+  const pid=await rosterGamePage(resumed);
+  const pidPanel=await openEditor(pid);
+  await pidPanel.locator('[data-field="pid"]').fill('42');
+  await pidPanel.locator('[data-act="save-pid"]').click();
+  await playerChangeVerified(pid);
+  assert.equal((await canonicalSnapshot(pid)).players.find(row=>row.id===created.id).pid,'P042');
+  const deleting=await rosterGamePage(resumed);
+  deleting.removeAllListeners('dialog');
+  deleting.on('dialog',dialog=>dialog.type()==='confirm' ? dialog.accept() : dialog.dismiss());
+  await (await openEditor(deleting)).locator('[data-act="delete"]').click();
+  await playerChangeVerified(deleting);
+  const after=await canonicalSnapshot(deleting);
+  assert.ok(after.isolatedRetiredPlayerIds.includes(created.id));
+  assert.ok(after.reservedPlayerPids.includes('P042'));
+  assert.ok(!after.players.some(row=>row.id===created.id));
+  assert.deepEqual(await photoBytes(deleting,edited.imageId),cropped);
+  assert.deepEqual(after.goldLedger,seed.goldLedger);
+  for (const filename of ['roster.json','roster.zip']) {
+    const settings=await openScoringPage(resumed,'settings.html');
+    await settleRollbackSourceMirror(settings);
+    const checkpoint=await settings.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(false,true));
+    assert.ok(checkpoint.gameRosterAuthority.rows.length);
+    const bytes=filename.endsWith('.zip') ? Buffer.from(await settings.evaluate(async checkpoint=>
+      Array.from(new Uint8Array(await (await TaskPointsResponsiveExport.buildZipBlob([
+        {path:'checkpoint.json',blob:new Blob([JSON.stringify(checkpoint)])}
+      ])).arrayBuffer())),checkpoint)) : Buffer.from(JSON.stringify(checkpoint));
+    allowRecoveryDialogs(settings);
+    await settings.locator('#settingsImportInput').setInputFiles({
+      name:filename,mimeType:filename.endsWith('.zip')?'application/zip':'application/json',buffer:bytes
+    });
+    await settings.waitForURL(/rollback\.html\?profile=/);
+    await fullProfileStatus(settings).getByText('Full profile verified.').waitFor();
+    assert.deepEqual((await canonicalSnapshot(settings)).isolatedRetiredPlayerIds,[created.id]);
+    assert.deepEqual(await photoBytes(settings,edited.imageId),cropped);
+    await settings.close();
+  }
+  const native=await rollbackLoader(resumed);
+  await native.evaluate(()=>{
+    const core=TaskPointsCore,state=core.parseTaskPointsStorageJson(localStorage.getItem(core.STORAGE_KEY));
+    localStorage.setItem('taskpoints_backup_latest',JSON.stringify({timestamp:new Date().toISOString(),reason:'Synthetic roster rolling',
+      storageKey:core.STORAGE_KEY,summary:{tasks:state.tasks.length,completions:state.completions.length},state}));
+  });
+  assert.equal((await native.evaluate(()=>TaskPointsStateRuntimeV2.captureIsolatedNativeProfileBackup('rolling:latest'))).verified,true);
+  const restore=await native.evaluate(async()=>{
+    const runtime=TaskPointsStateRuntimeV2,checkpoint=await runtime.readIsolatedNativeProfileBackup('rolling:latest');
+    return runtime.startIsolatedNativeProfileRecovery('rolling:latest',checkpoint.checksum);
+  });
+  assert.equal((await fullProfileResume(native,restore)).confirmedDurable,true);
+  assert.deepEqual((await canonicalSnapshot(native)).isolatedRetiredPlayerIds,[created.id]);
+  assert.deepEqual(await photoBytes(native,edited.imageId),cropped);
+  const settings=await openScoringPage(resumed,'settings.html');
+  const reset=await fullProfileWrite(settings,'reset-full-profile');
+  assert.equal((await fullProfileResume(await rollbackLoader(resumed),reset)).confirmedDurable,true);
+  assert.deepEqual((await verifiedRoster(await rosterGamePage(resumed))).payload,{});
+});
+
+test('M06 settlement repeats a winner flip without duplicating earlier ledger rows',async t=>{
+  const {context,game}=await startSettlementFixture(t);
+  const original=await savedSettlement(game);
+  const first=await startSettlement(game,original.row,[38,40]);
+  const loader=await rollbackLoader(context);
+  const firstReceipt=(await fullProfileResume(loader,first)).receipt;
+  const intermediate=await savedSettlement(loader);
+  verifyFlippedSettlement(original,intermediate);
+  const secondPage=await openScoringPage(context,'matchups.html');
+  await secondPage.locator('#matchupsChronological .matchup-item').filter({hasText:'Synthetic Gold Beta'}).waitFor({state:'attached'});
+  await settleRollbackSourceMirror(secondPage);
+  const second=await startSettlement(secondPage,intermediate.row,[50,40]);
+  const secondReceipt=(await fullProfileResume(await rollbackLoader(context),second)).receipt;
+  const after=await savedSettlement(await rollbackLoader(context));
+  assert.equal(after.row.goldOutcome.adjustmentRevision,2);
+  assert.equal(after.row.goldOutcome.winnerId,'GP-A');
+  assert.deepEqual(after.ledger.slice(0,intermediate.ledger.length),intermediate.ledger);
+  assert.deepEqual(after.ledger.slice(intermediate.ledger.length).map(row=>[row.playerId,row.amount,row.balanceAfter]).sort(),
+    [['GP-A',3.5,13],['GP-B',-2.7,18]]);
+  assert.deepEqual(firstReceipt.intent.profile.settlement.originalPayout,secondReceipt.intent.profile.settlement.originalPayout);
+  const retry=await fullProfileResume(await rollbackLoader(context),second);
+  assert.equal(retry.replayed,true);
+  assert.deepEqual(retry.receipt,secondReceipt);
+});
+
+test('M06 settlement edits the opponent in a real YOU matchup and preserves the verified YOU score',async t=>{
+  const seed=JSON.parse(JSON.stringify(settlementFixture()).replaceAll('GP-A','YOU'));
+  seed.players=seed.players.filter(row=>row.id!=='YOU');
+  seed.gameHistory=seed.gameHistory.filter(row=>row.playerId!=='YOU');
+  seed.completions=[{id:'verified-you-day-score',title:'Synthetic verified score',points:50,completedAtISO:settledAt}];
+  const {game}=await startSettlementFixture(t,seed);
+  const original=await savedSettlement(game);
+  await assert.rejects(startSettlement(game,original.row,[49,55]),/matchup_settlement_source_unverified/);
+  assert.deepEqual(await savedSettlement(game),original);
+  game.removeAllListeners('dialog');
+  const labels=[];
+  game.on('dialog',dialog=>{
+    labels.push(dialog.message());
+    return dialog.type()==='prompt' ? dialog.accept('55') : dialog.dismiss();
+  });
+  await game.locator('#matchupsChronological > section').filter({hasText:'Synthetic Gold Beta'})
+    .locator('.matchup-collapsible-header').click();
+  await game.locator('#matchupsChronological .matchup-item').filter({hasText:'Synthetic Gold Beta'})
+    .getByRole('button',{name:'Edit scores'}).click();
+  await game.waitForURL(/rollback\.html\?profile=/);
+  await settlementStatus(game).waitFor();
+  const after=await savedSettlement(game);
+  assert.deepEqual(labels,['Edit Synthetic Gold Beta score:']);
+  assert.deepEqual([after.row.scoreA,after.row.playerAScore,after.row.scoreB,after.row.playerBScore],[50,50,55,55]);
+  assert.deepEqual([after.row.result,after.row.winnerId,after.row.diff],['you-loss','GP-B',-5]);
+  assert.equal(after.row.goldOutcome.winnerId,'GP-B');
+  assert.deepEqual(after.ledger.slice(0,original.ledger.length),original.ledger);
+  assert.deepEqual(after.ledger.slice(original.ledger.length).map(row=>[row.playerId,row.amount]).sort(),
+    [['GP-B',3],['YOU',-3.5]]);
+  assert.ok(!after.history.some(row=>row.playerId==='YOU'));
+});
+
+test('M06 roster verifies Player Profile ratings, Achievements badges and signed V1 readmission',async t=>{
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,gameRoster:true,settlementSeed:settlementFixture()});
+  await admitCollection(page);
+  const game=await rosterGamePage(context);
+  await settleRollbackSourceMirror(game);
+  await game.evaluate(()=>{location.hash='player=GP-A';});
+  await game.locator('[data-tp-profile-action="edit-ratings"]').click();
+  const ratings=game.locator('#tpPlayerRatingsForm');
+  await ratings.locator('[name="baseline"]').fill('73');
+  await ratings.getByRole('button',{name:'Save ratings'}).click();
+  await playerChangeVerified(game);
+  assert.equal((await canonicalSnapshot(game)).players[0].baseline,73);
+  const achievements=await openScoringPage(context,'achievements.html');
+  achievements.removeAllListeners('dialog');
+  achievements.on('dialog',dialog=>dialog.type()==='confirm' ? dialog.accept() : dialog.dismiss());
+  await achievements.locator('#badgesTabBtn').click();
+  await achievements.locator('.addBadgeBtn[data-player-id="GP-A"]').click();
+  await playerChangeVerified(achievements);
+  assert.deepEqual((await canonicalSnapshot(achievements)).playerBadges['GP-A'],['retroWinner']);
+  const source=await openScoringPage(context,'settings.html');
+  await settleRollbackSourceMirror(source);
+  const frozen=await source.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));
+  assert.ok(frozen.gameRosterAuthority.rows.length);
+  const destination=await completionProfile(t);
+  await configureContext(destination.context);
+  const target=await rollbackLoader(destination.context);
+  await restoreCompletionCheckpoint(target,frozen);
+  const legacy=await rosterGamePage(destination.context);
+  assert.equal((await canonicalSnapshot(legacy)).players[0].baseline,73);
+  await legacy.evaluate(()=>{location.hash='player=GP-A';});
+  await legacy.locator('[data-tp-profile-action="edit-ratings"]').click();
+  await legacy.locator('#tpPlayerRatingsForm [name="baseline"]').fill('76');
+  await legacy.locator('#tpPlayerRatingsForm').getByRole('button',{name:'Save ratings'}).click();
+  await legacy.waitForFunction(()=>TaskPointsCore.readPendingPlayerEdits().some(row=>row.patch.baseline===76)
+    || TaskPointsCore.readTaskPointsStoredState().players.find(row=>row.id==='GP-A').baseline===76);
+  const code=await target.evaluate(checkpoint=>TaskPointsStateRuntimeV2.getIsolatedCollectionDestination(checkpoint),frozen);
+  const grant=await source.evaluate(code=>TaskPointsStateRuntimeV2.authorizeIsolatedCollectionDestination(code),code);
+  const readmit=await target.evaluate(([checkpoint,grant])=>TaskPointsStateRuntimeV2.readmitIsolatedDetachedCollection(checkpoint,grant),[frozen,grant]);
+  assert.equal(readmit.confirmedDurable,true);
+  const reopened=await rosterGamePage(await destination.restart());
+  const proof=await verifiedRoster(reopened);
+  assert.equal(proof.payload.players.find(row=>row.id==='GP-A').baseline,76);
+  assert.deepEqual(proof.payload.playerBadges['GP-A'],['retroWinner']);
+});
+
+test('M06 roster fences competing requests and resumes a combined edit after quota and restart',async t=>{
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,gameRoster:true,settlementSeed:settlementFixture()});
+  await admitCollection(page);
+  const game=await rosterGamePage(context),peer=await rosterGamePage(context);
+  await settleRollbackSourceMirror(game);
+  const {basis}=await verifiedRoster(game);
+  const start=(tab,note)=>tab.evaluate(async ([basis,note])=>{
+    const canvas=document.createElement('canvas');canvas.width=8;canvas.height=8;
+    canvas.getContext('2d').fillRect(0,0,8,8);
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+    return TaskPointsStateRuntimeV2.startIsolatedGameRoster({mode:'edit',playerId:'GP-A',fields:{notes:note},basis},blob);
+  },[basis,note]);
+  const attempts=await Promise.allSettled([start(game,'first competing note'),start(peer,'second competing note')]);
+  assert.equal(attempts.filter(result=>result.status==='fulfilled').length,1);
+  const winner=attempts.findIndex(result=>result.status==='fulfilled');
+  const note=['first competing note','second competing note'][winner],id=attempts[winner].value;
+  const loader=await rollbackLoader(context);
+  await loader.evaluate(()=>{
+    const write=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(key,value) {
+      if (key===TaskPointsCore.STORAGE_KEY) throw new DOMException('Synthetic roster snapshot quota','QuotaExceededError');
+      return write.call(this,key,value);
+    };
+  });
+  await assert.rejects(fullProfileResume(loader,id),/Synthetic roster snapshot quota/);
+  const before=await canonicalSnapshot(loader);
+  assert.notEqual(before.players[0].notes,note);
+  assert.ok(!before.players[0].imageId);
+  assert.ok((await photoBytes(loader,'img_v2_'+id)).length>0);
+  const saved=await fullProfileResume(await rollbackLoader(await profile.restart()),id);
+  assert.equal(saved.confirmedDurable,true);
+  const reopened=await rollbackLoader(await profile.restart());
+  const replay=await fullProfileResume(reopened,id);
+  assert.equal(replay.replayed,true);
+  assert.deepEqual(replay.receipt,saved.receipt);
+  const current=await canonicalSnapshot(reopened);
+  assert.equal(current.players[0].notes,note);
+  assert.equal(current.players[0].imageId,'img_v2_'+id);
+  assert.deepEqual(await photoBytes(reopened,current.players[0].imageId),replay.receipt.intent.profile.roster.photo.image.bytes);
+});
+
+test('M06 settlement holds unreceipted adjustments and tournament results with their original evidence',async t=>{
+  for (const unsupported of [{adjustmentRevision:1},{tournament:true}]) {
+    const seed=settlementFixture();
+    const row=structuredClone(seed.matchups[0]);
+    if (unsupported.tournament) row.matchupType='tournament';
+    else row.goldOutcome.adjustmentRevision=unsupported.adjustmentRevision;
+    seed.matchups=[row];
+    seed.schedule[0].matchups=[row];
+    const {game}=await startSettlementFixture(t,seed);
+    const before=await savedSettlement(game);
+    await assert.rejects(startSettlement(game,before.row,[52,40]),/matchup_settlement_source_unverified/);
+    assert.deepEqual(await savedSettlement(game),before);
+    assert.equal(await game.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery('matchups')),null);
+  }
 });

@@ -1389,10 +1389,18 @@ preferences are admitted under the signed destination handoff.
 - [x] Carry the preference bundle through registered full-profile JSON and
   ZIP, native rolling recovery, Reset All, and detached V1 readmission.
   Preserve Game records and image bytes during demonstrated recovery.
-- [ ] Admit and verify the entire Game data bundle. Preserve roster IDs,
-  profile and player journals, badges, images, schedules, results, ranking
-  and season metadata. Qualify player creation, edits, deletion, image
-  replacement, and every cross-page reader and writer together.
+- [x] Admit the supported player roster and its pending profile patches.
+  The same V2 recovery path serves Game Create, Edit and Delete, active
+  status and ratings, Player Profile, PID assignment and Achievements
+  badges. Keep unknown player fields, original IDs, reserved PIDs and
+  retired IDs. Malformed roster or journal evidence requires review.
+- [x] Use the existing Game scheduler for regular future slates after
+  roster changes. Keep today and historical data. Stage combined profile
+  and image changes with verified image bytes before linking them. Keep
+  the prior attachment available after replacement or player deletion.
+- [ ] Admit the remaining Game data. Season-controlled schedules, automatic
+  simulation, rollover, and remaining Game history writers still need
+  their own verified handoff.
 - [x] Prove the linked transaction for a first correction of a supported
   settled historical NPC matchup. The real Matchups editor stages the V2
   intent, including the original payout, corrected scores, copied results
@@ -1403,22 +1411,26 @@ preferences are admitted under the signed destination handoff.
 - [x] Prove a staged player photo replacement and the real clear-photo
   control in a synthetic profile. Verify the replacement bytes before the
   live reference changes. Keep the old image available in recovery.
-- [ ] Qualify additional settlement cases. The supported route requires an
-  explicit unique matchup and historical source scores, matching original
-  ledger rows and balances, and a first adjustment with no season effects.
-  YOU, Season or tournament results, already adjusted matchups, ambiguous
-  payout history and changes that need unrelated corrections require
-  further verified transitions.
-- [ ] Qualify the entire Game bundle in profile recovery, including supported
-  detached V1 roster or result edits and attachment replacement. Qualify
-  the physical iPhone handoff, older clients, and production separately.
+- [x] Correct supported YOU matchups through the real opponent score
+  editor, using the current verified Task-derived YOU score. Repeat
+  supported corrections only with a complete V2 receipt chain. Verify
+  the original payout, prior adjustments, and the new net delta.
+- [ ] Support Season and tournament corrections that can change series
+  records, progression, or payouts. Earlier adjustments without complete
+  receipts, ambiguous historical greed evidence, and unrelated payout
+  changes stay held.
+- [x] Verify roster JSON and ZIP, registered rolling restore, Reset All,
+  and signed readmission of a detached V1 rating edit.
+- [ ] Finish recovery qualification for remaining Game domains. Detached
+  V1 roster removals without verified deletion lineage require review.
+  Qualify the physical iPhone handoff, older clients, and production separately.
 
 M06 remains **Working**. The supported correction uses V2 authority for
 admission and recovery. The result and adjustment remain in the verified
 compatible snapshot for existing readers. General Gold ownership and the
-ordinary V1 payout process retain their current authority. Player creation,
-editing, deletion, activation, ratings and badges still need a safe roster
-transition. Combined roster and photo writes require their own evidence.
+ordinary V1 payout process retain their current authority. General
+simulation and season writers still use the established V1 scoring and
+conflict protections.
 
 The candidate passed all five M06 Chromium cases and all nine selected
 Task, Today, Projects, Notes, scoring, and recovery cases. The synchronized
@@ -1435,3 +1447,11 @@ winner flip, margin-only adjustment, quota and restart, signed rollback and
 readmission, profile JSON and ZIP, registered rolling restore, and Reset
 All. The photo case interrupted the snapshot write after the image bytes
 were verified, then resumed and used the real clear-photo control.
+
+The roster and settlement follow-up against `aea2e5d2` passed all 16
+M06 Chromium cases, including the focused hold test. The 13 existing
+cross-feature browser cases passed on both revisions. Both Node runs
+had 3,163 passes, the same 19 failures and one TODO, including the
+separately run maintenance contract. The new cases cover concurrent
+roster requests, a paused combined photo write, reserved IDs, native
+restore, signed readmission, verified YOU scores and repeat payouts.

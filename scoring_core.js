@@ -31,6 +31,7 @@
   let isolatedGamePreferencesSelected = false;
   let isolatedMatchupCorrectionSelected = false;
   let isolatedGamePhotoSelected = false;
+  let isolatedRosterSelected = false;
   let isolatedCollectionDeletedRewards = new Set();
 
   function rememberIsolatedCollection(raw) {
@@ -140,6 +141,37 @@
     return isolatedGamePhotoSelected;
   }
 
+  const GAME_ROSTER_FIELDS = ['players','reservedPlayerPids','youName','youNotes','youRivalId','youPrimaryColor',
+    'youSecondaryColor','youImageId','isolatedRetiredPlayerIds','playerBadges'];
+  function gameRosterProjection(state) {
+    return Object.fromEntries(GAME_ROSTER_FIELDS.filter(key=>Object.hasOwn(state,key)).map(key=>[key,state[key]]));
+  }
+
+  function usesIsolatedRoster() {
+    if (!isolatedCompletionOrigin) return false;
+    try {
+      const fixture=JSON.parse(global.localStorage.getItem(ISOLATED_TASK_FIXTURE_KEY));
+      isolatedRosterSelected ||= fixture?.syntheticOnly===true && fixture.taskCollection===true
+        && fixture.gameRosterCollection===true;
+    } catch (_) { /* Keep a prior admission if the marker is unreadable. */ }
+    return isolatedRosterSelected;
+  }
+
+  function preserveOwnedRoster(next,latest) {
+    for (const key of GAME_ROSTER_FIELDS) {
+      if (Object.hasOwn(latest,key)) next[key]=latest[key];
+      else delete next[key];
+    }
+    return next;
+  }
+
+  function usesDetachedGameRoster() {
+    if (!isolatedCompletionPage || usesIsolatedRoster()) return false;
+    try {
+      return JSON.parse(localStorage.getItem('taskpoints_isolated_collection_restore_receipt_v1'))?.gameRosterAuthority===1;
+    } catch (_) { return false; }
+  }
+
   function isolatedGamePreferenceWriteBlocked(key) {
     return !checkedProfileWrite && GAME_PREFERENCE_KEYS.includes(String(key)) && usesIsolatedGamePreferences();
   }
@@ -213,6 +245,7 @@
       if (this===storage && isolatedProjectsWriteBlocked(key)) throw refused();
       if (this===storage && isolatedNotesWriteBlocked(key)) throw refused();
       if (this===storage && isolatedGamePreferenceWriteBlocked(key)) throw refused();
+      if (this===storage && String(key)==='taskpoints_pending_player_edits_v1' && !checkedProfileWrite && usesIsolatedRoster()) throw refused();
       if (this===storage && String(key)===TODAY_LIST_KEY && !checkedProfileWrite && usesIsolatedTodayCollection()) throw refused();
       if (this===storage && String(key)===STORAGE_KEY && isDetachedCollectionRecoveryPending()) throw refused();
       if (this===storage && String(key)===STORAGE_KEY && !checkedProfileWrite && !checkedCollectionWrite && isIsolatedTaskCollectionSelected(true)) {
@@ -226,7 +259,8 @@
       if (this===storage && (isolatedProfileWriteBlocked() || (!checkedProfileWrite && (
         (String(key)===STORAGE_KEY && isIsolatedCollectionRecoveryHeld())
         || (String(key)===TODAY_LIST_KEY && usesIsolatedTodayCollection()) || isolatedProjectsWriteBlocked(key)
-        || isolatedNotesWriteBlocked(key) || isolatedGamePreferenceWriteBlocked(key))))) throw refused();
+        || isolatedNotesWriteBlocked(key) || isolatedGamePreferenceWriteBlocked(key)
+        || (String(key)==='taskpoints_pending_player_edits_v1' && usesIsolatedRoster()))))) throw refused();
       return removeItem.call(this,key);
     };
     prototype.clear=function collectionCheckedClear() {
@@ -784,8 +818,7 @@
   let playerJournalFlushActive = false;
   let lastPlayerJournalInteractionAt = Date.now();
 
-  function readPendingPlayerEdits() {
-    const raw = localStorage.getItem(PENDING_PLAYER_EDITS_KEY);
+  function readPendingPlayerEdits(raw = localStorage.getItem(PENDING_PLAYER_EDITS_KEY)) {
     if (!raw) return [];
     let document;
     try { document = JSON.parse(raw); } catch (_) { throw new Error('Player edit journal is malformed; original bytes preserved.'); }
@@ -825,10 +858,11 @@
   }
 
   function schedulePlayerJournalFlush(delayMs = PLAYER_JOURNAL_QUIET_MS) {
+    if (usesIsolatedRoster()) return;
     if (playerJournalTimer != null) clearTimeout(playerJournalTimer);
     playerJournalTimer = setTimeout(() => {
       playerJournalTimer = null;
-      if (playerJournalFlushActive) return;
+      if (playerJournalFlushActive || usesIsolatedRoster()) return;
       const quietFor = Date.now() - lastPlayerJournalInteractionAt;
       if (quietFor < PLAYER_JOURNAL_QUIET_MS
         || global.document?.visibilityState === 'hidden'
@@ -856,6 +890,7 @@
   }
 
   function stagePlayerEdit(state, playerId, options = {}) {
+    if (usesIsolatedRoster()) return {saved:false,reason:'verified_roster_required'};
     const id = String(playerId || '').trim();
     const player = (Array.isArray(state?.players) ? state.players : [])
       .find(row => String(row?.id || '') === id);
@@ -1710,6 +1745,20 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
   function replaceCheckedTaskPointsStorage(storageKey, serializedCandidate) {
     let collection=false;
     if (storageKey === STORAGE_KEY) {
+      if (usesDetachedGameRoster()) {
+        const before=parseTaskPointsStorageJson(localStorage.getItem(STORAGE_KEY),null);
+        const after=parseTaskPointsStorageJson(serializedCandidate,null);
+        const retired=before?.isolatedRetiredPlayerIds ?? [];
+        if (!after || !deepEqual(retired,after.isolatedRetiredPlayerIds ?? [])
+          || after.players?.some(player=>retired.includes(player.id)))
+          throw Error('Detached recovery cannot revive a retired player.');
+      }
+      if (usesIsolatedRoster()) {
+        const before=parseTaskPointsStorageJson(localStorage.getItem(STORAGE_KEY),null);
+        const after=parseTaskPointsStorageJson(serializedCandidate,null);
+        if (!before || !after || !deepEqual(gameRosterProjection(before),gameRosterProjection(after)))
+          throw Error('Use a verified roster change before replacing player records.');
+      }
       if (usesIsolatedGamePhoto()) {
         const links=raw=>{
           const snapshot=parseTaskPointsStorageJson(raw,null);
@@ -1911,7 +1960,7 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
 
   async function saveImageBlob(imageId, blob) {
     if (!imageId || !blob) return;
-    if (usesIsolatedGamePhoto()) throw Error('Use a verified Game photo change before saving an image.');
+    if (usesIsolatedGamePhoto() || usesIsolatedRoster()) throw Error('Use a verified Game photo change before saving an image.');
     const db = await openImageDb();
     const tx = db.transaction(IMAGE_STORE_NAME, 'readwrite');
     const store = tx.objectStore(IMAGE_STORE_NAME);
@@ -1929,7 +1978,7 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
 
   async function deleteImageBlob(imageId) {
     if (!imageId) return;
-    if (usesIsolatedGamePhoto()) throw Error('Use a verified Game photo change before removing an image.');
+    if (usesIsolatedGamePhoto() || usesIsolatedRoster()) throw Error('Use a verified Game photo change before removing an image.');
     const db = await openImageDb();
     const tx = db.transaction(IMAGE_STORE_NAME, 'readwrite');
     const store = tx.objectStore(IMAGE_STORE_NAME);
@@ -8846,6 +8895,12 @@ return { state: merged, storageKey };
       }
     }
     if (storageKey === STORAGE_KEY && latest) assertRecordedNpcHistoryPreserved(latest, next, options);
+    if (storageKey===STORAGE_KEY && latest && usesIsolatedRoster()) {
+      if (options.savePath==='achievements-player-badge') throw Error('Use a verified roster change before assigning badges.');
+      preserveOwnedRoster(next,latest);
+    }
+    if (storageKey===STORAGE_KEY && latest && usesDetachedGameRoster()
+      && Object.hasOwn(latest,'isolatedRetiredPlayerIds')) next.isolatedRetiredPlayerIds=latest.isolatedRetiredPlayerIds;
     return preserveAuthoritativeNotesBeforeSave(next, storageKey, options);
   }
 
@@ -9043,7 +9098,7 @@ if (!userInitiatedSave && blockedUntil > Date.now()) {
         const size = summarizeStateSizes(candidateWithSticky);
         console.log(`[TP saveStateSnapshot] success stage=${stage} trimmed=${trimmed} savePath=${savePath} storageKey=${storageKey} completions=${size.completions} gameHistory=${size.gameHistory} matchups=${size.matchups} workHistory=${size.workHistory} schedule=${size.schedule}`);
       }
-      if (storageKey === STORAGE_KEY) {
+      if (storageKey === STORAGE_KEY && !usesIsolatedRoster()) {
         try {
           if (options.allowDestructiveOverwrite === true) {
             // An explicitly confirmed import/restore supersedes prior edits.
@@ -12242,6 +12297,9 @@ return Number(cappedScore.toFixed(1));
     usesIsolatedGamePreferences,
     usesIsolatedMatchupCorrection,
     usesIsolatedGamePhoto,
+    usesIsolatedRoster,
+    gameRosterProjection,
+    preserveOwnedRoster,
     assertRecordedNpcHistoryPreserved,
     usesDetachedNotesCollection,
     withDetachedNotesWrite,

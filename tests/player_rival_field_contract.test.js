@@ -93,6 +93,7 @@ test('YOU can select, clear, and change rivals without editing the NPC roster', 
       players: [{ id: 'npc1', name: 'One', rivalId: 'npc2' }, { id: 'npc2', name: 'Two' }]
     },
     editingPlayerId: 'YOU',
+    usesVerifiedRoster: () => false,
     DEFAULT_PRIMARY_COLOR: '#ffffff',
     DEFAULT_SECONDARY_COLOR: '#888888',
     getYouPlayerColors() { return { primaryColor: ctx.state.youPrimaryColor, secondaryColor: ctx.state.youSecondaryColor }; },

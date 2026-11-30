@@ -292,6 +292,14 @@
     next.playerBadges[playerId] = hasBadge
       ? currentBadges.filter((id) => id !== badgeId)
       : currentBadges.concat(badgeId);
+    if (window.TaskPointsCore?.usesIsolatedRoster?.()) {
+      const runtime=window.TaskPointsStateRuntimeV2;
+      runtime.readIsolatedGameRoster().then(({basis})=>runtime.startIsolatedGameRoster({
+        mode:'badge',playerId,basis,fields:{badges:next.playerBadges[playerId]}
+      })).then(id=>{window.location.href='rollback.html?profile='+encodeURIComponent(id);})
+        .catch(error=>alert('The badge change could not be verified. '+error.message));
+      return;
+    }
 
     const savedState = saveAchievementsPageState(next);
     renderBadgesTab(savedState);

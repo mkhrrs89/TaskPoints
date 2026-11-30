@@ -70,8 +70,10 @@
         if (!result.confirmedDurable) throw new Error('Profile receipt could not be verified.');
         const matchup=result.receipt.intent.operation==='correct-settled-matchup';
         const photo=result.receipt.intent.operation==='change-player-photo';
-        status.textContent=matchup ? 'Matchup and Gold adjustment verified.' : photo ? 'Player photo verified.' : 'Full profile verified.';
-        document.getElementById(matchup ? 'openCorrectedMatchups' : photo ? 'openRecoveredGame' : 'openRecoveredHome').hidden=false;
+        const roster=result.receipt.intent.operation==='change-game-roster';
+        status.textContent=matchup ? 'Matchup and Gold adjustment verified.' : photo ? 'Player photo verified.'
+          : roster ? 'Player change verified.' : 'Full profile verified.';
+        document.getElementById(matchup ? 'openCorrectedMatchups' : photo || roster ? 'openRecoveredGame' : 'openRecoveredHome').hidden=false;
       } catch (error) {
         status.textContent=`Profile recovery is paused. ${error.message}`;
         resume.disabled=false;

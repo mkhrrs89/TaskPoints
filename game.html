@@ -1705,7 +1705,34 @@ async function saveImageFromDataUrl(dataUrl, existingImageId) {
 }
 
 function usesVerifiedGamePhotos() {
-  return window.TaskPointsCore?.usesIsolatedGamePhoto?.();
+  return window.TaskPointsCore?.usesIsolatedGamePhoto?.() || usesVerifiedRoster();
+}
+
+function usesVerifiedRoster() {
+  return window.TaskPointsCore?.usesIsolatedRoster?.();
+}
+
+async function changeVerifiedRoster(request,dataUrl) {
+  if (savingGamePhoto) return;
+  const status=$("gamePhotoStatus");
+  savingGamePhoto=true;
+  status.textContent="Verifying the player change…";
+  try {
+    const blob=dataUrl ? TaskPointsCore.dataUrlToBlob(dataUrl) : null;
+    if (dataUrl && !blob) throw Error("The selected photo could not be read.");
+    const runtime=TaskPointsStateRuntimeV2;
+    const {basis}=await runtime.readIsolatedGameRoster();
+    const id=await runtime.startIsolatedGameRoster({...request,basis},blob,candidate=>{
+      ensureUpcomingSchedule(7,tomorrowDateKey(),true,candidate);
+      return candidate.schedule;
+    });
+    window.location.href="rollback.html?profile="+encodeURIComponent(id);
+  } catch (error) {
+    status.textContent="Player change paused. "+error.message;
+    const pending=await TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery("game").catch(()=>null);
+    if (pending) showPendingGamePhoto(pending);
+    alert(status.textContent);
+  } finally {savingGamePhoto=false;}
 }
 
 function showPendingGamePhoto(id) {
@@ -2572,9 +2599,9 @@ function populateCreatePlayerRivalSelect(selectedRivalId = "") {
     : "";
 }
 
-function getAllParticipantIds(){
+function getAllParticipantIds(source = state){
   const ids = ['YOU'];
-  (state.players || []).forEach(p => {
+  (source.players || []).forEach(p => {
     if (p && p.id && isPlayerActive(p)) ids.push(p.id);
   });
   return ids;
@@ -2595,11 +2622,11 @@ function tomorrowDateKey(baseKey = getGameDayKey(new Date())) {
   return dateKey(baseDate);
 }
 
-function buildDailySchedule(dateKeyStr, participantIds, signature){
-  if (window.TaskPointsCore?.shouldUseSeasonMatchupControl && TaskPointsCore.shouldUseSeasonMatchupControl(state, dateKeyStr) && typeof TaskPointsCore.buildSeasonDailySlate === "function") {
-    const seasonSlate = TaskPointsCore.buildSeasonDailySlate(state, dateKeyStr);
+function buildDailySchedule(dateKeyStr, participantIds, signature, source = state){
+  if (window.TaskPointsCore?.shouldUseSeasonMatchupControl && TaskPointsCore.shouldUseSeasonMatchupControl(source, dateKeyStr) && typeof TaskPointsCore.buildSeasonDailySlate === "function") {
+    const seasonSlate = TaskPointsCore.buildSeasonDailySlate(source, dateKeyStr);
     if (seasonSlate.ok) {
-      if (seasonSlate.updatedSeason) state.currentSeason = seasonSlate.updatedSeason;
+      if (seasonSlate.updatedSeason) source.currentSeason = seasonSlate.updatedSeason;
       return {
         date: dateKeyStr,
         dateKey: dateKeyStr,
@@ -2607,7 +2634,7 @@ function buildDailySchedule(dateKeyStr, participantIds, signature){
         byeIds: [],
         participantSignature: signature,
         seasonMatchupControl: true,
-        seasonScheduleSignature: window.TaskPointsCore?.getSeasonScheduleSignature ? TaskPointsCore.getSeasonScheduleSignature(state, dateKeyStr) : '',
+        seasonScheduleSignature: window.TaskPointsCore?.getSeasonScheduleSignature ? TaskPointsCore.getSeasonScheduleSignature(source, dateKeyStr) : '',
         seasonWarnings: seasonSlate.warnings || []
       };
     }
@@ -2655,23 +2682,24 @@ function buildDayFromExisting(dateKeyStr, participantIds, signature, matchups){
   };
 }
 
-function ensureUpcomingSchedule(days = 7, startDateKey = null, forceRebuildFromStart = false){
+function ensureUpcomingSchedule(days = 7, startDateKey = null, forceRebuildFromStart = false, source = state){
   const today = new Date();
   today.setHours(0,0,0,0);
   const todayKey = dateKey(today);
   const regenFromKey = startDateKey || todayKey;
   let changed = false;
 
-  if (window.TaskPointsCore?.repairSeasonControlledScheduleFromSyncedSeason) {
+  if (source === state && window.TaskPointsCore?.repairSeasonControlledScheduleFromSyncedSeason) {
     const repaired = TaskPointsCore.repairSeasonControlledScheduleFromSyncedSeason(state, { todayDateKey: todayKey, nowISO: `${todayKey}T12:00:00.000Z` });
     if (repaired?.state) state = repaired.state;
+    source = state;
     if (repaired?.changed) changed = true;
   }
 
-  const participants = getAllParticipantIds();
+  const participants = getAllParticipantIds(source);
   const signature = participantSignature(participants);
-  const existingSchedule = Array.isArray(state.schedule)
-    ? state.schedule.filter(d => d && typeof d.date === 'string')
+  const existingSchedule = Array.isArray(source.schedule)
+    ? source.schedule.filter(d => d && typeof d.date === 'string')
     : [];
   const existingByDate = new Map();
   existingSchedule.forEach((day) => {
@@ -2687,7 +2715,7 @@ function ensureUpcomingSchedule(days = 7, startDateKey = null, forceRebuildFromS
   const neededDateSet = new Set(neededDates);
 
   const existingMatchupsByDate = new Map();
-  (state.matchups || []).forEach((m) => {
+  (source.matchups || []).forEach((m) => {
     const key = getMatchupDateKey(m);
     if (!key) return;
     if (!existingMatchupsByDate.has(key)) existingMatchupsByDate.set(key, []);
@@ -2720,8 +2748,8 @@ const rebuiltNeeded = neededDates.map((key) => {
     }
   }
 
-  const seasonControlApplies = window.TaskPointsCore?.shouldUseSeasonMatchupControl && TaskPointsCore.shouldUseSeasonMatchupControl(state, key);
-  const existingSeasonControlledValid = seasonControlApplies && window.TaskPointsCore?.isValidSeasonControlledScheduleDay && TaskPointsCore.isValidSeasonControlledScheduleDay(state, key, existing);
+  const seasonControlApplies = window.TaskPointsCore?.shouldUseSeasonMatchupControl && TaskPointsCore.shouldUseSeasonMatchupControl(source, key);
+  const existingSeasonControlledValid = seasonControlApplies && window.TaskPointsCore?.isValidSeasonControlledScheduleDay && TaskPointsCore.isValidSeasonControlledScheduleDay(source, key, existing);
 
   if (existing && key < regenFromKey) {
     if (!seasonControlApplies || existingSeasonControlledValid) return existing;
@@ -2730,7 +2758,7 @@ const rebuiltNeeded = neededDates.map((key) => {
   if (key < regenFromKey) {
     if (existing && (!seasonControlApplies || existingSeasonControlledValid)) return existing;
     changed = true;
-    return buildDailySchedule(key, participants, signature);
+    return buildDailySchedule(key, participants, signature, source);
   }
 
   if (!forceRebuildFromStart && existing && existing.participantSignature === signature) {
@@ -2738,11 +2766,11 @@ const rebuiltNeeded = neededDates.map((key) => {
   }
 
   changed = true;
-  return buildDailySchedule(key, participants, signature);
+  return buildDailySchedule(key, participants, signature, source);
 });
 
   const untouchedOutsideWindow = existingSchedule.filter((day) => !neededDateSet.has(day.date));
-  state.schedule = [...untouchedOutsideWindow, ...rebuiltNeeded]
+  source.schedule = [...untouchedOutsideWindow, ...rebuiltNeeded]
     .sort((a, b) => String(a.date).localeCompare(String(b.date)));
   return changed;
 }
@@ -2926,6 +2954,17 @@ async function renderPlayers() {
   if (window.TaskPointsCore?.usesIsolatedTaskScoring?.() && !await TaskPointsCore.refreshIsolatedTaskScoring()) {
     container.textContent = 'Verified Task score unavailable.';
     return;
+  }
+  if (usesVerifiedRoster()) {
+    try {
+      const {payload}=await TaskPointsStateRuntimeV2.readIsolatedGameRoster();
+      state=TaskPointsCore.preserveOwnedRoster({...state},payload);
+      state.players ??= [];
+    } catch (error) {
+      container.textContent='Verified player roster unavailable.';
+      console.warn('The player roster could not be verified.',error);
+      return;
+    }
   }
 
   updateSortSelectUI();
@@ -3880,6 +3919,10 @@ function wirePlayerColorEditors(root = document) {
           return;
         }
 
+        if (usesVerifiedRoster()) {
+          await changeVerifiedRoster({mode:"edit",playerId:id,fields:{},pid:input.value});
+          return;
+        }
         state = saveState(result.state);
         openPlayerEditor(id);
         renderPlayers();
@@ -3888,12 +3931,16 @@ function wirePlayerColorEditors(root = document) {
 
       if (act === "delete"){
         const player = state.players.find(p => p.id === id);
-        if (usesVerifiedGamePhotos() && player?.imageId) {
+        if (!usesVerifiedRoster() && usesVerifiedGamePhotos() && player?.imageId) {
           alert("Removing a player and their photo together needs review.");
           return;
         }
         const name = player && player.name ? `"${player.name}"` : "this player";
         if (!confirm(`Delete ${name}? This cannot be undone.`)) return;
+        if (usesVerifiedRoster()) {
+          await changeVerifiedRoster({mode:"delete",playerId:id});
+          return;
+        }
         const idx = state.players.findIndex(p => p.id === id);
         if (idx !== -1){
           const lastKnownName = player && player.name ? player.name : "Unnamed";
@@ -3993,6 +4040,11 @@ if (act === "clear-you-photo") {
     const youColors = getYouPlayerColors();
     const nextPrimaryColor = normalizePlayerColor(primaryColorInput ? primaryColorInput.value : youColors.primaryColor, DEFAULT_PRIMARY_COLOR);
     const nextSecondaryColor = normalizePlayerColor(secondaryColorInput ? secondaryColorInput.value : youColors.secondaryColor, DEFAULT_SECONDARY_COLOR);
+    if (usesVerifiedRoster()) {
+      await changeVerifiedRoster({mode:"edit",playerId:"YOU",fields:{youName:nextName,
+        youRivalId:validRival ? nextRivalId : "",youPrimaryColor:nextPrimaryColor,youSecondaryColor:nextSecondaryColor}});
+      return;
+    }
     state.youName = nextName;
     state.youRivalId = validRival ? nextRivalId : "";
     state.youPrimaryColor = nextPrimaryColor;
@@ -4026,8 +4078,9 @@ const rivalInput     = card.querySelector('select[data-field="rivalId"]');
   const primaryColorInput = card.querySelector('input[data-field="primaryColor"]');
   const secondaryColorInput = card.querySelector('input[data-field="secondaryColor"]');
 
-        const player = state.players.find(p => p.id === id);
-        if (!player) return;
+        const existingPlayer = state.players.find(p => p.id === id);
+        if (!existingPlayer) return;
+        const player = usesVerifiedRoster() ? {...existingPlayer} : existingPlayer;
 
         const wasActive = isPlayerActive(player);
 
@@ -4113,6 +4166,14 @@ player.rivalId = rivalId && rivalId !== player.id ? rivalId : "";
     player.primaryColor = primaryColor;
     player.secondaryColor = secondaryColor;
 
+    if (usesVerifiedRoster()) {
+      const fields={name:player.name,notes:player.notes,active:player.active,baseline:player.baseline,variance:player.variance,
+        varianceTilt:player.varianceTilt,momentum:player.momentum,risky:player.risky,intimidation:player.intimidation,
+        poise:player.poise,greed:player.greed,streaky:player.streaky,style:player.style,rivalId:player.rivalId,
+        primaryColor:player.primaryColor,secondaryColor:player.secondaryColor};
+      await changeVerifiedRoster({mode:"edit",playerId:id,fields},imageData);
+      return;
+    }
     if (imageData){
       const nextImageId = await saveImageFromDataUrl(imageData, player.imageId);
       player.imageId = nextImageId || "";
@@ -4133,7 +4194,7 @@ player.rivalId = rivalId && rivalId !== player.id ? rivalId : "";
 
         const file = fileInput.files && fileInput.files[0];
         if (file){
-if (usesVerifiedGamePhotos()) {
+if (usesVerifiedGamePhotos() && !usesVerifiedRoster()) {
   alert("Saving player details and a new photo together needs review.");
   return;
 }
@@ -4173,7 +4234,7 @@ $("createPlayerForm").addEventListener("submit", (e)=>{
   const name = ($("playerName").value || "").trim();
   const notes = ($("playerNotes").value || "").trim();
   const file = $("playerImage").files && $("playerImage").files[0];
-  if (file && usesVerifiedGamePhotos()) {
+  if (file && usesVerifiedGamePhotos() && !usesVerifiedRoster()) {
     alert("Creating a player with a photo needs review.");
     return;
   }
@@ -4204,15 +4265,9 @@ const streaky = Number($("playerStreaky").value || 50);
   }
 
   const addPlayer = async (imageData) => {
-    const imageId = imageData ? await saveImageFromDataUrl(imageData) : "";
-
-    state.players.push({
-      id: makeId(),
-      pid: "",
+    const fields = {
       name,
       notes,
-      imageId: imageId || "",
-      createdAtISO: new Date().toISOString(),
       active: isActive,
       rivalId,
 
@@ -4232,8 +4287,13 @@ streaky: Math.min(100, Math.max(1, !Number.isFinite(streaky) || streaky === 0 ? 
 style: style || "balanced",
 primaryColor,
 secondaryColor
-
-    });
+    };
+    if (usesVerifiedRoster()) {
+      await changeVerifiedRoster({mode:"create",fields},imageData);
+      return;
+    }
+    const imageId = imageData ? await saveImageFromDataUrl(imageData) : "";
+    state.players.push({id:makeId(),pid:"",...fields,imageId:imageId || "",createdAtISO:new Date().toISOString()});
     refreshScheduleAfterRosterChange();
     state = saveState(state);
     $("playerName").value = "";
@@ -4517,6 +4577,7 @@ function setupMobileCollapsibles() {
 const playerProfiles = window.TaskPointsPlayerProfiles.create({
   getState: () => state,
   save: (updated, options) => { state = saveState(updated, options); return state; },
+  saveOwnedRoster: usesVerifiedRoster() ? changeVerifiedRoster : null,
   renderRoster: () => renderPlayers(),
   getYouName,
   getYouColors: () => getYouPlayerColors(),
@@ -4549,7 +4610,7 @@ playerProfiles.init();
 setupPlayerEditorModal();
 setupCreatePlayerModal();
 setupMobileCollapsibles();
-if (usesVerifiedGamePhotos())
+if (usesVerifiedGamePhotos() || usesVerifiedRoster())
   TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery("game")
     .then(id=>{ if (id) showPendingGamePhoto(id); })
     .catch(error=>{ $("gamePhotoStatus").textContent = "Photo recovery could not be verified. " + error.message; });

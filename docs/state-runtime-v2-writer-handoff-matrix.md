@@ -1153,16 +1153,16 @@ independent text writer.
 
 ## M06 synthetic Game writer handoff
 
-The demonstrated owner covers display preferences in a disposable loopback
-profile. The remaining routes continue through their existing V1 writers and
-the established scoring and recovery guards.
+The disposable loopback profile admits Game preferences and the supported
+roster. The remaining Game writers use the existing V1 scoring and recovery
+guards.
 
 | Route | Evidence and remaining work |
 | --- | --- |
 | Game sort, group-active switch and portrait or landscape gallery columns | All use the shared V2 sidecar transaction. The checked compatibility checkpoint preserves missing keys, exact strings and unknown Gallery fields. The ordinary V1 controls keep their existing isolated keys when opted out. |
 | Preference startup, peer refresh, and raw aliases | The Players page reads verified V2 preferences on startup and refreshes from the receipt after commit. Participating raw set and remove calls are refused. Uninstrumented old clients and browser-native aliases still need the controlled handoff. |
-| Profile JSON/ZIP, rolling backup, reset, rollback and signed readmission | Reuse the established generation and checkpoint transaction for the preference bundle. A detached V1 preference edit is readmitted by the signed successor. Game and image data remain in their existing profile and IndexedDB paths. |
-| Game and Player Profile Add, Edit, Delete, active toggle, ratings and PID | `game.html` and `player_profile.js` use player-journal and full-snapshot paths. Achievements can update player badges. Active roster changes can rebuild schedules. Preserve these relationships and pending patches under one owner before handing off the roster. |
-| Player and YOU upload, clear and crop | The selected synthetic photo route uses the shared V2 profile recovery intent. It stages and verifies new bytes in `taskpoints/images` before a verified snapshot changes the reference. The actual YOU clear control uses the same route. Previous bytes remain available for recovery. Combined player and photo edits and photo removal during roster deletion remain held in this route. |
-| Home and Game automatic schedule and simulation, Schedule, Season, Tournament, Matchups and Audit | These writers can change the schedule, drip plans, matchup results, game history, and current or archived Season records. Include ranking, automatic repairs and season rollovers. Synced Main recorded-NPC protection and verified Task scoring still apply. |
-| Explicit historical score edits, settled results, recovery and Gold | The real synthetic Matchups edit uses the shared recovery transition for a first correction with explicit NPC identities and original ledger evidence. Main's score-alias and Gold rules produce the correction. One compatible snapshot write stores both effects, with the original ledger prefix intact. The V2 receipt requires independent readback, and unfinished intents remain recoverable. Season-linked results, YOU, ambiguous or previously adjusted records, and general Gold settlement ownership remain open. |
+| Profile JSON/ZIP, rolling backup, reset, rollback and signed readmission | The shared generation and checkpoint transaction carries preference and roster bundles. Signed readmission verifies supported V1 preference and rating edits. Missing deletion lineage stays held, and retired player IDs must remain retired. |
+| Game and Player Profile Add, Edit, Delete, active toggle, ratings, PID and Achievements badges | The roster sidecar admits the ordered players, YOU fields, badges, reserved PIDs and validated pending journal. Actual controls use shared profile transitions, and ordinary saves preserve the owned roster. Deletion retains the player's last name where needed by existing matchup records. |
+| Player and YOU upload, clear and crop | The same shared transition stages and verifies bytes in `taskpoints/images` before a combined edit changes the player and photo reference. The actual clear control uses the verified photo action. Original image bytes remain in recovery after replacement or player deletion. |
+| Home and Game automatic schedule and simulation, Schedule, Season, Tournament, Matchups and Audit | Verified roster changes regenerate regular future schedules with the existing Game scheduler. Season-controlled regeneration, automatic simulation, rollover, and remaining history writers still use the established V1 protections. |
+| Explicit historical score edits, settled results, recovery and Gold | The real synthetic Matchups edit supports verified NPC and YOU records and repeat corrections with complete V2 lineage. Main's Gold rules calculate the net delta. Readback verifies the corrected result, original transactions and every prior adjustment. Season-linked results, ambiguous payout history and general Gold settlement ownership remain open. |

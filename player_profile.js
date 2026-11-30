@@ -255,6 +255,10 @@
       if (!target) return false;
       var parsed = parseRatings(form);
       if (!parsed.valid) { reportInvalidRating(form, parsed.field); return false; }
+      if (deps.saveOwnedRoster) {
+        void deps.saveOwnedRoster({mode:'edit',playerId:id,fields:parsed.values});
+        return false;
+      }
       applyRatings(target, parsed.values);
       deps.save(deps.getState(), { playerRatingJournalId: id });
       deps.renderRoster();
@@ -405,6 +409,15 @@
       }
       var primary = deps.normalizeColor(value('primaryColor'), '#FFFFFF');
       var secondary = deps.normalizeColor(value('secondaryColor'), '#808080');
+      if (deps.saveOwnedRoster) {
+        var ownedFields = id === 'YOU'
+          ? {youName:name,youNotes:value('notes'),youRivalId:rivalId,youPrimaryColor:primary,youSecondaryColor:secondary}
+          : {...pendingRatings?.values,name,notes:value('notes'),style:value('style'),rivalId,
+            primaryColor:primary,secondaryColor:secondary,active:Boolean(form.elements.namedItem('active')?.checked)};
+        void deps.saveOwnedRoster({mode:'edit',playerId:id,fields:ownedFields,
+          ...(pidAssignment?.changed ? {pid:pidAssignment.pid,allowReassign:true} : {})});
+        return false;
+      }
       var options = {};
       if (id === 'YOU') {
         st.youName = name;

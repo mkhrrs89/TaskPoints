@@ -1095,14 +1095,14 @@ const matchup = {
 
       async function editLinkedMatchupScores(matchup) {
         if (savingLinkedMatchup) return;
-        if (!matchup.id || [matchup.playerAId,matchup.playerBId].includes("YOU")) {
+        if (!matchup.id) {
           alert("This settled matchup needs review before it can be corrected.");
           return;
         }
         const expected = structuredClone(matchup);
-        const a = requestScoreInput(getName(matchup.playerAId,matchup),matchup.scoreA);
+        const a = matchup.playerAId === "YOU" ? matchup.scoreA : requestScoreInput(getName(matchup.playerAId,matchup),matchup.scoreA);
         if (a === null) return;
-        const b = requestScoreInput(getName(matchup.playerBId,matchup),matchup.scoreB);
+        const b = matchup.playerBId === "YOU" ? matchup.scoreB : requestScoreInput(getName(matchup.playerBId,matchup),matchup.scoreB);
         if (b === null) return;
         const status = $("matchupCorrectionStatus");
         savingLinkedMatchup = true;

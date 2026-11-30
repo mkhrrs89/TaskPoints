@@ -20159,7 +20159,7 @@
       if (global.localStorage.getItem(key) !== null) throw new Error('recovery_evidence_blocks_task_write');
     if (fixture.taskCollection===true || fixture.homeTaskId !== undefined) {
       if ((fixture.taskCollection!==true && (typeof fixture.homeTaskId !== 'string' || !fixture.homeTaskId))
-      || (scoringRead ? !recoveryLoader && !/^\/experiments\/v2-home-plus-one-day\/full\/(index|today|game|matchups|week|trash|archive|log|settings|projects|notes|audit)\.html$/.test(global.location.pathname)
+      || (scoringRead ? !recoveryLoader && !/^\/experiments\/v2-home-plus-one-day\/full\/(index|today|game|matchups|week|trash|archive|log|settings|projects|notes|audit|achievements)\.html$/.test(global.location.pathname)
         : global.location.pathname !== '/experiments/v2-home-plus-one-day/full/index.html')
       || global.localStorage.getItem('taskpoints_storage_guard_incident_v1') !== null)
       throw new Error('owned_home_task_context_or_recovery_conflict');
@@ -21575,13 +21575,25 @@
     keys:GAME_PREFERENCE_KEYS, empty:()=>({}), parse:parseOwnedGamePreferences,
     rows:ownedGamePreferencesRows, payload:ownedGamePreferencesPayload
   };
-  const OWNED_SIDECARS=[OWNED_TODAY,OWNED_PROJECTS,OWNED_NOTES,OWNED_GAME_PREFERENCES];
+  const OWNED_ROSTER = {
+    name:'gameRoster',flag:'gameRosterCollection',store:'meta',recordId:'isolated-game-roster-v1',
+    empty:()=>({}), parse:parseOwnedRoster, rows:ownedRosterRows, payload:ownedRosterPayload
+  };
+  const OWNED_SIDECARS=[OWNED_TODAY,OWNED_PROJECTS,OWNED_NOTES,OWNED_GAME_PREFERENCES,OWNED_ROSTER];
+  const PLAYER_JOURNAL_KEY='taskpoints_pending_player_edits_v1';
   const NOTES_KEYS=['taskpoints_notes_v1','taskpoints_notes_dirty_v1','taskpoints_notes_authoritative_v1'];
   const NOTES_DRAFT_PREFIX='taskpoints_isolated_notes_draft_v1:';
   const NOTES_MAX_LENGTH=1048576;
   function readSidecarRaw(sidecar,source=global.localStorage) {
     if (sidecar===OWNED_NOTES) return ownedNotesSource(source);
     const get=key=>(source.getItem ? source.getItem(key) : source.get(key)) ?? null;
+    if (sidecar===OWNED_ROSTER) {
+      const raw=get(core.STORAGE_KEY),journal=get(PLAYER_JOURNAL_KEY);
+      const state=raw===null ? {} : core.parseTaskPointsStorageJson(raw,null);
+      if (!state || typeof state!=='object' || Array.isArray(state)) throw Error('owned_game_roster_source_unverified');
+      const roster=core.gameRosterProjection(state);
+      return !Object.keys(roster).length && journal===null ? null : JSON.stringify({roster,journal});
+    }
     if (!sidecar.keys) return get(sidecar.key);
     const values=Object.fromEntries(sidecar.keys.map(key=>[key,get(key)]).filter(([,value])=>value!==null));
     return Object.keys(values).length ? JSON.stringify(values) : null;
@@ -21593,6 +21605,39 @@
   const sidecarArchive=sidecar=>sidecar.name+'Authority';
   const sidecarJournal=(sidecar,receipts)=>receipts.filter(row=>row.type===sidecarChange(sidecar))
     .sort((a,b)=>a.revision-b.revision);
+
+  function validRosterProjection(roster) {
+    const players=roster?.players ?? [];
+    const retired=roster?.isolatedRetiredPlayerIds ?? [];
+    return roster && typeof roster==='object' && !Array.isArray(roster)
+      && stableJson(core.gameRosterProjection(roster))===stableJson(roster)
+      && Array.isArray(retired) && new Set(retired).size===retired.length
+      && retired.every(id=>typeof id==='string' && id && id!=='YOU')
+      && Array.isArray(players) && players.length<=1024 && new Set(players.map(player=>player?.id)).size===players.length
+      && players.every(row=>typeof row?.id==='string' && row.id && row.id!=='YOU' && !retired.includes(row.id)
+        && typeof row.name==='string' && (row.imageId===undefined || typeof row.imageId==='string'));
+  }
+
+  function parseOwnedRoster(raw) {
+    if (raw===null) return {};
+    const {roster,journal}=JSON.parse(raw);
+    if (!validRosterProjection(roster) || (journal!==null && typeof journal!=='string'))
+      throw Error('owned_game_roster_source_unverified');
+    const effective=core.applyPendingPlayerEdits(clone(roster),core.readPendingPlayerEdits(journal));
+    if (!validRosterProjection(effective)) throw Error('owned_game_roster_journal_unverified');
+    return effective;
+  }
+
+  function ownedRosterRows(roster) {
+    if (!validRosterProjection(roster)) throw Error('owned_game_roster_rows_unverified');
+    return Object.keys(roster).length ? [{id:OWNED_ROSTER.recordId,value:roster}] : [];
+  }
+  function ownedRosterPayload(rows) {
+    if (!rows.length) return {};
+    if (rows.length!==1 || stableJson(ownedRosterRows(rows[0].value))!==stableJson(rows))
+      throw Error('owned_game_roster_bundle_unverified');
+    return rows[0].value;
+  }
 
   function ownedTodayRows(payload) {
     core.parseIsolatedTodayList(JSON.stringify(payload));
@@ -23186,7 +23231,8 @@
     const historical=operation==='restore-historical-profile';
     const settlement=operation===MATCHUP_SETTLEMENT_CORRECTION;
     const photo=operation===GAME_PHOTO_CHANGE;
-    const full=settlement || photo || historical || operation==='restore-full-profile' || operation==='reset-full-profile';
+    const roster=operation===GAME_ROSTER_CHANGE;
+    const full=settlement || photo || roster || historical || operation==='restore-full-profile' || operation==='reset-full-profile';
     const validRewardSelection=rewardIds===undefined ? typeof rewardId==='string' && Boolean(rewardId)
       : rewardId===undefined && Array.isArray(rewardIds) && rewardIds.length>=2
         && rewardIds.every((id,index)=>typeof id==='string' && id && (index===0 || rewardIds[index-1]<id));
@@ -23201,6 +23247,7 @@
         || (profile.retiredHandoff!==undefined && (operation!=='reset-full-profile' || profile.retiredHandoff!==true))
         || (settlement ? !validMatchupSettlement(profile.settlement) : profile.settlement!==undefined)
         || (photo ? !validGamePhoto(profile.photo) : profile.photo!==undefined)
+        || (roster ? !validRosterTransition(profile.roster) : profile.roster!==undefined)
         : profile!==undefined)
       || (forward ? !/^sha256:[0-9a-f]{64}:\d+$/.test(handoff?.checksum) || !core.isIsolatedCreatedTaskId('v2-task-'+handoff.destination)
         || (handoff.destinationOrigin!==undefined && !parseHandoffDestination({authority:{destinationOriginVersion:1}},
@@ -23340,7 +23387,7 @@
       changes:ordered.map(([id,row])=>({id,before:row.value,after:null})),
       removedRewards:[...ledger.rows.values()].map(row=>row.value)
     };
-    if ([MATCHUP_SETTLEMENT_CORRECTION,GAME_PHOTO_CHANGE,'restore-full-profile'].includes(intent.operation))
+    if ([MATCHUP_SETTLEMENT_CORRECTION,GAME_PHOTO_CHANGE,GAME_ROSTER_CHANGE,'restore-full-profile'].includes(intent.operation))
       return {changes:[],removedRewards:[]};
     if (!historical || historical.generation!==intent.source.generation) throw new Error('owned_collection_recovery_lineage_conflict');
     if (intent.operation==='restore-historical-profile') return {changes:[],removedRewards:[]};
@@ -23706,6 +23753,10 @@
           || effectiveOwnedNotes(projected)!==payload.expected.notes) throw Error('owned_notes_checkpoint_unverified');
       } else if (sidecar===OWNED_GAME_PREFERENCES) {
         if (owner.present!==Boolean(Object.keys(projected).length)) throw Error('owned_game_preferences_checkpoint_unverified');
+      } else if (sidecar===OWNED_ROSTER) {
+        if (stableJson(core.gameRosterProjection(payload.snapshot))!==stableJson(projected)
+          || stableJson(core.gameRosterProjection(payload.expected))!==stableJson(projected))
+          throw Error('owned_game_roster_checkpoint_unverified');
       } else if (stableJson(projected)!==stableJson(payload.snapshot.projects)
         || stableJson(projected)!==stableJson(payload.expected.projects)) {
         throw new Error('owned_projects_checkpoint_unverified');
@@ -23713,12 +23764,12 @@
     }
     assertLinkedMatchupSettlements(payload.snapshot,payload.receipts ?? []);
     assertGamePhotoReceipts(payload.snapshot,payload.databases,payload.receipts ?? []);
-    if (payload.v2Frozen && (payload.projectsAuthority || payload.notesAuthority || payload.gamePreferencesAuthority)) {
+    if (payload.v2Frozen && (payload.projectsAuthority || payload.notesAuthority || payload.gamePreferencesAuthority || payload.gameRosterAuthority)) {
       const {fixture,meta,rows,completionRows}=payload.authority || {};
       if (!fixture || meta?.generation!==payload.generation || meta?.revision!==payload.revision)
         throw new Error('owned_sidecar_checkpoint_unverified');
       const task=verifyOwnedSnapshot(fixture,meta,rows,payload.receipts,completionRows);
-      for (const sidecar of [OWNED_PROJECTS,OWNED_NOTES,OWNED_GAME_PREFERENCES]) {
+      for (const sidecar of [OWNED_PROJECTS,OWNED_NOTES,OWNED_GAME_PREFERENCES,OWNED_ROSTER]) {
         const archived=payload[sidecarArchive(sidecar)];
         if (Boolean(archived)!==(fixture[sidecar.flag]===true)) throw Error('owned_sidecar_checkpoint_unverified');
         if (archived) verifySidecarArchive(sidecar,archived,fixture,task,readSidecarRaw(sidecar,new Map(payload.currentLegacySource)));
@@ -23761,6 +23812,11 @@
     const snapshot = replaceOwnedRollbackRows(rollbackBase,meta.homeTaskId,tasks,rewards,pending,prior);
     const expected = replaceOwnedRollbackRows(effective,meta.homeTaskId,tasks,rewards,pending,prior);
     const sidecars=sidecarsFor(fixture), archives=await inspectOwnedSidecars(db,fixture,prior);
+    if (archives.gameRoster) {
+      const roster=ownedRosterPayload(archives.gameRoster.rows);
+      core.preserveOwnedRoster(snapshot,roster);
+      core.preserveOwnedRoster(expected,roster);
+    }
     const todayAuthority=archives.today;
     if (archives.notes) {
       snapshot.notes=effectiveOwnedNotes(ownedNotesPayload(archives.notes.rows));
@@ -24080,6 +24136,11 @@
 
   const MATCHUP_SETTLEMENT_CORRECTION='correct-settled-matchup';
   const GAME_PHOTO_CHANGE='change-player-photo';
+  const GAME_ROSTER_CHANGE='change-game-roster';
+  const NPC_ROSTER_EDIT_FIELDS=['name','notes','active','rivalId','baseline','variance','varianceTilt','momentum','risky',
+    'intimidation','poise','greed','streaky','style','primaryColor','secondaryColor'];
+  const NPC_ROSTER_NUMERIC_FIELDS=new Set(['baseline','variance','varianceTilt','momentum','risky','intimidation','poise','greed','streaky']);
+  const YOU_ROSTER_EDIT_FIELDS=['youName','youNotes','youRivalId','youPrimaryColor','youSecondaryColor'];
 
   function validGamePhoto(photo) {
     return typeof photo?.playerId==='string' && Boolean(photo.playerId) && typeof photo.beforeId==='string'
@@ -24117,12 +24178,17 @@
     for (const {intent} of journal) {
       if (intent?.operation==='reset-full-profile') photos.clear();
       else if (intent?.operation===GAME_PHOTO_CHANGE) photos.set(intent.profile.photo.playerId,intent.profile.photo);
+      else if (intent?.operation===GAME_ROSTER_CHANGE) {
+        const roster=intent.profile.roster;
+        if (roster.mode==='delete') photos.delete(roster.playerId);
+        else if (roster.photo) photos.set(roster.playerId,roster.photo);
+      }
     }
     for (const photo of photos.values()) verifyGamePhoto(state,databases,photo);
   }
 
-  function planGamePhotoChange(before,databases,{playerId,beforeId,image,actionId}) {
-    if (core.readPendingPlayerEdits().length) throw Error('game_photo_pending_player_edits');
+  function planGamePhotoChange(before,databases,{playerId,beforeId,image,actionId},roster=false) {
+    if (!roster && core.readPendingPlayerEdits().length) throw Error('game_photo_pending_player_edits');
     const after=clone(before), copy=clone(databases);
     const link=gamePhotoLink(after,playerId);
     const store=gameImageStore(copy);
@@ -24143,10 +24209,81 @@
     return {after,databases:copy,photo};
   }
 
+  function validRosterTransition(info) {
+    return typeof info?.playerId==='string' && Boolean(info.playerId)
+      && ['create','edit','delete','badge'].includes(info.mode)
+      && (!info.photo || validGamePhoto(info.photo) && info.photo.playerId===info.playerId);
+  }
+
+  function planGameRosterChange(before,databases,gameChange,verified,scheduleRoster) {
+    const {mode,playerId,fields,pid,allowReassign,image,actionId,basis}=gameChange;
+    if (!validRosterTransition({mode,playerId}) || stableJson(verified.basis)!==stableJson(basis))
+      throw Error('owned_game_roster_revision_conflict');
+    const after=core.preserveOwnedRoster(clone(before),clone(verified.payload));
+    after.players ??= [];
+    const index=after.players.findIndex(row=>row.id===playerId);
+    const player=after.players[index];
+    const self=playerId==='YOU';
+    let rebuild=false;
+    if (mode==='create' || mode==='edit') {
+      const allowed=self ? YOU_ROSTER_EDIT_FIELDS : NPC_ROSTER_EDIT_FIELDS;
+      if (!fields || Object.entries(fields).some(([key,value])=>!allowed.includes(key)
+        || (key==='active' ? typeof value!=='boolean' : NPC_ROSTER_NUMERIC_FIELDS.has(key) ? !Number.isFinite(value) : typeof value!=='string')
+        || (key==='name' && !value.trim())))
+        throw Error('owned_game_roster_fields_unverified');
+      if (mode==='create') {
+        if (self || player || after.isolatedRetiredPlayerIds?.includes(playerId) || playerId!=='player-v2-'+actionId
+          || typeof fields.name!=='string' || !fields.name.trim()) throw Error('owned_game_roster_identity_conflict');
+        after.players.push({id:playerId,pid:'',imageId:'',createdAtISO:completionInstant(gameChange.at),...fields});
+        rebuild=true;
+      } else {
+        if (!self && !player) throw Error('owned_game_roster_player_missing');
+        rebuild=!self && fields.active!==undefined && (player.active!==false)!==fields.active;
+        Object.assign(self ? after : player,fields);
+      }
+      if (pid!==undefined) {
+        const assigned=core.assignPlayerPid(after,playerId,pid,{allowReassign:allowReassign===true});
+        if (!assigned.ok) throw Error(assigned.error);
+        if (assigned.changed) {
+          after.players.find(row=>row.id===playerId).pid=assigned.pid;
+          after.reservedPlayerPids=assigned.state.reservedPlayerPids;
+        }
+      }
+    } else if (mode==='delete') {
+      if (!player || self) throw Error('owned_game_roster_player_missing');
+      after.players.splice(index,1);
+      after.isolatedRetiredPlayerIds=[...(after.isolatedRetiredPlayerIds || []),playerId];
+      for (const matchup of after.matchups || []) {
+        if (matchup.playerAId===playerId && !matchup.playerAName) matchup.playerAName=player.name || 'Unnamed';
+        if (matchup.playerBId===playerId && !matchup.playerBName) matchup.playerBName=player.name || 'Unnamed';
+      }
+      rebuild=true;
+    } else {
+      if ((!player && !self) || !Array.isArray(fields?.badges) || new Set(fields.badges).size!==fields.badges.length
+        || fields.badges.some(id=>typeof id!=='string' || !id)) throw Error('owned_game_roster_badges_unverified');
+      after.playerBadges={...after.playerBadges,[playerId]:fields.badges};
+    }
+    if (rebuild) {
+      if (after.currentSeason || typeof scheduleRoster!=='function') throw Error('owned_game_roster_season_schedule_needs_review');
+      const today=core.todayKey(), date=row=>row?.dateKey || row?.date;
+      const future=scheduleRoster(clone(after)).filter(row=>date(row)>today);
+      after.schedule=[...(after.schedule || []).filter(row=>!date(row) || date(row)<=today),...future];
+    }
+    if (!validRosterProjection(core.gameRosterProjection(after))) throw Error('owned_game_roster_fields_unverified');
+    core.assertRecordedNpcHistoryPreserved(before,after);
+    const roster={mode,playerId};
+    if (image) {
+      const result=planGamePhotoChange(after,databases,{playerId,beforeId:gamePhotoLink(after,playerId).id,image,actionId},true);
+      return {...result,roster:{...roster,photo:result.photo},photo:undefined};
+    }
+    return {after,roster};
+  }
+
   function validMatchupSettlement(evidence) {
     return typeof evidence?.id==='string' && Boolean(evidence.id)
       && Number.isFinite(taskDueDateMillis(evidence.day))
-      && Array.isArray(evidence.history) && evidence.history.length===2
+      && Array.isArray(evidence.history) && evidence.history.length===[evidence.ref?.playerAId,evidence.ref?.playerBId].filter(id=>id!=='YOU').length
+      && evidence.history.length>0
       && evidence.history.every(row=>typeof row.id==='string' && Number.isFinite(row.score))
       && Array.isArray(evidence.originalPayout) && evidence.originalPayout.length>0
       && Array.isArray(evidence.adjustments) && evidence.adjustments.length>0
@@ -24162,20 +24299,38 @@
       const found=rows?.filter(candidate=>candidate.id===row.id);
       return found?.length===1 && stableJson(found[0])===stableJson(row);
     });
-    if (actual?.length!==1 || stableJson(actual[0])!==stableJson(ref) || (ref.dateKey || ref.date)!==day
+    const recorded=actual?.[0] && {...actual[0]};
+    // Roster deletion can fill previously absent display names from the last
+    // player record. Those labels do not participate in the payout identity.
+    for (const key of ['playerAName','playerBName']) if (!Object.hasOwn(ref,key)) delete recorded?.[key];
+    if (actual?.length!==1 || stableJson(recorded)!==stableJson(ref) || (ref.dateKey || ref.date)!==day
       || !exact(state.gameHistory,history) || !exact(state.goldLedger,[...originalPayout,...adjustments]))
       throw Error('matchup_settlement_readback_unverified');
   }
 
   function assertLinkedMatchupSettlements(state,journal) {
+    const latest=new Map();
     const lastReset=journal.findLastIndex(row=>row.intent?.operation==='reset-full-profile');
     for (const {intent} of journal.slice(lastReset+1)) {
-      if (intent?.operation===MATCHUP_SETTLEMENT_CORRECTION)
-        verifyLinkedMatchupSettlement(state,intent.profile.settlement);
+      if (intent?.operation===MATCHUP_SETTLEMENT_CORRECTION) {
+        const proof=intent.profile.settlement;
+        const earlier=latest.get(proof.id);
+        if (earlier && (proof.ref.goldOutcome.adjustmentRevision!==earlier.ref.goldOutcome.adjustmentRevision+1
+          || stableJson(proof.originalPayout)!==stableJson(earlier.originalPayout)))
+          throw Error('matchup_settlement_lineage_unverified');
+        latest.set(proof.id,{...proof,adjustments:[...(earlier?.adjustments ?? []),...proof.adjustments]});
+      }
     }
+    for (const proof of latest.values()) {
+      verifyLinkedMatchupSettlement(state,proof);
+      const linked=state.goldLedger.filter(row=>row.matchupId===proof.id || row.matchupId==='id:'+proof.id);
+      if (stableJson(linked)!==stableJson([...proof.originalPayout,...proof.adjustments]))
+        throw Error('matchup_settlement_lineage_unverified');
+    }
+    return latest;
   }
 
-  function planMatchupSettlement(before,{id,expected,scores,at}) {
+  function planMatchupSettlement(before,{id,expected,scores,at},journal) {
     const gold=global.TaskPointsRetroactiveGoldScoreAdjustments;
     const unverified=()=>Error('matchup_settlement_source_unverified');
     const matches=before?.matchups?.filter(row=>row?.id===id);
@@ -24184,6 +24339,8 @@
       throw Error('matchup_settlement_stale');
     const day=prior.dateKey || prior.date, players=[prior.playerAId,prior.playerBId];
     const ids=new Set(players);
+    const earlier=assertLinkedMatchupSettlements(before,journal).get(id);
+    const adjustmentRevision=outcome?.adjustmentRevision ?? 0;
     const ledger=before.goldLedger;
     const attached=(before.seasonHistory || []).some(season=>season?.tournamentMatchupResults?.some(row=>row?.id===id));
     const conflictingCopy=(before.schedule || []).some(slot=>slot?.matchups?.some(row=>
@@ -24193,16 +24350,20 @@
       'adjustedAtISO','adjustmentReason'];
     if (!gold?.reconcileEditedGold || !core.synchronizeChangedEditedScores || !Number.isFinite(taskDueDateMillis(day))
       || typeof id!=='string' || !id || (prior.matchupId && prior.matchupId!==id)
-      || ids.size!==2 || players.some(player=>typeof player!=='string' || !player || player==='YOU')
-      || prior.seasonId || prior.seriesId || prior.seasonSeriesId || prior.tournamentId || before.currentSeason || attached || conflictingCopy
+      || ids.size!==2 || players.some(player=>typeof player!=='string' || !player)
+      || prior.seasonId || prior.seriesId || prior.seasonSeriesId || prior.tournamentId
+      || (prior.matchupType || prior.type)==='tournament' || before.currentSeason || attached || conflictingCopy
       || !Array.isArray(scores) || scores.length!==2 || scores.some(score=>!Number.isFinite(score))
       || !Number.isFinite(prior.scoreA) || !Number.isFinite(prior.scoreB)
       || prior.scoreA!==prior.playerAScore || prior.scoreB!==prior.playerBScore
       || (scores[0]===prior.scoreA && scores[1]===prior.scoreB)
-      || outcome?.settled!==true || outcome.tie || (outcome.adjustmentRevision ?? 0)!==0
+      || (players[0]==='YOU' && scores[0]!==prior.scoreA) || (players[1]==='YOU' && scores[1]!==prior.scoreB)
+      || outcome?.settled!==true || !Number.isSafeInteger(adjustmentRevision) || adjustmentRevision<0
+      || (adjustmentRevision>0)!==Boolean(earlier) || (outcome.tie && !earlier)
       || Object.keys(outcome).some(field=>!outcomeFields.includes(field))
-      || !players.includes(outcome.winnerId) || !players.includes(outcome.loserId) || outcome.winnerId===outcome.loserId
-      || outcome.winnerId!==players[prior.scoreA>prior.scoreB ? 0 : 1] || prior.scoreA===prior.scoreB
+      || (outcome.tie ? prior.scoreA!==prior.scoreB || outcome.winnerId!=='' || outcome.loserId!==''
+        : !players.includes(outcome.loserId) || outcome.winnerId===outcome.loserId
+          || outcome.winnerId!==players[prior.scoreA>prior.scoreB ? 0 : 1] || prior.scoreA===prior.scoreB)
       || !Number.isFinite(Date.parse(outcome.settledAtISO))
       || before.goldEconomy?.version!==1 || !before.goldEconomy.settledMatchupKeys?.includes('id:'+id)
       || !Array.isArray(ledger) || new Set(ledger.map(row=>row?.id)).size!==ledger.length) throw unverified();
@@ -24215,7 +24376,11 @@
       if (Math.abs(units/10-row.balanceAfter)>1e-7) throw unverified();
       wallet.set(row.playerId,units);
     }
-    const originalPayout=ledger.filter(row=>row.matchupId===id || row.matchupId==='id:'+id);
+    const linked=ledger.filter(row=>row.matchupId===id || row.matchupId==='id:'+id);
+    const originalPayout=earlier?.originalPayout ?? linked;
+    const winnerSide=scores[0]>scores[1] ? 0 : scores[0]<scores[1] ? 1 : -1;
+    if (winnerSide>=0 && players[winnerSide]!=='YOU' && players[winnerSide]!==outcome.winnerId
+      && !Number.isFinite(prior[winnerSide===0 ? 'playerAEffects' : 'playerBEffects']?.greedRating)) throw unverified();
     const requiredPayout=[
       ['matchup_margin',outcome.winnerId,outcome.marginGoldAwarded],
       ['matchup_theft',outcome.winnerId,outcome.theftGoldStolen],
@@ -24223,21 +24388,36 @@
     ].filter(([, ,amount])=>amount!==0);
     if (!Number.isFinite(outcome.marginGoldAwarded) || !Number.isFinite(outcome.theftGoldStolen)
       || outcome.marginGoldAwarded<0 || outcome.theftGoldStolen<0
-      || originalPayout.length!==requiredPayout.length || originalPayout.some(row=>row.dateKey!==day)
-      || requiredPayout.some(([type,player,amount])=>originalPayout.filter(row=>row.type===type
-        && row.playerId===player && row.amount===amount).length!==1)) throw unverified();
+      || originalPayout.some(row=>row.dateKey!==day)
+      || (earlier ? stableJson(linked)!==stableJson([...originalPayout,...earlier.adjustments])
+        : originalPayout.length!==requiredPayout.length
+          || requiredPayout.some(([type,player,amount])=>originalPayout.filter(row=>row.type===type
+            && row.playerId===player && row.amount===amount).length!==1))) throw unverified();
 
     const after=clone(before), next=after.matchups.find(row=>row.id===id);
-    const history=players.map((player,index)=>{
+    const history=players.flatMap((player,index)=>{
+      if (player==='YOU') return [];
       const rows=after.gameHistory?.filter(row=>row?.date===day && row.playerId===player);
       if (rows?.length!==1 || typeof rows[0].id!=='string' || !rows[0].id
         || rows[0].score!==[prior.scoreA,prior.scoreB][index]) throw unverified();
       rows[0].score=scores[index];
       if (Array.isArray(after.opponentDripSchedules)) after.opponentDripSchedules=after.opponentDripSchedules
         .filter(row=>!(row?.date===day && row.playerId===player));
-      return rows[0];
+      return [rows[0]];
     });
     [next.scoreA,next.scoreB]=scores;
+    const setResult=row=>{
+      if (row.result!==undefined && typeof row.result!=='string') throw unverified();
+      row.diff=scores[0]-scores[1];
+      row.winnerId=winnerSide<0 ? '' : players[winnerSide];
+      row.loserId=winnerSide<0 ? '' : players[1-winnerSide];
+      row.result=winnerSide<0 ? 'tie' : ids.has('YOU') ? row.winnerId==='YOU' ? 'you-win' : 'you-loss'
+        : winnerSide===0 ? 'a-win' : 'b-win';
+    };
+    setResult(next);
+    for (const slot of after.schedule || []) for (const copy of slot?.matchups || []) {
+      if (copy.id===id || copy.matchupId===id) setResult(copy);
+    }
     core.synchronizeChangedEditedScores(after,before);
     const proof=gold.reconcileEditedGold(after,before,completionInstant(at));
     const adjustments=after.goldLedger.slice(ledger.length);
@@ -24258,15 +24438,19 @@
     return {after,settlement};
   }
 
-  async function stageIsolatedFullProfileRecovery(operation,checkpoint,nativeSource,gameChange) {
+  async function stageIsolatedFullProfileRecovery(operation,checkpoint,nativeSource,gameChange,scheduleRoster) {
     const correction=operation===MATCHUP_SETTLEMENT_CORRECTION ? gameChange : null;
     const photo=operation===GAME_PHOTO_CHANGE ? gameChange : null;
+    const roster=operation===GAME_ROSTER_CHANGE ? gameChange : null;
     const fixture=gameChange ? ownedTaskContext(false,true)
       : nativeSource ? ownedTaskContext(false,true,true) : collectionRecoveryContext();
     if (!fixture.taskCollection) throw new Error('profile_recovery_source_unverified');
     if (correction && (fixture.matchupSettlementCorrection!==true || operation!==MATCHUP_SETTLEMENT_CORRECTION
       || !global.location.pathname.endsWith('/matchups.html'))) throw Error('matchup_settlement_not_selected');
-    if (photo && (fixture.gamePhotoChanges!==true || !global.location.pathname.endsWith('/game.html'))) throw Error('game_photo_not_selected');
+    if (photo && ((fixture.gamePhotoChanges!==true && fixture.gameRosterCollection!==true)
+      || !global.location.pathname.endsWith('/game.html'))) throw Error('game_photo_not_selected');
+    if (roster && (fixture.gameRosterCollection!==true || !/\/(game|achievements)\.html$/.test(global.location.pathname)
+      || (global.location.pathname.endsWith('/achievements.html') && roster.mode!=='badge'))) throw Error('game_roster_not_selected');
     if (core.isIsolatedProfileWriteBlocked()) throw new Error('profile_recovery_request_stale');
     const reset=operation==='reset-full-profile';
     const historical=operation==='restore-historical-profile';
@@ -24302,11 +24486,20 @@
         const entries=new Map(gameChange ? before.entries : reset ? [[core.STORAGE_KEY,core.serializeTaskPointsStoredState({tasks:[],completions:[]})],
           [OWNED_TASK_SCORING,fixture.id]] : checkpoint.currentLegacySource);
         const original=gameChange ? core.parseTaskPointsStorageJson(entries.get(core.STORAGE_KEY),null) : null;
-        const planned=correction ? planMatchupSettlement(original,correction)
-          : photo ? planGamePhotoChange(original,before.databases,photo) : null;
+        if (correction && [correction.expected?.playerAId,correction.expected?.playerBId].includes('YOU')) {
+          const day=correction.expected.dateKey || correction.expected.date;
+          const totals=await core.runWithVerifiedTaskScoring(()=>core.youDailyTotalsWithInertia(original));
+          const score=correction.expected.playerAId==='YOU' ? correction.expected.scoreA : correction.expected.scoreB;
+          if (!totals || totals[day]!==score) throw Error('matchup_settlement_you_score_unverified');
+        }
+        const planned=correction ? planMatchupSettlement(original,correction,prior.journal)
+          : photo ? planGamePhotoChange(original,before.databases,photo)
+          : roster ? planGameRosterChange(original,before.databases,roster,
+            verifySidecarArchive(OWNED_ROSTER,before.gameRoster,fixture,prior,readSidecarRaw(OWNED_ROSTER,entries)),scheduleRoster) : null;
         if (planned) {
           if (correction && planned.settlement.day>=core.todayKey()) throw Error('matchup_settlement_requires_historical_date');
           entries.set(core.STORAGE_KEY,core.serializeTaskPointsStoredState(planned.after));
+          if (roster) entries.delete(PLAYER_JOURNAL_KEY);
         }
         if (entries.has(ROLLBACK_HOLD) || entries.has(OWNED_TASK_FIXTURE) || entries.get(OWNED_TASK_SCORING)!==fixture.id)
           throw new Error('profile_recovery_source_unverified');
@@ -24323,6 +24516,10 @@
             : historical ? historicalProfileDatabases(before.databases,checkpoint.databases) : checkpoint.databases};
         for (const sidecar of sidecars) {
           if (reset) after[sidecar.name]={present:false,payload:sidecar.empty()};
+          else if (sidecar===OWNED_ROSTER && gameChange) {
+            const raw=readSidecarRaw(sidecar,entries);
+            after[sidecar.name]={present:raw!==null,payload:sidecar.parse(raw)};
+          }
           else if (gameChange) {
             const proof=verifySidecarArchive(sidecar,before[sidecar.name],fixture,prior,readSidecarRaw(sidecar,entries));
             after[sidecar.name]={present:proof.owner.present,payload:proof.payload};
@@ -24365,7 +24562,8 @@
         const intent=collectionRecoveryIntent({operation,actionId,generation:meta.generation,expectedRevision:meta.revision,
           ...(historical ? {source:{generation:checkpoint.generation,revision:checkpoint.revision,checksum:checkpoint.checksum}} : {}),
           profile:{epoch,shadow,planDigest,...(retiredHandoff ? {retiredHandoff:true} : {}),
-            ...(correction ? {settlement:planned.settlement} : {}),...(photo ? {photo:planned.photo} : {})}});
+            ...(correction ? {settlement:planned.settlement} : {}),...(photo ? {photo:planned.photo} : {}),
+            ...(roster ? {roster:planned.roster} : {})}});
         const tx=db.transaction(sidecarStores(sidecars),'readwrite',{durability:'strict'}),store=tx.objectStore('meta');
         await withOwnedRecords(tx,(current,tasks,mutations,rewards,registered,pending,...values)=>{
           assertNotesDraftsSettled(fixture);
@@ -24401,7 +24599,7 @@
       {id,expected,scores,at:nowIso(),actionId:global.crypto.randomUUID()});
   }
 
-  async function startIsolatedGamePhoto(playerId,beforeId,blob) {
+  async function verifiedGameImage(blob) {
     if (blob!==null && (!(blob instanceof global.Blob) || !blob.size || blob.size>2*1024*1024))
       throw Error('game_photo_file_unverified');
     let image=null;
@@ -24413,8 +24611,20 @@
         if (!bitmap.width || !bitmap.height || bitmap.width*bitmap.height>16000000) throw Error('game_photo_file_unverified');
       } finally {bitmap.close();}
     }
+    return image;
+  }
+
+  async function startIsolatedGamePhoto(playerId,beforeId,blob) {
     return stageIsolatedFullProfileRecovery(GAME_PHOTO_CHANGE,undefined,undefined,
-      {playerId,beforeId,image,actionId:global.crypto.randomUUID()});
+      {playerId,beforeId,image:await verifiedGameImage(blob),actionId:global.crypto.randomUUID()});
+  }
+
+  async function startIsolatedGameRoster(request,blob=null,scheduleRoster) {
+    const actionId=global.crypto.randomUUID();
+    const playerId=request.mode==='create' ? 'player-v2-'+actionId : request.playerId;
+    const image=await verifiedGameImage(blob);
+    return stageIsolatedFullProfileRecovery(GAME_ROSTER_CHANGE,undefined,undefined,
+      {...request,playerId,actionId,image,at:nowIso()},scheduleRoster);
   }
 
   function assertProfileEntriesAllowed(before,after,current) {
@@ -24449,7 +24659,7 @@
     if (gameOperation) {
       requireIsolatedTaskExperiment();
       if (isMatchups ? !global.location.pathname.endsWith('/matchups.html') || !core.usesIsolatedMatchupCorrection()
-        : !global.location.pathname.endsWith('/game.html') || !core.usesIsolatedGamePhoto()) return null;
+        : !global.location.pathname.endsWith('/game.html') || !(core.usesIsolatedGamePhoto() || core.usesIsolatedRoster())) return null;
     } else requireDetachedRecoveryPage();
     if (!(await global.indexedDB.databases()).some(database=>database.name===DB_NAME)) return null;
     const db=await openOwnedDatabase(false);
@@ -24459,7 +24669,7 @@
       if (!pending || (pending.generation!==meta?.generation && global.localStorage.getItem(ROLLBACK_HOLD)===null)) return null;
       if (gameOperation) {
         const plan=await requestPromise(db.transaction('meta','readonly').objectStore('meta').get(fullProfilePlanKey(pending.actionId)));
-        if (plan?.intent?.operation!==gameOperation) return null;
+        if (plan?.intent?.operation!==gameOperation && !(originPage==='game' && plan?.intent?.operation===GAME_ROSTER_CHANGE)) return null;
       }
       return pending.actionId;
     } finally {db.close();}
@@ -24487,10 +24697,12 @@
             || stableJson(target.goldLedger)!==stableJson([...previous.goldLedger,...linked.adjustments]))
             throw Error('matchup_settlement_plan_unverified');
         }
-        if (intent.profile.photo) {
+        const photo=intent.profile.photo ?? intent.profile.roster?.photo;
+        if (photo) {
           const target=core.parseTaskPointsStorageJson(new Map(after.entries).get(core.STORAGE_KEY),null);
-          if (fixture.gamePhotoChanges!==true || evidence.gameChange.actionId!==actionId) throw Error('game_photo_plan_unverified');
-          verifyGamePhoto(target,after.databases,intent.profile.photo);
+          if (!(fixture.gamePhotoChanges===true || fixture.gameRosterCollection===true)
+            || evidence.gameChange.actionId!==actionId) throw Error('game_photo_plan_unverified');
+          verifyGamePhoto(target,after.databases,photo);
         }
         const verifyLinked=()=>{
           if (linked) verifyLinkedMatchupSettlement(core.parseTaskPointsStorageJson(storage.getItem(core.STORAGE_KEY),null),linked);
@@ -24509,8 +24721,7 @@
           if (Object.values(archives).some(({journal})=>!journal.some(row=>row.actionId===actionId)))
             throw new Error('owned_sidecar_readback_unverified');
           verifyLinked();
-          if (intent.profile.photo)
-            verifyGamePhoto(core.parseTaskPointsStorageJson(storage.getItem(core.STORAGE_KEY),null),await captureRollbackDatabases(),intent.profile.photo);
+          if (photo) verifyGamePhoto(core.parseTaskPointsStorageJson(storage.getItem(core.STORAGE_KEY),null),await captureRollbackDatabases(),photo);
           return {confirmedDurable:true,replayed:true,receipt:existing};
         }
         if ((activeHold!==null && activeHold!==hold) || (existing ? initial.meta.mode!=='owned' || initial.meta.generation!==intent.profile.epoch
@@ -24742,6 +24953,13 @@
       const nextSidecars=new Map(sidecars.map(sidecar=>{
         const raw=readSidecarRaw(sidecar), data=sidecar.parse(raw);
         const archived=sidecarSources.get(sidecar);
+        if (sidecar===OWNED_ROSTER) {
+          const existing=archived.payload.isolatedRetiredPlayerIds || [];
+          const present=new Set((data.players || []).map(row=>row.id));
+          if (stableJson(existing)!==stableJson(data.isolatedRetiredPlayerIds || []) || existing.some(id=>present.has(id))
+            || (archived.payload.players || []).some(row=>!present.has(row.id)))
+            throw Error('owned_game_roster_retirement_unverified');
+        }
         const retired=new Set();
         if (sidecar.forbidIdReuse) {
           const frozenIds=new Set(archived.rows.map(row=>row.id)), ids=new Set(sidecar.rows(data).map(row=>row.id));
@@ -24758,7 +24976,8 @@
       const done=marker===sealed && lock===null;
       const {effective,journal}=isolatedCollectionSource();
       assertLinkedMatchupSettlements(effective,payload.receipts);
-      if (fixture.gamePhotoChanges) assertGamePhotoReceipts(effective,await captureRollbackDatabases(),payload.receipts);
+      if (fixture.gamePhotoChanges || fixture.gameRosterCollection)
+        assertGamePhotoReceipts(effective,await captureRollbackDatabases(),payload.receipts);
       const observed=core.isolatedTaskCollectionShadow(effective,meta.collection.legacyDeletes);
       const admitted=new Set(rows.filter(row=>core.normalizeTask(row.value).status!=='trashed').map(row=>row.id));
       const preserve=row=>admitted.has(row.id) ? Object.fromEntries(Object.entries(row)
@@ -24910,7 +25129,7 @@
           entries.push([NOTES_KEYS[0],effectiveOwnedNotes(sidecar.payload(rows))],[NOTES_KEYS[1],'1'],[NOTES_KEYS[2],'1']);
         } else if (sidecar.keys) {
           entries.push(...Object.entries(sidecar.payload(rows)));
-        } else if (owner.present) {
+        } else if (owner.present && sidecar!==OWNED_ROSTER) {
           entries.push([sidecar.key,sidecar===OWNED_TODAY ? payload.todayAfterTrash : JSON.stringify(sidecar.payload(rows))]);
         }
       }
@@ -25139,6 +25358,8 @@
     startIsolatedFullProfileRecovery,
     startIsolatedMatchupSettlement,
     startIsolatedGamePhoto,
+    startIsolatedGameRoster,
+    readIsolatedGameRoster:()=>readIsolatedSidecar(OWNED_ROSTER),
     captureIsolatedNativeProfileBackup,
     queueIsolatedNativeProfileBackup,
     readIsolatedNativeProfileBackup,
