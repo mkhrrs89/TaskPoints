@@ -50,7 +50,8 @@ test('season resets on Nov 1 and prior October tournament results do not carry',
     matchup('2026-11-02', 'P', 'YOU', 4, 1)
   ] };
   assert.equal(core.getStreakySeasonStart('2026-11-01'), '2026-11-01');
-  assert.equal(core.computeNpcWinLossStreak(state, 'P', '2026-11-01'), 2);
+  assert.equal(core.computeNpcWinLossStreak(state, 'P', '2026-10-31'), 1, 'prior-season tournament win counts within October');
+  assert.equal(core.computeNpcWinLossStreak(state, 'P', '2026-11-01'), 0, 'November resets the prior season before any new game');
   assert.equal(core.computeNpcWinLossStreak(state, 'P', '2026-11-02'), 1);
   assert.equal(core.computeNpcWinLossStreak(state, 'P', '2026-11-03'), 2);
   assert.equal(core.computeNpcWinLossStreak(state, 'YOU', '2026-11-03'), 0);

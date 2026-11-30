@@ -2569,7 +2569,35 @@ if (!season) {
       };
     }
 
-    function executeAudit() {
+    // The task mutation wrapper merges journaled completions AFTER the base
+    // loader's derived-point and matchup calculations. When auditing immediately
+    // after a fast entry, replay first, then do those same calculations once.
+    // Keep the verified journal durable; never force a full snapshot flush here.
+    function loadAuditStateAfterPendingScores(core = TaskPointsCore) {
+      const journal = core.getTaskMutationJournalStatus?.();
+      const pendingScores = journal && !journal.malformed
+        && (journal.completionUpserts > 0 || journal.completionDeletes > 0);
+      const verifiedScoring = core.usesIsolatedTaskScoring?.();
+      const loaded = pendingScores || verifiedScoring
+        ? core.loadAppState({ syncDerived: false, persistSync: false })
+        : core.loadAppState();
+
+      // A different tab can enqueue a completion during the load. The wrapper
+      // reports pending mutations it actually replayed, so handle that case too.
+      if (!pendingScores && !loaded.pendingTaskMutations && !verifiedScoring) return loaded;
+
+      const derived = core.syncDerivedPoints(loaded.state);
+      const matchup = core.syncYouMatchups(derived.state, { normalized: true });
+      if (matchup.scoringBlocked) throw new Error('Verified Task scoring is unavailable.');
+      const season = core.repairSeasonChampionshipData(matchup.state, { persistSync: false });
+      return {
+        ...loaded,
+        state: season?.ok ? season.state : matchup.state,
+        auditPendingScoreCatchUp: Boolean(pendingScores || loaded.pendingTaskMutations)
+      };
+    }
+
+    function executeAudit(auditScoringProof = null) {
       const dateInput = $('auditDate');
       const selected = dateInput?.value || defaultAuditDate();
       const dateKey = TaskPointsCore.dateKey(selected);
@@ -2593,7 +2621,7 @@ if (!season) {
         savedHabitViceReadError = error?.message || String(error);
       }
 
-      const loadedState = TaskPointsCore.loadAppState();
+      const loadedState = loadAuditStateAfterPendingScores();
       let state = loadedState.state;
       const storageKeysFound = loadedState.storageKeysFound || [];
       if (window.TaskPointsCore?.syncCurrentSeasonSeriesFromRecordedResults) {
@@ -2605,6 +2633,15 @@ if (!season) {
             state = saved?.state || saved || state;
           }
         }
+      }
+      // Run direct report scans against the same owned rows as the score
+      // helpers. Keep the projection out of the legacy snapshot writer.
+      if (auditScoringProof) {
+        state = {
+          ...TaskPointsCore.isolatedLiveScoringState(state),
+          tasks: (state.tasks || []).filter(row=>!auditScoringProof.ownedIds.includes(row?.id)).concat(auditScoringProof.tasks),
+          completions: TaskPointsCore.readScoringCompletions(state.completions)
+        };
       }
       const snapshot = TaskPointsCore.buildDaySnapshot(dateKey, state);
       const totals = TaskPointsCore.computeDayTotals(snapshot);
@@ -3398,7 +3435,9 @@ const actualTotal = round2(Number(derivedActualTotal) || 0);
         actual: matchupScoreIssues.length ? `${matchupScoreIssues.length} mismatch(es)` : 'All synced',
         details: matchupScoreIssues,
         trace: 'TaskPointsCore.youDailyTotalsWithInertia vs. state.matchups',
-        tips: 'Run matchup sync before viewing standings; mismatches here explain record/Baseline Δ drift across pages.'
+        tips: loadedState.auditPendingScoreCatchUp
+          ? 'Recent journaled entries were included before score synchronization for this audit. Normal protected saving remains scheduled; this check is not a disk-write verification.'
+          : 'Run matchup sync before viewing standings; mismatches here explain record/Baseline Δ drift across pages.'
       });
 
       if (window.TaskPointsCore?.materializeSeasonSlateMatchupsForDate) {
@@ -3824,9 +3863,12 @@ if (!dripSchedule) {
       }
 
       requestAnimationFrame(() => {
-        setTimeout(() => {
+        setTimeout(async () => {
           try {
-            executeAudit();
+            if (window.TaskPointsCore?.usesIsolatedTaskScoring?.()) {
+              const report=await TaskPointsCore.runWithVerifiedTaskScoring(executeAudit);
+              if (!report) throw new Error('Verified Task scoring is unavailable.');
+            } else executeAudit();
             setAuditProgressState('complete');
             // Successful automatic page-open audits and manual button audits
             // both credit the habit. Internal re-runs remain diagnostic-only.

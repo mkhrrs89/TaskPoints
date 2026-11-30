@@ -3,12 +3,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { loadProductionWorker } = require('./worker_vm_loader.cjs');
 
 function loadWorker() {
   const appended = [];
-  const source = fs.readFileSync(path.join(__dirname, '..', '_worker.js'), 'utf8')
-    .replace(/^export default/, 'module.exports =');
-  const module = { exports: {} };
   class MockHTMLRewriter {
     constructor() {
       this.handlers = [];
@@ -17,24 +15,28 @@ function loadWorker() {
       this.handlers.push({ selector, handler });
       return this;
     }
-    transform(response) {
-      this.handlers.forEach(({ handler }) => {
-        handler?.element?.({ append(html) { appended.push(html); } });
-      });
-      return response;
+    async transform(response) {
+      // Invoke handlers only for elements present in this Settings fixture.
+      // In particular, there is no boot script to receive element.after().
+      let output = await response.text();
+      for (const { selector, handler } of this.handlers) {
+        const marker = selector === 'section[aria-labelledby="shadowMigrationTitle"]'
+          ? '<section aria-labelledby="shadowMigrationTitle"'
+          : selector === 'details#storageHealthSection' ? '<details id="storageHealthSection"' : null;
+        const start = marker ? output.indexOf(marker) : -1;
+        if (start < 0) continue;
+        const closingTag = marker.startsWith('<section') ? '</section>' : '</details>';
+        const close = output.indexOf(closingTag, start);
+        if (close < 0) continue;
+        let inserted = '';
+        handler?.element?.({ append(html) { appended.push(html); inserted += html; } });
+        output = output.slice(0, close) + inserted + output.slice(close);
+      }
+      return new Response(output, { status: response.status, headers: response.headers });
     }
   }
-  vm.runInNewContext(source, {
-    module,
-    exports: module.exports,
-    URL,
-    Request,
-    Response,
-    Headers,
-    Promise,
-    HTMLRewriter: MockHTMLRewriter
-  }, { filename: '_worker.js' });
-  return { worker: module.exports, appended };
+  const worker = loadProductionWorker(MockHTMLRewriter);
+  return { worker, appended };
 }
 
 function unreadableResponse() {
@@ -45,6 +47,7 @@ function createEnv(options = {}) {
   const calls = [];
   const bodies = {
     '/scoring_core.js': 'CORE',
+    '/standings.html': 'OTHER',
     '/settings.html': '<section aria-labelledby="shadowMigrationTitle"></section><details id="storageHealthSection"></details>',
     '/phase2_dual_write.js': 'P2D',
     '/phase2_reset_hook.js': 'P2R',
@@ -54,6 +57,7 @@ function createEnv(options = {}) {
     '/phase3_status_cache_guard.js': 'GUARD',
     '/phase4_storage_coordinator.js': 'P4WRITE',
     '/phase4_primary_read_path.js': 'P4READ',
+    '/indexeddb_requalification_guard.js': 'P4REQUAL',
     '/phase4_cache_guard.js': 'P4CACHE',
     '/phase4_diagnostics.js': 'P4DIAG'
   };
@@ -63,7 +67,7 @@ function createEnv(options = {}) {
       ASSETS: {
         async fetch(request) {
           const pathname = new URL(request.url).pathname;
-          calls.push({ pathname, headers: new Headers(request.headers) });
+          calls.push({ pathname, method: request.method, headers: new Headers(request.headers) });
           const failPath = options.failPath;
           const rejectPath = options.rejectPath;
           const unreadablePath = options.unreadablePath;
@@ -72,7 +76,8 @@ function createEnv(options = {}) {
           if (pathname === unreadablePath) return unreadableResponse();
           if (options.failPhase3 && pathname === '/phase3_read_path.js') return new Response('missing', { status: 404 });
           if (options.failPhase2 && pathname === '/phase2_dual_write.js') return new Response('missing', { status: 404 });
-          return new Response(bodies[pathname] || 'OTHER', {
+          if (!Object.hasOwn(bodies, pathname)) return new Response('missing', { status: 404 });
+          return new Response(request.method === 'HEAD' ? null : bodies[pathname], {
             status: 200,
             headers: { etag: 'old', 'last-modified': 'yesterday' }
           });
@@ -138,7 +143,7 @@ test('a required Phase 2 failure still returns the untouched core with no later 
   const setup = createEnv({ failPhase2: true });
   const response = await worker.fetch(new Request('https://example.test/scoring_core.js'), setup.env);
   const body = await response.text();
-  assert.equal(body, 'CORE');
+  assert.equal(body, 'CORE\n'); // Outer versioned bundle adds a terminal newline.
   assert.doesNotMatch(body, /P2R|P3|P4WRITE|P4READ|P4CACHE|P4DIAG/);
 });
 
@@ -159,7 +164,7 @@ test('Phase 4 module requests strip browser validators and range headers', async
     '/phase4_cache_guard.js',
     '/phase4_diagnostics.js'
   ]) {
-    const call = setup.calls.find((entry) => entry.pathname === pathname);
+    const call = setup.calls.find((entry) => entry.pathname === pathname && entry.method === 'GET');
     assert.ok(call, pathname);
     assert.equal(call.headers.has('if-none-match'), false, pathname);
     assert.equal(call.headers.has('if-modified-since'), false, pathname);

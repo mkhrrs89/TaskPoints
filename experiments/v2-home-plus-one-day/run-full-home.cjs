@@ -35,7 +35,7 @@ before(async()=>{
       const resolved=path.resolve(root,file);
       const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png','.svg':'image/svg+xml','.json':'application/json'}[path.extname(file)];
       if(!mime||!resolved.startsWith(root+path.sep)||file.startsWith('experiments/'))throw Error('Outside experiment');
-      const homeBundle=file==='scoring_core.js'&&['index.html','inbox.html','today.html','game.html','matchups.html','week.html','trash.html','archive.html','log.html','settings.html','projects.html','notes.html'].some(page=>new URL(req.headers.referer||'http://localhost').pathname===prefix+page);
+      const homeBundle=file==='scoring_core.js'&&['index.html','inbox.html','today.html','game.html','matchups.html','week.html','trash.html','archive.html','log.html','settings.html','projects.html','notes.html','audit.html'].some(page=>new URL(req.headers.referer||'http://localhost').pathname===prefix+page);
       const content=homeBundle?bundle:fs.readFileSync(resolved);
       res.writeHead(200,{'Content-Type':mime,'Cache-Control':'no-store'});
       res.end(content);
@@ -10291,4 +10291,71 @@ test('M05 Mood Notes reads verified completion history without changing General 
   await notes.locator('#moodNotesTab').click();
   await notes.locator('#moodNotesList').filter({hasText:report}).waitFor();
   assert.equal((await notesProof(notes)).text,notesSeed.cache);
+});
+
+test('November sync Remove Date uses the real swipe calendar and ordinary V1 Task journal',async t=>{
+  const {page}=await fixture(t);
+  await page.setViewportSize({width:390,height:844});
+  await waitHome(page);
+  await swipeSchedule(page,'t1');
+  await calendar(page).locator('[data-task-reschedule-action="remove-date"]').click();
+  await page.getByText('✓ Date removed!',{exact:true}).waitFor();
+  const task=await backingTask(page);
+  assert.equal(task.dueDateISO,null);
+  assert.equal(task.originalDueDateISO,oldDate);
+  assert.equal(task.postponedDays ?? 0,0);
+  assert.equal(await page.evaluate(()=>TaskPointsCore.readPendingTaskMutations().record.tasks.find(row=>row.id==='t1')?.dueDateISO),null);
+});
+
+test('November sync Remove Date keeps verified V2 ownership, counters and earned history after restart',async t=>{
+  const profile=await completionProfile(t);
+  const {page}=await seedTrash(t,profile.context,{create:true,recurrence:{mode:'weekly'}});
+  await page.setViewportSize({width:390,height:844});
+  const initial=await trashedTask(page,'t1');
+  const history=await verifiedRewards(page), legacy=await backingTask(page);
+  await swipeSchedule(page,'t1');
+  const remove=()=>calendar(page).locator('[data-task-reschedule-action="remove-date"]').click();
+  const result=await scheduleOutcome(page,remove);
+  assert.equal(result.ok,true,JSON.stringify(result));
+  assert.equal(result.receipts[0].intent.choice.date,null);
+  const expected={...initial,dueDateISO:null,originalDueDateISO:initial.originalDueDateISO || initial.dueDateISO,
+    updatedAtISO:result.receipts[0].committedAtISO};
+  assert.deepEqual(result.receipts[0].after,expected);
+  await page.getByText('✓ Date removed!',{exact:true}).waitFor();
+  assert.deepEqual(await verifiedRewards(page),history);
+  assert.deepEqual(await backingTask(page),legacy);
+  await calendar(page).waitFor({state:'hidden'});
+  await swipeSchedule(page,'t1');
+  assert.equal((await scheduleOutcome(page,remove)).unchanged,true);
+  assert.equal((await scheduleReceipts(page)).filter(row=>row.intent.choice.kind==='swipe-date').length,1);
+  const reopened=await openScoringPage(await profile.restart(),'index.html');
+  assert.deepEqual(await trashedTask(reopened,'t1'),expected);
+});
+
+test('November sync Audit includes pending score entries and owned V2 rewards without copying them to the legacy snapshot',async t=>{
+  const {page,context}=await stageTaskCollection(t,undefined,{resettable:true});
+  await admitCollection(page);
+  await page.reload();
+  await waitCollectionHome(page);
+  const intent=await page.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCompletion('home','alpha'));
+  const {receipt}=await commitCompletion(page,intent);
+  assert.equal(receipt.completion.points,5);
+  const audit=await openScoringPage(context,'audit.html');
+  await audit.waitForFunction(()=>!window.__taskpointsAuditRunning);
+  await audit.locator('#auditDate').fill(quietDate);
+  await audit.evaluate(()=>{
+    const core=window.TaskPointsCore;
+    core.journalTaskMutation({completionUpsert:{id:'synthetic-audit-pending',title:'Synthetic pending Audit score',
+      points:2.5,completedAtISO:'2026-11-18T17:00:00.000Z'}});
+    window.__taskpointsAuditReport=null;
+  });
+  await audit.locator('#runAuditBtn').click();
+  await audit.waitForFunction(day=>!window.__taskpointsAuditRunning && window.__taskpointsAuditReport?.dateKey===day,quietDate);
+  const report=await audit.evaluate(()=>window.__taskpointsAuditReport);
+  assert.equal(report.totals.total,7.5);
+  const stored=await canonicalSnapshot(audit);
+  assert.equal(stored.completions.some(row=>row.id===receipt.completion.id),false);
+  assert.equal(stored.completions.some(row=>row.id==='synthetic-audit-pending'),false);
+  assert.equal(await audit.evaluate(()=>TaskPointsCore.readPendingTaskMutations().record.completionUpserts
+    .filter(row=>row.id==='synthetic-audit-pending').length),1);
 });

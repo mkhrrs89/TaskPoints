@@ -672,7 +672,7 @@
       return await global.TaskPointsStateRuntimeV2.readIsolatedTaskScoring(read => {
         return withVerifiedCompletionRead(read,()=>{
           ran = true;
-          return operation();
+          return operation(read);
         });
       });
     } catch (error) {
@@ -1650,9 +1650,9 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
 
   function serializeTaskPointsStoredState(nextState, options = {}) {
     if (typeof buildOptimizedTaskPointsStorageRaw === 'function') {
-      // Options describe the write (storageKey, overwrite guards, etc.), not
-      // a prepacked storage plan. Passing them as a plan leaves packedRawJson
-      // undefined and makes direct writer/serializer callers throw.
+      // Save options are not a prepared packed snapshot. Pack the actual
+      // protected state here; only callers that supply packedState and
+      // packedRawJson may use the builder's prepared-data fast path.
       const built = buildOptimizedTaskPointsStorageRaw(nextState);
       return typeof built === 'string' ? built : (built.chosenRaw || built.raw || JSON.stringify(nextState || {}));
     }
@@ -4298,8 +4298,10 @@ function shouldUseSeasonMatchupControl(state, dateKeyStr) {
 
     if (!tournamentPlayerIds.size) return { state: normalized, changed: false, removedCount: 0 };
 
+    const settledKeys = new Set(normalized.goldEconomy?.settledMatchupKeys || []);
     const isInvalidExhibition = (matchup) => {
       if (!matchup || matchupDateKey(matchup) !== targetDate || !isExhibitionMatchup(matchup)) return false;
+      if (protectedNpcSlateGame(matchup, settledKeys)) return false;
       return tournamentPlayerIds.has(String(matchup.playerAId || '')) || tournamentPlayerIds.has(String(matchup.playerBId || ''));
     };
 
@@ -4429,8 +4431,12 @@ function shouldUseSeasonMatchupControl(state, dateKeyStr) {
       .filter((series) => series && !isSeasonSeriesComplete(series) && series.playerAId && series.playerBId)
       .sort((a, b) => (Number(a.roundIndex) || 0) - (Number(b.roundIndex) || 0) || (Number(a.seriesIndex) || 0) - (Number(b.seriesIndex) || 0));
 
-    const used = new Set();
-    const tournamentMatchups = [];
+    const settledKeys = new Set(normalized.goldEconomy?.settledMatchupKeys || []);
+    const frozen = (normalized.matchups || []).filter(row =>
+      getStoredMatchupDateKey(row) === dateKeyStr && protectedNpcSlateGame(row, settledKeys));
+    const used = new Set(frozen.flatMap(row => [row.playerAId, row.playerBId]));
+    const tournamentMatchups = frozen.filter(isSeasonTournamentMatchup);
+    const frozenExhibitions = frozen.filter(row => !isSeasonTournamentMatchup(row));
     activeSeries.forEach((series) => {
       const playedCount = Array.isArray(series.gameResults) ? series.gameResults.length : 0;
       const roundGameNumber = getRoundScheduledGameNumberForDate(slateSeason, series.roundId, dateKeyStr);
@@ -4471,7 +4477,7 @@ function shouldUseSeasonMatchupControl(state, dateKeyStr) {
       .filter((id) => id && !used.has(id));
     if (exhibitionPool.length % 2 === 1) {
       errors.push(`Odd exhibition player pool (${exhibitionPool.length}) cannot be fully paired.`);
-      return { ok: false, dateKey: dateKeyStr, tournamentMatchups, exhibitionMatchups: [], allMatchups: tournamentMatchups, warnings, errors, updatedSeason: slateSeason };
+      return { ok: false, dateKey: dateKeyStr, tournamentMatchups, exhibitionMatchups: frozenExhibitions, allMatchups: tournamentMatchups.concat(frozenExhibitions), warnings, errors, updatedSeason: slateSeason };
     }
     const history = getJunePairingHistory(normalized, season, dateKeyStr);
     tournamentMatchups.forEach((matchup) => {
@@ -4489,9 +4495,9 @@ function shouldUseSeasonMatchupControl(state, dateKeyStr) {
     const generated = generateRandomNonRepeatPairs(exhibitionPool, history, { ...options, dateKey: dateKeyStr, random: slateRandom });
     warnings.push(...generated.warnings);
     errors.push(...generated.errors);
-    if (!generated.ok) return { ok: false, dateKey: dateKeyStr, tournamentMatchups, exhibitionMatchups: [], allMatchups: tournamentMatchups, warnings, errors, updatedSeason: slateSeason };
+    if (!generated.ok) return { ok: false, dateKey: dateKeyStr, tournamentMatchups, exhibitionMatchups: frozenExhibitions, allMatchups: tournamentMatchups.concat(frozenExhibitions), warnings, errors, updatedSeason: slateSeason };
 
-    const exhibitionMatchups = generated.pairs.map((pair, index) => ({
+    const generatedExhibitions = generated.pairs.map((pair, index) => ({
       id: `${dateKeyStr}_exhibition_${index + 1}_${pair.playerAId}_${pair.playerBId}`,
       date: dateKeyStr,
       dateKey: dateKeyStr,
@@ -4504,6 +4510,7 @@ function shouldUseSeasonMatchupControl(state, dateKeyStr) {
       seasonMatchupLabel: 'Exhibition'
     }));
 
+    const exhibitionMatchups = frozenExhibitions.concat(generatedExhibitions);
     const allMatchups = tournamentMatchups.concat(exhibitionMatchups);
     const sameDayPlayers = new Set();
     for (const matchup of allMatchups) {
@@ -4554,6 +4561,134 @@ function shouldUseSeasonMatchupControl(state, dateKeyStr) {
     if (value == null || value === '') return null;
     const number = Number(value);
     return Number.isFinite(number) ? number : null;
+  }
+
+  function recordedNpcGame(row) {
+    return Boolean(row?.playerAId && row?.playerBId &&
+      row.playerAId !== 'YOU' && row.playerBId !== 'YOU' &&
+      finiteNumberValue(row.scoreA ?? row.playerAScore) != null &&
+      finiteNumberValue(row.scoreB ?? row.playerBScore) != null);
+  }
+
+  function protectedNpcSlateGame(row, settledKeys = new Set()) {
+    if (!recordedNpcGame(row)) return false;
+    if (row.goldOutcome?.settled === true || settledKeys.has(matchupStableIdentity(row))) return true;
+    // Some legacy tournament placeholders lack matchupType/seriesId, but
+    // use the old generated tournament ID ending in _g<number>. Leave the
+    // existing unreferenced-prior-round repair intact until a game is
+    // actually settled. Ordinary scored games remain frozen.
+    const id = String(row.id || row.matchupId || '');
+    const legacyTournament = /^\d{4}-\d{2}-\d{2}_.+_g\d+$/i.test(id)
+      && !id.includes('_exhibition_');
+    return !isSeasonTournamentMatchup(row) && !legacyTournament;
+  }
+
+  // Only the already-confirmed June 9 synthetic rows may leave the lifetime
+  // matchup list through the dedicated historical repair path. Settlement
+  // evidence, changed signatures, and already-completed repairs fail closed.
+  function confirmedJune9LifetimeRemovalAllowed(saved, candidate, row, settled) {
+    const rawId = String(row?.id || row?.matchupId || '').trim();
+    const identity = matchupStableIdentity(row);
+    const expected = JUNE_9_CONFIRMED_SYNTHETIC_PLAYERS[rawId];
+    if (!expected || saved?.historicalRepairMarkers?.[JUNE_2026_LIFETIME_REPAIR_MARKER] === true
+      || getStoredMatchupDateKey(row) !== '2026-06-09'
+      || String(row.source || '').toLowerCase() !== 'admin_catch_up'
+      || String(row.playerAId || '') !== expected[0] || String(row.playerBId || '') !== expected[1]
+      || finiteNumberValue(row.scoreA) !== 55 || finiteNumberValue(row.scoreB) !== 45
+      || (row.playerAScore != null && finiteNumberValue(row.playerAScore) !== 55)
+      || (row.playerBScore != null && finiteNumberValue(row.playerBScore) !== 45)
+      || row.goldOutcome?.settled === true || settled.has(identity) || settled.has(rawId)) return false;
+    const referencesMatchup = value => String(value || '') === rawId || String(value || '') === identity;
+    // Neither an old ledger nor the proposed snapshot may associate any Gold
+    // record or settlement key with a row being removed.
+    for (const state of [saved, candidate]) {
+      if ((Array.isArray(state?.goldLedger) ? state.goldLedger : []).some(entry => referencesMatchup(entry?.matchupId))) return false;
+      if ((Array.isArray(state?.goldEconomy?.settledMatchupKeys) ? state.goldEconomy.settledMatchupKeys : []).some(referencesMatchup)) return false;
+    }
+    return true;
+  }
+
+  // Final save fence: a stale full snapshot must not erase a recorded NPC
+  // game, change its pairing, or add a different scored game for a player
+  // whose game was already saved. Explicit imports and score edits retain
+  // their existing semantics. Historical duplicates are not repaired here.
+  function assertRecordedNpcHistoryPreserved(saved, candidate, options = {}) {
+    if (options.allowDestructiveOverwrite === true || options.allowGoldLedgerReset === true) return;
+    const oldRows = Array.isArray(saved?.matchups) ? saved.matchups : [];
+    const newRows = Array.isArray(candidate?.matchups) ? candidate.matchups : [];
+    if (!oldRows.length && !(saved?.goldLedger || []).length) return;
+    const settled = new Set(saved?.goldEconomy?.settledMatchupKeys || []);
+    const collect = state => [
+      ...(state?.matchups || []),
+      ...(state?.currentSeason?.tournamentMatchupResults || []),
+      ...(state?.seasonHistory || []).flatMap(season => season?.tournamentMatchupResults || [])
+    ];
+    const oldIds = new Set(collect(saved).map(row => matchupStableIdentity(row)).filter(Boolean));
+    const incoming = new Map();
+    for (const row of collect(candidate)) {
+      const id = matchupStableIdentity(row);
+      if (id && !incoming.has(id)) incoming.set(id, row);
+    }
+    const protectedByPlayer = new Map();
+    const slot = (row, player) => getStoredMatchupDateKey(row) + '|' + String(player);
+    const explicitScoreEdit = options.savePath === 'matchups-edit-result';
+    const historicalRepairPath = options.savePath === 'june-2026-lifetime-history-repair';
+    const incomingLifetimeIds = historicalRepairPath
+      ? new Set(newRows.map(row => matchupStableIdentity(row))) : null;
+    for (const row of oldRows) {
+      const id = matchupStableIdentity(row);
+      const removingKnownSynthetic = historicalRepairPath
+        && JUNE_9_SYNTHETIC_LIFETIME_MATCHUP_IDS.has(String(row?.id || row?.matchupId || '').trim())
+        && !incomingLifetimeIds.has(id);
+      if (removingKnownSynthetic && !confirmedJune9LifetimeRemovalAllowed(saved, candidate, row, settled)) {
+        throw new Error('Confirmed June history repair blocked: synthetic matchup signature or Gold settlement evidence conflicts.');
+      }
+      if (!removingKnownSynthetic && !protectedNpcSlateGame(row, settled)) continue;
+      const launch = String(saved?.goldEconomy?.launchDateKey || '');
+      if (!removingKnownSynthetic && launch && getStoredMatchupDateKey(row) < launch
+        && row.goldOutcome?.settled !== true && !settled.has(id)) continue;
+      if (!id || !getStoredMatchupDateKey(row)) continue;
+      const next = incoming.get(id);
+      if (!(removingKnownSynthetic && !next) && (!next || getStoredMatchupDateKey(next) !== getStoredMatchupDateKey(row)
+        || String(next.playerAId) !== String(row.playerAId)
+        || String(next.playerBId) !== String(row.playerBId)
+        || !recordedNpcGame(next)
+        || (!explicitScoreEdit &&
+          (finiteNumberValue(next.scoreA ?? next.playerAScore) !== finiteNumberValue(row.scoreA ?? row.playerAScore)
+          || finiteNumberValue(next.scoreB ?? next.playerBScore) !== finiteNumberValue(row.scoreB ?? row.playerBScore))))) {
+        throw new Error('Recorded NPC matchup protection blocked a stale or conflicting save (' + getStoredMatchupDateKey(row) + '). Reload before retrying.');
+      }
+      for (const player of [row.playerAId, row.playerBId]) {
+        const key = slot(row, player);
+        if (!protectedByPlayer.has(key)) protectedByPlayer.set(key, new Set());
+        protectedByPlayer.get(key).add(id);
+      }
+    }
+    // The ledger also reserves the original players when a game has already
+    // vanished. Never create a third set of games on a previously affected day.
+    for (const entry of (saved.goldLedger || [])) {
+      if (!['matchup_margin', 'matchup_theft'].includes(entry?.type) || !entry.matchupId) continue;
+      const day = getStoredMatchupDateKey(entry);
+      if (!day) continue;
+      const id = String(entry.matchupId).startsWith('fallback:')
+        ? String(entry.matchupId) : 'id:' + String(entry.matchupId);
+      for (const player of [entry.playerId, entry.opponentId]) {
+        if (!player) continue;
+        const key = day + '|' + String(player);
+        if (!protectedByPlayer.has(key)) protectedByPlayer.set(key, new Set());
+        protectedByPlayer.get(key).add(id);
+      }
+    }
+    for (const row of newRows) {
+      if (!row?.playerAId || !row?.playerBId
+        || finiteNumberValue(row.scoreA ?? row.playerAScore) == null
+        || finiteNumberValue(row.scoreB ?? row.playerBScore) == null) continue;
+      const id = matchupStableIdentity(row);
+      if (oldIds.has(id)) continue;
+      if ([row.playerAId, row.playerBId].some(player => protectedByPlayer.has(slot(row, player)))) {
+        throw new Error('Recorded NPC matchup protection blocked a replacement game (' + getStoredMatchupDateKey(row) + '). Reload before retrying.');
+      }
+    }
   }
 
   function matchupStableIdentity(matchup, dateKeyStr = '') {
@@ -4900,6 +5035,7 @@ if (Number.isFinite(Number(simulated))) {
       return next;
     });
 
+    const settledKeys = new Set(normalized.goldEconomy?.settledMatchupKeys || []);
     let removedExhibitionCount = 0;
     let removedStaleSeasonCount = 0;
     const nextMatchups = [];
@@ -4912,8 +5048,9 @@ if (Number.isFinite(Number(simulated))) {
       const expected = expectedIds.has(id) || (seriesId && expectedSeriesIds.has(seriesId));
       const referenced = referencedIds.has(id) || referencedIds.has(String(existing?.matchupId || ''));
       const seasonLooking = type === 'tournament' || type === 'season' || Boolean(seriesId) || (seasonId && id.includes(`${seasonId}_`));
-      if (sameDay && seasonLooking && !expected && !referenced) { removedStaleSeasonCount += 1; changed = true; return; }
-      if (sameDay && type === 'exhibition') {
+      const frozen = protectedNpcSlateGame(existing, settledKeys);
+      if (sameDay && !frozen && seasonLooking && !expected && !referenced) { removedStaleSeasonCount += 1; changed = true; return; }
+      if (sameDay && !frozen && type === 'exhibition') {
         const hasTournamentPlayer = tournamentPlayers.has(String(existing.playerAId || '')) || tournamentPlayers.has(String(existing.playerBId || ''));
         if (!expected || hasTournamentPlayer) { removedExhibitionCount += 1; changed = true; return; }
       }
@@ -4930,6 +5067,7 @@ if (Number.isFinite(Number(simulated))) {
         index = nextMatchups.findIndex((existing) => getStoredMatchupDateKey(existing) === key && String(existing?.seriesId || existing?.seasonSeriesId || '') === sid);
       }
       if (index >= 0) {
+        if (protectedNpcSlateGame(nextMatchups[index], settledKeys)) return;
         const merged = isSeasonTournamentMatchup(next) ? mergeMaterializedSeasonMatchup(nextMatchups[index], next) : { ...nextMatchups[index], ...next, scoreA: Number.isFinite(Number(nextMatchups[index].scoreA)) ? nextMatchups[index].scoreA : next.scoreA, scoreB: Number.isFinite(Number(nextMatchups[index].scoreB)) ? nextMatchups[index].scoreB : next.scoreB };
         if (JSON.stringify(merged) !== JSON.stringify(nextMatchups[index])) changed = true;
         nextMatchups[index] = merged;
@@ -6915,10 +7053,11 @@ workHistory: Array.isArray(src.workHistory) ? src.workHistory : [],
 
   const JUNE_2026_LIFETIME_REPAIR_MARKER = 'june2026LifetimeMatchupsV1';
 
-  const JUNE_9_SYNTHETIC_LIFETIME_MATCHUP_IDS = new Set([
-    'season_1_june_2026_season_1_june_2026_sweet_16_3_admin_catchup_2026_06_09',
-    'season_1_june_2026_season_1_june_2026_sweet_16_4_admin_catchup_2026_06_09'
-  ]);
+  const JUNE_9_CONFIRMED_SYNTHETIC_PLAYERS = Object.freeze({
+    'season_1_june_2026_season_1_june_2026_sweet_16_3_admin_catchup_2026_06_09': ['f66a165a-72e5-49c2-b9a0-26e4bab86413', 'fb53fef8-ec83-471c-aef1-4c6c64b4b5ce'],
+    'season_1_june_2026_season_1_june_2026_sweet_16_4_admin_catchup_2026_06_09': ['4611a441-b311-4822-baa7-63791e41a737', '250ec440-6a9b-40dc-a456-07aeee77ebab']
+  });
+  const JUNE_9_SYNTHETIC_LIFETIME_MATCHUP_IDS = new Set(Object.keys(JUNE_9_CONFIRMED_SYNTHETIC_PLAYERS));
 
   const JUNE_9_SYNTHETIC_UNLINKED_HISTORY_IDS = new Set([
     '0aa96495-d223-43c8-82d1-a9df15a84042'
@@ -8280,14 +8419,111 @@ return { state: merged, storageKey };
     return compacted;
   }
   
+  // Gold repair can operate on a state far larger than the localStorage quota.
+  // Keep its exact pre-write mirror in a separate IndexedDB recovery store.
+  // Only a read-back-verified, single-use token for the unchanged mirror can
+  // authorize the Gold-specific alternate backup path.
+  const GOLD_REPAIR_BACKUP_DB = 'taskpoints_gold_repair_recovery_v1';
+  const GOLD_REPAIR_BACKUP_STORE = 'snapshots';
+  let verifiedGoldRepairBackup = null;
+  function openGoldRepairBackupDb(create) {
+    if (!global.indexedDB) return Promise.reject(new Error('IndexedDB is not available.'));
+    return new Promise((resolve, reject) => {
+      const request = global.indexedDB.open(GOLD_REPAIR_BACKUP_DB);
+      let absent = false, rejected = false;
+      request.onupgradeneeded = () => {
+        if (!create) {
+          absent = true;
+          request.transaction.abort();
+          return;
+        }
+        if (!request.result.objectStoreNames.contains(GOLD_REPAIR_BACKUP_STORE))
+          request.result.createObjectStore(GOLD_REPAIR_BACKUP_STORE, { keyPath: 'id' });
+      };
+      request.onsuccess = () => {
+        if (rejected || absent) { request.result.close(); if (!rejected) resolve(null); }
+        else resolve(request.result);
+      };
+      request.onerror = () => absent ? resolve(null) : reject(request.error || new Error('Gold recovery database could not be opened.'));
+      request.onblocked = () => { rejected = true; reject(new Error('Gold recovery database is blocked.')); };
+    });
+  }
+  async function goldRepairRawHash(raw) {
+    if (!global.crypto?.subtle || typeof TextEncoder !== 'function') throw new Error('Recovery hash verification is unavailable.');
+    const digest = await global.crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+    return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+  }
+  async function readGoldRepairBackupRecord(db) {
+    const tx = db.transaction(GOLD_REPAIR_BACKUP_STORE, 'readonly');
+    const done = shadowTransaction(tx);
+    const request = shadowRequest(tx.objectStore(GOLD_REPAIR_BACKUP_STORE).get('latest'));
+    const [record] = await Promise.all([request, done]);
+    if (!record) return null;
+    if (record.schemaVersion !== 1 || typeof record.raw !== 'string' || !record.raw ||
+      record.rawHash !== await goldRepairRawHash(record.raw))
+      throw new Error('Gold recovery snapshot hash verification failed.');
+    const state = parseTaskPointsStorageJson(record.raw, null);
+    if (!state || !Array.isArray(state.goldLedger) || !validateSnapshotShape(state).ok)
+      throw new Error('Gold recovery snapshot could not be decoded safely.');
+    return { record, state };
+  }
+  async function createVerifiedGoldRepairBackup(expectedRaw) {
+    verifiedGoldRepairBackup = null;
+    if (typeof expectedRaw !== 'string' || !expectedRaw || localStorage.getItem(STORAGE_KEY) !== expectedRaw)
+      throw new Error('Saved data changed. Run a fresh Gold preview.');
+    if (readPendingHabitDeltas().length || readPendingPlayerEdits().length ||
+        (Number(global.TaskPointsCore?.getPendingShadowDualWriteCount?.()) || 0) > 0 ||
+        (Number(global.TaskPointsCore?.getPendingPhase4WriteCount?.()) || 0) > 0)
+      throw new Error('Pending changes must finish saving before Gold recovery can be verified. Reopen the Gold Ledger.');
+    const state = parseTaskPointsStorageJson(expectedRaw, null);
+    if (!state || !Array.isArray(state.goldLedger) || !validateSnapshotShape(state).ok)
+      throw new Error('Current Gold recovery snapshot could not be decoded safely.');
+    const rawHash = await goldRepairRawHash(expectedRaw);
+    let db;
+    try {
+      db = await openGoldRepairBackupDb(true);
+      const record = { id: 'latest', schemaVersion: 1, timestamp: new Date().toISOString(),
+        raw: expectedRaw, rawHash };
+      const tx = db.transaction(GOLD_REPAIR_BACKUP_STORE, 'readwrite');
+      const done = shadowTransaction(tx);
+      tx.objectStore(GOLD_REPAIR_BACKUP_STORE).put(record);
+      await done;
+      const verified = await readGoldRepairBackupRecord(db);
+      if (!verified || verified.record.raw !== expectedRaw || localStorage.getItem(STORAGE_KEY) !== expectedRaw)
+        throw new Error('Gold recovery snapshot changed before verification. No correction saved.');
+      const token = Object.freeze({});
+      verifiedGoldRepairBackup = { token, raw: expectedRaw };
+      return token;
+    } finally { db?.close(); }
+  }
+  function consumeVerifiedGoldRepairBackup(token, storageKey, options) {
+    const verified = verifiedGoldRepairBackup;
+    verifiedGoldRepairBackup = null;
+    return Boolean(verified && verified.token === token && storageKey === STORAGE_KEY &&
+      options.source === 'gold-recalculation' && options.savePath === 'gold-recalculation' &&
+      localStorage.getItem(storageKey) === verified.raw && !readPendingHabitDeltas().length &&
+      !readPendingPlayerEdits().length &&
+      !(Number(global.TaskPointsCore?.getPendingShadowDualWriteCount?.()) || 0) &&
+      !(Number(global.TaskPointsCore?.getPendingPhase4WriteCount?.()) || 0));
+  }
+  async function readVerifiedGoldRepairBackup() {
+    const db = await openGoldRepairBackupDb(false);
+    if (!db) return null;
+    try {
+      const verified = await readGoldRepairBackupRecord(db);
+      return verified ? { timestamp: verified.record.timestamp, state: verified.state } : null;
+    } finally { db.close(); }
+  }
+
   function storeRollingBackup(storageKey, options = {}) {
     const currentRaw = localStorage.getItem(storageKey);
-    if (!currentRaw) return;
+    if (!currentRaw) return false;
     let parsedCurrent = {};
     try {
-      parsedCurrent = parseTaskPointsStorageJson(currentRaw, {}) || {};
+      parsedCurrent = parseTaskPointsStorageJson(currentRaw, null);
+      if (!parsedCurrent || typeof parsedCurrent !== 'object') return false;
     } catch (e) {
-      return;
+      return false;
     }
     const backupRecord = {
       timestamp: new Date().toISOString(),
@@ -8303,10 +8539,17 @@ return { state: merged, storageKey };
           localStorage.setItem(BACKUP_SLOT_KEYS[i], prev);
         }
       }
-      localStorage.setItem(BACKUP_SLOT_KEYS[0], JSON.stringify(backupRecord));
-      if (storageKey===STORAGE_KEY) global.TaskPointsStateRuntimeV2?.queueIsolatedNativeProfileBackup?.('rolling:latest',currentRaw);
+      const serialized = JSON.stringify(backupRecord);
+      localStorage.setItem(BACKUP_SLOT_KEYS[0], serialized);
+      const verified = options.requireVerifiedRollingBackup !== true ||
+        (localStorage.getItem(BACKUP_SLOT_KEYS[0]) === serialized &&
+         localStorage.getItem(storageKey) === currentRaw);
+      if (verified && storageKey === STORAGE_KEY)
+        global.TaskPointsStateRuntimeV2?.queueIsolatedNativeProfileBackup?.('rolling:latest', currentRaw);
+      return verified;
     } catch (e) {
       console.warn('Failed to rotate TaskPoints backups.', e);
+      return false;
     }
   }
 
@@ -8550,6 +8793,7 @@ return { state: merged, storageKey };
         }
       }
     }
+    if (storageKey === STORAGE_KEY && latest) assertRecordedNpcHistoryPreserved(latest, next, options);
     return preserveAuthoritativeNotesBeforeSave(next, storageKey, options);
   }
 
@@ -8985,7 +9229,12 @@ const cleanedInitialCandidate = cleanupOpponentDripSchedules(dedupedSaveState, {
       }
     }
 
-    storeRollingBackup(storageKey, options);
+    const backupVerified = options.goldRepairBackupToken
+      ? consumeVerifiedGoldRepairBackup(options.goldRepairBackupToken, storageKey, options)
+      : storeRollingBackup(storageKey, options);
+    if (options.requireVerifiedRollingBackup === true && !backupVerified) {
+      return { state: storedState, blocked: true, reason: 'Verified recovery snapshot could not be created. No wallet corrections saved.', trimmed: false };
+    }
     return saveStateSnapshot(state, options);
   }
 
@@ -11959,6 +12208,8 @@ return Number(cappedScore.toFixed(1));
     readPendingPlayerEdits,
     applyPendingPlayerEdits,
     saveValidatedSnapshot,
+    createVerifiedGoldRepairBackup,
+    readVerifiedGoldRepairBackup,
     mergeAndSaveState,
     saveAppState,
     getRecoveryCandidate,

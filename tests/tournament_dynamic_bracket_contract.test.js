@@ -78,6 +78,6 @@ test('renderer is data-driven and no longer hardcodes the June 34-player format'
 
 test('shared bundle loader loads the dynamic bracket only when the Tourney mount exists', () => {
   assert.match(loader, /getElementById\?\.\('tournamentBracket'\)/);
-  assert.match(loader, /tournament_dynamic_bracket\.js\?v=20260802-1/);
+  assert.match(loader, /tournament_dynamic_bracket\.js\?v=20260820-1/);
   assert.match(loader, /TaskPointsDynamicTournamentBracket\?\.render/);
 });

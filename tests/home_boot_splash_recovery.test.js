@@ -49,8 +49,11 @@ test('tap-to-skip remains available after title finishes',()=>{
 
 test('slow HTML parse exposes recovery link when appRoot is unavailable',()=>{
  const source=fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
- assert.match(source,/id = 'tp-boot-wait-notice'/);
+ assert.match(source,/notice\.id = 'tp-boot-recovery-notice'/);
+ assert.match(source,/if \(!revealAccepted \|\| deferredRuntimePending\)/);
+ assert.match(source,/if \(!document\.getElementById\('tp-boot-recovery-notice'\)\)/);
+ assert.match(source,/\(document\.body \|\| document\.documentElement\)\.appendChild\(notice\)/);
  assert.match(source,/Startup is taking longer than expected/);
  assert.match(source,/link\.href = 'emergency_recovery\.html'/);
- assert.match(source,/bootRecoveryTimer = setTimeout\(releaseStalledSplash, 1000\)/);
+ assert.match(source,/bootRecoveryTimer = setTimeout\(releaseStalledSplash, 6500\)/);
 });

@@ -20156,7 +20156,7 @@
       if (global.localStorage.getItem(key) !== null) throw new Error('recovery_evidence_blocks_task_write');
     if (fixture.taskCollection===true || fixture.homeTaskId !== undefined) {
       if ((fixture.taskCollection!==true && (typeof fixture.homeTaskId !== 'string' || !fixture.homeTaskId))
-      || (scoringRead ? !recoveryLoader && !/^\/experiments\/v2-home-plus-one-day\/full\/(index|today|game|matchups|week|trash|archive|log|settings|projects|notes)\.html$/.test(global.location.pathname)
+      || (scoringRead ? !recoveryLoader && !/^\/experiments\/v2-home-plus-one-day\/full\/(index|today|game|matchups|week|trash|archive|log|settings|projects|notes|audit)\.html$/.test(global.location.pathname)
         : global.location.pathname !== '/experiments/v2-home-plus-one-day/full/index.html')
       || global.localStorage.getItem('taskpoints_storage_guard_incident_v1') !== null)
       throw new Error('owned_home_task_context_or_recovery_conflict');
@@ -20569,7 +20569,9 @@
     const {kind,day,zone,date} = input || {};
     const kinds = ['postpone','postpone-all','snooze-one','snooze-week','pick-date','swipe-date','week-plus-one-day','week-postpone'];
     if (!kinds.includes(kind) || !Number.isFinite(taskDueDateMillis(day)) || typeof zone !== 'string' || !zone
-      || (['pick-date','swipe-date'].includes(kind) ? !Number.isFinite(taskDueDateMillis(date)) : date !== undefined))
+      || (['pick-date','swipe-date'].includes(kind)
+        ? !(Number.isFinite(taskDueDateMillis(date)) || (kind==='swipe-date' && date===null))
+        : date !== undefined))
       throw new Error('invalid_owned_schedule_choice');
     return {kind,day,zone,...(date !== undefined ? {date} : {})};
   }
@@ -20592,7 +20594,7 @@
       if (!Number.isFinite(taskDueDateMillis(next))) throw new Error('invalid_owned_schedule_choice');
       return shiftOwnedDueDate(before,next,at,base,days === 1 && !week ? previous : next);
     }
-    if (kind === 'swipe-date' && previous === date) return before;
+    if (kind === 'swipe-date' && (date === null ? !previous : previous === date)) return before;
     return shiftOwnedDueDate(before,date,at);
   }
   function validOwnedRepeatSettings(settings) {

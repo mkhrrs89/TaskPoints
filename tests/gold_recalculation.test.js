@@ -109,6 +109,23 @@ test('protected correction appends wallet adjustments, retains every saved row b
   assert.equal(h.getWrites(),1);
 });
 
+test('Gold recalculation refuses V2-owned scoring before creating a backup or writing the ledger',async()=>{
+  let owned=false,backups=0;
+  const h=install(state(),{core:{
+    usesIsolatedTaskScoring:()=>owned,
+    async createVerifiedGoldRepairBackup(){backups++;return {};}
+  }});
+  const before=h.localStorage.getItem('taskpoints_v1');
+  assert.ok(h.api.preview().changes.length);
+  owned=true;
+  assert.throws(()=>h.api.commit(),/V2 owns Task scoring/);
+  await assert.rejects(h.api.commitWithRecovery(),/V2 owns Task scoring/);
+  assert.throws(()=>h.api.preview(),/V2 owns Task scoring/);
+  assert.equal(backups,0);
+  assert.equal(h.getWrites(),0);
+  assert.equal(h.localStorage.getItem('taskpoints_v1'),before);
+});
+
 test('same-day provisional Gold transactions remain as-is until the day is finished',()=>{
   const s=state();
   s.goldLedger.push(
@@ -159,4 +176,105 @@ test('Gold Ledger exposes both stages, preserves manual adjustment and labels re
     assert.ok(html.includes(part),'Missing '+part);
   assert.match(source,/saveValidatedSnapshot\(candidate/);
   assert.doesNotMatch(source,/loadAppState\(/);
+});
+
+function replacedSlate(){
+  const s=state(), when='2026-11-16';
+  for(const id of ['C','D','E','F']){
+    s.players.push({id,name:id,greed:100});
+    s.goldLedger.push({id:'open-'+id,type:'opening_balance',playerId:id,amount:100,balanceAfter:100,dateKey:s.goldEconomy.launchDateKey});
+  }
+  function settled(id,winner,loser,winBefore,loseBefore){
+    s.goldEconomy.settledMatchupKeys.push('id:'+id);
+    s.goldLedger.push(
+      {id:id+'-m',type:'matchup_margin',matchupId:id,playerId:winner,opponentId:loser,dateKey:when,amount:1,balanceAfter:winBefore+1},
+      {id:id+'-l',type:'matchup_theft',matchupId:id,transferId:id+'-t',playerId:loser,opponentId:winner,dateKey:when,amount:-10,balanceAfter:loseBefore-10},
+      {id:id+'-g',type:'matchup_theft',matchupId:id,transferId:id+'-t',playerId:winner,opponentId:loser,dateKey:when,amount:10,balanceAfter:winBefore+11});
+  }
+  settled('old1','C','D',100,100);settled('old2','E','F',100,100);
+  settled('new1','C','E',111,111);settled('new2','D','F',90,90);
+  for(const [id,a,b] of [['new1','C','E'],['new2','D','F']])
+    s.matchups.push({id,dateKey:when,playerAId:a,playerBId:b,scoreA:40,scoreB:30,playerAEffects:{greedRating:100}});
+  return s;
+}
+test('complete replacement slate replays only surviving games, preserves original rows and is repeat-safe',()=>{
+  const h=install(replacedSlate()),initial=h.getSaved(),p=h.api.preview();
+  assert.equal(p.stats.orphanGames,2);assert.equal(p.stats.orphanTransactions,6);
+  assert.deepEqual(clone(p.stats.replacedDays),[{dateKey:'2026-11-16',games:2,transactions:6}]);
+  assert.equal(p.changes.find(x=>x.playerId==='C').after,111);
+  assert.equal(p.changes.find(x=>x.playerId==='D').after,111);
+  assert.equal(p.changes.find(x=>x.playerId==='E').after,90);
+  assert.equal(p.changes.find(x=>x.playerId==='F').after,90);
+  assert.equal(h.getWrites(),0);
+  h.api.commit();
+  assert.deepEqual(h.getSaved().goldLedger.slice(0,initial.goldLedger.length),initial.goldLedger);
+  assert.equal(h.api.preview().changes.length,0);
+});
+test('incomplete replacement evidence and surviving partial IDs block without writing',()=>{
+  const s=replacedSlate();s.matchups=s.matchups.filter(x=>x.id!=='new2');
+  const h=install(s);assert.throws(()=>h.api.preview(),/Replacement evidence is incomplete/);assert.equal(h.getWrites(),0);
+  const t=replacedSlate();t.schedule=[{matchups:[{id:'old1'}]}];
+  const h2=install(t);assert.throws(()=>h2.api.preview(),/Replacement evidence is incomplete/);assert.equal(h2.getWrites(),0);
+  const u=replacedSlate();u.goldEconomy.settledMatchupKeys=u.goldEconomy.settledMatchupKeys.filter(x=>x!=='id:old1');
+  const h3=install(u);assert.throws(()=>h3.api.preview(),/Replacement evidence is incomplete/);assert.equal(h3.getWrites(),0);
+});
+test('Gold correction requires a verified pre-write recovery snapshot',()=>{
+  const h=install(replacedSlate(),{core:{saveValidatedSnapshot(candidate,options){
+    assert.equal(options.requireVerifiedRollingBackup,true);
+    return {blocked:true,reason:'Verified recovery snapshot could not be created.'};
+  }}});
+  h.api.preview();assert.throws(()=>h.api.commit(),/Verified recovery snapshot/);
+});
+
+function crossedSlate(){
+  const s=replacedSlate(), when='2026-11-16';
+  s.players.push({id:'X',name:'X',greed:100});
+  // Preserve a fully paired old NPC slate; now its participants are
+  // redistributed between NPC matchups and the surviving YOU matchup.
+  s.goldLedger=s.goldLedger.filter(e=>!['new1','new2'].includes(e.matchupId));
+  s.goldLedger.push({id:'open-X',type:'opening_balance',playerId:'X',amount:100,balanceAfter:100,dateKey:s.goldEconomy.launchDateKey});
+  s.matchups=s.matchups.filter(m=>!['new1','new2'].includes(m.id));
+  s.goldEconomy.settledMatchupKeys.push('id:new3');
+  function row(id,a,b,sa,sb,balance){
+    s.matchups.push({id,dateKey:when,playerAId:a,playerBId:b,scoreA:sa,scoreB:sb});
+    if(sa!==sb)s.goldLedger.push({id:id+'-m',type:'matchup_margin',matchupId:id,playerId:a,opponentId:b,
+      dateKey:when,amount:1,balanceAfter:balance+1});
+  }
+  row('new1','C','YOU',40,30,111);
+  row('new2','D','F',40,30,90);
+  row('new3','E','X',40,40,111);
+  return s;
+}
+test('replacement slate can cross the retained YOU matchup boundary with a settled tie',()=>{
+  const h=install(crossedSlate()),initial=h.getSaved();
+  const p=h.api.preview();
+  assert.equal(p.stats.orphanGames,2);assert.equal(p.stats.orphanTransactions,6);
+  assert.equal(h.getWrites(),0);
+  h.api.commit();
+  assert.deepEqual(h.getSaved().goldLedger.slice(0,initial.goldLedger.length),initial.goldLedger);
+  assert.equal(h.api.preview().changes.length,0);
+});
+test('crossed slate rejects missing participants, arbitrary outsiders, and wrong current ledger pairs',()=>{
+  const a=crossedSlate();a.matchups=a.matchups.filter(x=>x.id!=='new3');
+  assert.throws(()=>install(a).api.preview(),/Replacement evidence is incomplete/);
+  const b=crossedSlate();b.matchups.find(x=>x.id==='new1').playerBId='Y';b.goldLedger.find(x=>x.id==='new1-m').opponentId='Y';
+  assert.throws(()=>install(b).api.preview(),/Replacement evidence is incomplete/);
+  const c=crossedSlate();c.goldLedger.find(x=>x.id==='new1-m').opponentId='wrong';
+  assert.throws(()=>install(c).api.preview(),/Replacement evidence is incomplete/);
+});
+
+test('UI recovery path waits for verified snapshot before protected save and passes its token',async()=>{
+  const token={},calls=[];
+  const h=install(crossedSlate(),{core:{
+    async createVerifiedGoldRepairBackup(raw){calls.push('backup');assert.equal(raw,h.localStorage.getItem('taskpoints_v1'));return token;},
+    saveValidatedSnapshot(candidate,options){calls.push('save');assert.equal(options.goldRepairBackupToken,token);assert.equal(options.requireVerifiedRollingBackup,true);h.localStorage.setItem('taskpoints_v1',JSON.stringify(candidate));return {state:candidate};}
+  }});
+  h.api.preview();await h.api.commitWithRecovery();
+  assert.deepEqual(calls,['backup','save']);assert.equal(h.api.preview().changes.length,0);
+});
+test('UI recovery path blocks on failed snapshot or changed saved state',async()=>{
+  const h=install(crossedSlate(),{core:{async createVerifiedGoldRepairBackup(){throw Error('quota');}}});
+  h.api.preview();await assert.rejects(()=>h.api.commitWithRecovery(),/quota/);assert.equal(h.getWrites(),0);
+  const t=install(crossedSlate(),{core:{async createVerifiedGoldRepairBackup(){const s=t.getSaved();s.notes='changed';t.localStorage.setItem('taskpoints_v1',JSON.stringify(s));return {};}}});
+  t.api.preview();await assert.rejects(()=>t.api.commitWithRecovery(),/changed.*fresh preview/i);assert.equal(t.getWrites(),0);
 });

@@ -149,6 +149,6 @@ test('Calories Trend paints its orange moving average above the raw dots', () =>
 
 
 test('Home score trend ignores partial November 2025 history', () => {
-  assert.match(moduleSource, /const SCORE_TREND_START_DATE = '2025-12-01'/);
-  assert.match(moduleSource, /entry\.key >= SCORE_TREND_START_DATE/);
+  assert.match(source, /const SCORE_TREND_START_DATE = '2025-12-01'/);
+  assert.match(source, /entry\.key >= SCORE_TREND_START_DATE/);
 });

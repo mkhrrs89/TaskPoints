@@ -36,7 +36,9 @@ test('indexedDB inventory attaches transaction completion before awaiting count 
 
 test('indexedDB inventory has a hard per-database timeout and inspects databases in parallel', () => {
   assert.match(source, /error:'inventory_timeout'/);
-  assert.match(source, /setTimeout\?\.\(\(\)=>finish\([^)]*inventory_timeout/s);
+  assert.match(source, /timer=global\.setTimeout\?\.\(\(\)=>finish\(\{name,version:Number\(info\?\.version\)\|\|null,error:'inventory_timeout'\}\),8000\)/);
+  assert.match(source, /const finish=row=>\{if\(finished\)return;finished=true;/);
+  assert.match(source, /if\(timer!=null\)global\.clearTimeout\?\.\(timer\)/);
   assert.match(source, /Promise\.all\(infos\.map\(info=>inspectDatabase\(info\)\)\)/);
 });
 

@@ -100,7 +100,10 @@ test('two backdated Vice points move from Nov 4 to Nov 3, flipping a 0.4 loss in
 });
 
 test('Home and Daily Sources explicitly refresh the corrected scoring script', () => {
-  assert.match(home, /src="scoring_core\.js\?v=20261104-backdated-vice-correction-1"/);
+  // Home now uses the worker's content-versioned core redirect.
+  assert.match(home, /src="\/scoring_core\.js"/);
+  const worker = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '_worker.js'), 'utf8');
+  assert.match(worker, /\/scoring_core\.js/);
   assert.match(sources, /src="scoring_core\.js\?v=20261104-backdated-vice-correction-1"/);
   assert.match(sources, /TaskPointsCore\.normalizeState\(stateInput \|\| \{\}\)/);
   assert.match(home, /TaskPointsCore\.syncYouMatchups\(nextState\)/);

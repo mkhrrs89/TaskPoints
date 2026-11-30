@@ -63,6 +63,47 @@ test('temporary habit saves do not erase an active short-test mode', () => {
 });
 
 test('a proven fresh reopen remains valid after later ordinary saves', () => {
+  const baselineRaw = JSON.stringify({ tasks: [] });
+  const originalRaw = JSON.stringify({ tasks: [{ id: 'before' }] });
+  const currentRaw = JSON.stringify({ tasks: [{ id: 'before' }, { id: 'after' }] });
+  const gate = {
+    status: 'awaiting_smoke_test',
+    preparedBrowserSessionId: 'prepared-session',
+    freshAppSessionId: 'fresh-session',
+    baselineRawHash: rawHash(baselineRaw),
+    freshAppRawHash: rawHash(originalRaw),
+    exclusivePageLockConfirmed: true
+  };
+  const localStorage = new FakeStorage({
+    [STORAGE_KEY]: currentRaw,
+    [MODE_KEY]: 'verify_primary_writes',
+    [GATE_KEY]: JSON.stringify(gate)
+  });
+  const core = {
+    STORAGE_KEY,
+    PHASE4_STORAGE_MODE_KEY: MODE_KEY,
+    getIndexedDbBrowserSessionStatus() {
+      return { sessionId: 'setup-session', lockSupported: true, sessionStorageAvailable: true };
+    }
+  };
+  const context = { TaskPointsCore: core, localStorage, JSON, String, Boolean, Object, Array, Date, Math, console };
+  context.window = context;
+  context.globalThis = context;
+  vm.runInNewContext(compatSource, context, { filename: 'indexeddb_requalification_session_compat.js' });
+
+  const refreshed = JSON.parse(localStorage.getItem(GATE_KEY));
+  assert.equal(refreshed.freshAppWitnessRawHash, rawHash(originalRaw));
+  assert.equal(refreshed.freshAppRawHash, rawHash(currentRaw));
+  assert.ok(refreshed.reopenProofRefreshedAtISO);
+  assert.equal(refreshed.baselineRawHash, rawHash(baselineRaw));
+  assert.equal(refreshed.preparedBrowserSessionId, gate.preparedBrowserSessionId);
+  assert.equal(refreshed.freshAppSessionId, gate.freshAppSessionId);
+  assert.equal(refreshed.exclusivePageLockConfirmed, true);
+  assert.equal(localStorage.getItem(STORAGE_KEY), currentRaw);
+  assert.equal(core.getIndexedDbBrowserSessionStatus().broadcastSupported, true);
+});
+
+test('missing baseline fingerprint cannot establish a valid reopen witness', () => {
   const originalRaw = JSON.stringify({ tasks: [{ id: 'before' }] });
   const currentRaw = JSON.stringify({ tasks: [{ id: 'before' }, { id: 'after' }] });
   const gate = {
@@ -89,11 +130,8 @@ test('a proven fresh reopen remains valid after later ordinary saves', () => {
   context.globalThis = context;
   vm.runInNewContext(compatSource, context, { filename: 'indexeddb_requalification_session_compat.js' });
 
-  const refreshed = JSON.parse(localStorage.getItem(GATE_KEY));
-  assert.equal(refreshed.freshAppWitnessRawHash, rawHash(originalRaw));
-  assert.equal(refreshed.freshAppRawHash, rawHash(currentRaw));
-  assert.ok(refreshed.reopenProofRefreshedAtISO);
-  assert.equal(core.getIndexedDbBrowserSessionStatus().broadcastSupported, true);
+  assert.deepEqual(JSON.parse(localStorage.getItem(GATE_KEY)), gate);
+  assert.equal(localStorage.getItem(STORAGE_KEY), currentRaw);
 });
 
 test('session compatibility does not invent a reopen proof', () => {

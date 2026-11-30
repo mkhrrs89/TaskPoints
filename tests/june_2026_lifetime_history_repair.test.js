@@ -139,7 +139,9 @@ test('repair never overwrites a conflicting June 14 score', () => {
 
 test('loadAppState can persist only the confirmed repair while general startup persistence stays disabled', () => {
   storage.clear();
-  storage.set('taskpoints_v1', JSON.stringify(baseFixture()));
+  const fixture = baseFixture();
+  const archivedBefore = structuredClone(core.normalizeState(fixture).seasonHistory);
+  storage.set('taskpoints_v1', JSON.stringify(fixture));
   const loaded = core.loadAppState({
     syncDerived:false,
     persistSync:false,
@@ -151,6 +153,10 @@ test('loadAppState can persist only the confirmed repair while general startup p
   const persisted = core.parseTaskPointsStorageJson(storage.get('taskpoints_v1'), {});
   assert.equal(persisted.matchups.some((m) => m.id === SYNTH_3 || m.id === SYNTH_4), false);
   assert.equal(persisted.historicalRepairMarkers.june2026LifetimeMatchupsV1, true);
+  assert.deepEqual(persisted.seasonHistory, archivedBefore);
+  assert.equal(persisted.gameHistory.some(g => g.matchupId === SYNTH_3 || g.matchupId === SYNTH_4), false);
+  assert.equal(persisted.schedule.find(d => d.dateKey === '2026-06-09').matchups.some(m => m.id === SYNTH_3 || m.id === SYNTH_4), false);
+  assert.equal(core.repairConfirmedJune2026LifetimeHistory(persisted).changed, false);
 });
 
 test('known Oct 8 lifetime totals become 178 for all original 16 after the confirmed deltas', () => {

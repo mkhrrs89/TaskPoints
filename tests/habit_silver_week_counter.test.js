@@ -152,6 +152,8 @@ test('general Habits tag reset cannot erase the white outlined silver-week badge
 });
 
 test('Home requests updated CSS instead of a potentially stale iPhone stylesheet', () => {
-  assert.match(home, /href="styles\.css\?v=20261102-freeze-bold-date-1"/);
-  assert.equal((home.match(/href="styles\.css\?v=20261102-freeze-bold-date-1"/g) || []).length, 3);
+  const styleLinks = [...home.matchAll(/href="styles\.css\?v=([^"]+)"/g)].map(match => match[1]);
+  assert.equal(styleLinks.length, 3, 'preload, deferred stylesheet and noscript fallback must all use a version');
+  assert.equal(new Set(styleLinks).size, 1, 'all Home stylesheet links must use the same version');
+  assert.ok(styleLinks.every(version => /^20\d{6}-.+/.test(version) && version.slice(0, 8) >= '20261102'), 'stylesheet must not predate the silver-week counter fix');
 });

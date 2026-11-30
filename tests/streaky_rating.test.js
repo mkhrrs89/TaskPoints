@@ -11,7 +11,10 @@ const hub = read('gamehub.html'), settings = read('settings.html'), core = read(
 function block(source, name, prefix='function ') {
   const start = source.indexOf(prefix + name);
   assert.notEqual(start, -1, name + ' missing');
-  const open = source.indexOf('{', start);
+  let open = source.indexOf('{', start);
+  // An empty object default parameter is not the function body.
+  if (source.slice(open, open + 2) === '{}') open = source.indexOf('{', open + 2);
+  assert.ok(open >= 0, name + ' body missing');
   let depth = 0;
   for (let i = open; i < source.length; i++) {
     if (source[i] === '{') depth++;

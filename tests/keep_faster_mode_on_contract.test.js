@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 const ROOT = path.join(__dirname, '..');
 const guardSource = fs.readFileSync(path.join(ROOT, 'indexeddb_requalification_guard.js'), 'utf8');
-const workerSource = fs.readFileSync(path.join(ROOT, '_worker.js'), 'utf8');
+const workerSource = fs.readFileSync(path.join(ROOT, '_worker_core.js'), 'utf8');
 
 const STORAGE_KEY = 'taskpoints_v1';
 const MODE_KEY = 'taskpoints_phase4_storage_mode_v1';
@@ -90,8 +90,10 @@ test('the normal scoring-core bundle installs the updated guard before the embed
   assert.ok(guardPathIndex >= 0, 'updated guard module must be fetched');
   assert.ok(cachePathIndex > guardPathIndex, 'updated guard must be fetched before the cache guard');
 
-  const guardSourceIndex = workerSource.indexOf('phase4RequalificationGuardSource,', workerSource.indexOf("'  try {'"));
-  const cacheSourceIndex = workerSource.indexOf('phase4CacheSource,', guardSourceIndex + 1);
+  const assemblyOrder = /phase4ReadSource,\s*phase4RequalificationGuardSource,\s*phase4CacheSource,/.exec(workerSource);
+  assert.ok(assemblyOrder, 'required guard and cache sources must be adjacent and ordered in the assembly list');
+  const guardSourceIndex = assemblyOrder.index + assemblyOrder[0].indexOf('phase4RequalificationGuardSource,');
+  const cacheSourceIndex = assemblyOrder.index + assemblyOrder[0].indexOf('phase4CacheSource,');
   assert.ok(guardSourceIndex >= 0, 'updated guard source must be included in the Phase 4 bundle');
   assert.ok(cacheSourceIndex > guardSourceIndex, 'updated guard source must execute before the embedded guard');
   assert.match(workerSource, /completePhase4 = Boolean\([^\n]*phase4RequalificationGuardSource/);
