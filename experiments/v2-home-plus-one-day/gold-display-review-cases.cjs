@@ -1,0 +1,96 @@
+'use strict';
+// Registration is deliberately isolated from the evolving lifecycle runner.
+// The review launcher supplies the existing fixture helpers, not substitutes.
+module.exports = function registerGoldDisplayReview(h) {
+  const {test,assert,completionProfile,settlementFixture,ownedGoldPage,goldProof,
+    useGoldAdjustment,openScoringPage,canonicalSnapshot,goldEntry} = h;
+
+  const sumTenths = rows => rows.reduce((sum,row)=>sum+Math.round(row.amount*10),0);
+  const format = value => (value/10).toFixed(1);
+  async function verifyCirculation(ledger, expected) {
+    const proof = (await goldProof(ledger)).payload;
+    assert.equal(sumTenths(proof.goldLedger),expected,'verified ledger sum');
+    await ledger.waitForFunction(expected=>document.getElementById('goldCirculationTotal')?.textContent.trim()===expected,format(expected));
+    // The actual ledger renders one card for every wallet, including a retired ID.
+    const rendered = await ledger.locator('#goldBalances .gold-balance-value').allTextContents();
+    assert.ok(rendered.length >= 3,'wallet cards are present');
+    assert.equal(rendered.reduce((n,s)=>n+Math.round(Number(s)*10),0),expected);
+    assert.deepEqual((await canonicalSnapshot(ledger)).goldLedger,proof.goldLedger);
+    return proof;
+  }
+
+  async function historicalDisplays(context) {
+    const standings=await openScoringPage(context,'standings.html');
+    const rankings=await openScoringPage(context,'rankings.html');
+    try {
+      const result={standings:{},rankings:{}};
+      for (const scope of ['season4','lifetime','season1','season2','season3']) {
+        const tab=standings.locator('[data-standings-scope="'+scope+'"]');
+        await tab.click();
+        await standings.waitForFunction(scope=>document.querySelector('[data-standings-scope="'+scope+'"]')?.getAttribute('aria-selected')==='true',scope);
+        // A synchronous render is used only to settle the real page's output.
+        await standings.evaluate(()=>renderTable());
+        result.standings[scope]=await standings.locator('#playersTableBody tr').evaluateAll(rows=>Object.fromEntries(rows.map(row=>[
+          row.cells[0].textContent.trim(),row.querySelector('.standings-gold-col').textContent.trim()
+        ])));
+      }
+      for (const scope of ['season4','overall','season1','season2','season3']) {
+        const tab=rankings.locator('[data-rankings-scope="'+scope+'"]');
+        await tab.click();
+        await rankings.waitForFunction(scope=>document.querySelector('[data-rankings-scope="'+scope+'"]')?.getAttribute('aria-selected')==='true',scope);
+        // Await the real async renderer (including any photo reads).
+        await rankings.evaluate(()=>renderRankings());
+        result.rankings[scope]=await rankings.locator('#rankingsList .ranking-row').evaluateAll(rows=>rows.map(row=>({
+          id:row.getAttribute('data-player-id'),
+          rank:row.querySelector('.ranking-index')?.textContent.trim(),
+          gold:row.querySelector('.ranking-stat-gold')?.textContent.trim()
+        })));
+      }
+      return result;
+    } finally {
+      await Promise.all([standings.close(),rankings.close()]);
+    }
+  }
+
+  test('M07 review circulation includes retired wallets and survives an actual manual credit and restart',async t=>{
+    const profile=await completionProfile(t);
+    const seed=settlementFixture();
+    seed.goldLedger=[...seed.goldLedger,goldEntry('review-retired-opening','opening_balance','REVIEW-RETIRED',4.2,4.2)];
+    const {ledger}=await ownedGoldPage(t,{profile,seed});
+    const original=await verifyCirculation(ledger,352);
+    await ledger.waitForFunction(()=>document.getElementById('goldCirculationContext')?.textContent.includes('Across 4 player wallets'));
+    assert.ok(original.goldLedger.some(row=>row.playerId==='REVIEW-RETIRED'));
+    await useGoldAdjustment(ledger,'add','1.2','Review circulation credit');
+    const credited=await verifyCirculation(ledger,364);
+    assert.deepEqual(credited.goldLedger.slice(0,original.goldLedger.length),original.goldLedger);
+    assert.equal(credited.goldLedger.length,original.goldLedger.length+1);
+    const reopened=await openScoringPage(await profile.restart(),'gold_ledger.html');
+    assert.equal(await reopened.evaluate(()=>window.taskPointsGoldLedgerReady),true);
+    assert.deepEqual(await verifyCirculation(reopened,364),credited);
+  });
+
+  test('M07 review real Standings and Rankings historical Gold does not become wallet Gold after an unrelated credit',async t=>{
+    const profile=await completionProfile(t);
+    const {ledger,context}=await ownedGoldPage(t,{profile});
+    const original=await verifyCirculation(ledger,310);
+    const before=await historicalDisplays(context);
+    assert.equal(before.standings.season4['Synthetic Gold Alpha'],'1.0');
+    assert.equal(before.standings.lifetime['Synthetic Gold Alpha'],'1.0');
+    assert.equal(before.standings.season4['Synthetic Gold Beta'],'0.0');
+    assert.ok(before.rankings.season4.some(row=>row.id==='GP-A'&&row.gold),'real active ranking card');
+    assert.ok(before.rankings.overall.some(row=>row.id==='GP-A'&&row.gold),'real overall ranking card');
+    // No historical matchups or wins change when a manual wallet credit is made.
+    const beforeMatches=(await canonicalSnapshot(ledger)).matchups;
+    await useGoldAdjustment(ledger,'add','100.0','Review wallet versus historical Gold');
+    const after=await verifyCirculation(ledger,1310);
+    assert.deepEqual(after.goldLedger.slice(0,original.goldLedger.length),original.goldLedger);
+    assert.equal(after.goldLedger.length,original.goldLedger.length+1);
+    assert.deepEqual((await canonicalSnapshot(ledger)).matchups,beforeMatches);
+    assert.deepEqual(await historicalDisplays(context),before,'scoped historical labels and ranks must not change with a wallet-only credit');
+    const restarted=await profile.restart();
+    const reopened=await openScoringPage(restarted,'gold_ledger.html');
+    assert.equal(await reopened.evaluate(()=>window.taskPointsGoldLedgerReady),true);
+    assert.deepEqual(await verifyCirculation(reopened,1310),after);
+    assert.deepEqual(await historicalDisplays(restarted),before);
+  });
+};

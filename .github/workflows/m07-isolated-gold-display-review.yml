@@ -1,0 +1,29 @@
+name: M07 isolated Gold display review
+on:
+  push:
+    branches:
+      - review/m07-gold-display-2026-12-01
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-display-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install isolated browser test dependency
+        run: |
+          npm install --no-save --package-lock=false playwright@1.55.0
+          npx playwright install --with-deps chromium
+      - name: Check review scripts and run only the two isolated cases
+        shell: bash
+        run: |
+          node --check experiments/v2-home-plus-one-day/gold-display-review-cases.cjs
+          node --check experiments/v2-home-plus-one-day/run-gold-display-review.cjs
+          export BOUNDARY_CHROMIUM_PATH="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
+          node experiments/v2-home-plus-one-day/run-gold-display-review.cjs > /tmp/m07-review.log 2>&1 || { tail -n 65 /tmp/m07-review.log; exit 1; }
+          tail -n 12 /tmp/m07-review.log
