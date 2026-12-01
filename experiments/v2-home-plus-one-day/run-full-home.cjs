@@ -35,7 +35,7 @@ before(async()=>{
       const resolved=path.resolve(root,file);
       const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png','.svg':'image/svg+xml','.json':'application/json'}[path.extname(file)];
       if(!mime||!resolved.startsWith(root+path.sep)||file.startsWith('experiments/'))throw Error('Outside experiment');
-      const homeBundle=file==='scoring_core.js'&&['index.html','inbox.html','today.html','game.html','matchups.html','week.html','trash.html','archive.html','log.html','settings.html','projects.html','notes.html','audit.html','achievements.html','schedule.html','season.html','tournament.html'].some(page=>new URL(req.headers.referer||'http://localhost').pathname===prefix+page);
+      const homeBundle=file==='scoring_core.js'&&['index.html','inbox.html','today.html','game.html','matchups.html','week.html','trash.html','archive.html','log.html','settings.html','projects.html','notes.html','audit.html','achievements.html','schedule.html','season.html','tournament.html','gold_ledger.html','standings.html','rankings.html','gamehub.html'].some(page=>new URL(req.headers.referer||'http://localhost').pathname===prefix+page);
       const content=homeBundle?bundle:fs.readFileSync(resolved);
       res.writeHead(200,{'Content-Type':mime,'Cache-Control':'no-store'});
       res.end(content);
@@ -7567,9 +7567,9 @@ test('V2 standalone concurrent legacy admissions keep one independent calorie en
 
 const collectionFixtureKey='taskpoints_isolated_task_fixture_v1';
 const collectionJournalKey='taskpoints_pending_task_mutations_v1';
-async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos=false,gameRoster=false,gameSeasonWriters=false}={}) {
+async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos=false,gameRoster=false,gameSeasonWriters=false,goldCollection=false}={}) {
   const result=await fixture(t,context);
-  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos,gameRoster,gameSeasonWriters})=>{
+  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos,gameRoster,gameSeasonWriters,goldCollection})=>{
     const core=TaskPointsCore,snapshot=core.readTaskPointsStoredState();
     const reward=(id,taskId,title,points,completedAtISO='2026-11-16T17:00:00.000Z')=>
       ({id,taskId,title,points,completedAtISO,unknownReward:{keep:id}});
@@ -7636,6 +7636,7 @@ async function stageTaskCollection(t,context,{large=false,withMatchups=false,res
     if (settlementSeed) fixture.matchupSettlementCorrection=true;
     if (gamePhotos) fixture.gamePhotoChanges=true;
     if (gameSeasonWriters) fixture.gameSeasonWriters=true;
+    if (goldCollection) fixture.goldCollection=true;
     if (gameRoster) {
       fixture.gameRosterCollection=true;
       localStorage.setItem('taskpoints_pending_player_edits_v1',JSON.stringify({version:1,edits:[
@@ -7666,7 +7667,7 @@ async function stageTaskCollection(t,context,{large=false,withMatchups=false,res
     localStorage.setItem('taskpoints_isolated_task_scoring_read_v1',fixture.id);
     localStorage.setItem(marker,JSON.stringify(fixture));
     return {fixture,journal};
-  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos,gameRoster,gameSeasonWriters});
+  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos,gameRoster,gameSeasonWriters,goldCollection});
   return {...result,...seed};
 }
 const admitCollection=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.initializeIsolatedTaskCollection());
@@ -11498,4 +11499,357 @@ test('M06 corrects a settled active tournament game and its series tally through
   const restored=await canonicalSnapshot(destination);
   assert.deepEqual(restored.goldLedger,final.ledger);
   assert.deepEqual(restored.currentSeason,(await canonicalSnapshot(loader)).currentSeason);
+});
+
+async function ownedGoldPage(t,{profile,seed=settlementFixture()}={}) {
+  const fixture=await stageTaskCollection(t,profile?.context,{resettable:true,goldCollection:true,settlementSeed:seed});
+  await admitCollection(fixture.page);
+  await fixture.page.close();
+  const ledger=await openScoringPage(fixture.context,'gold_ledger.html');
+  assert.equal(await ledger.evaluate(()=>window.taskPointsGoldLedgerReady),true);
+  return {...fixture,ledger};
+}
+
+const goldProof=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedGold());
+const goldWallet=(rows,player)=>rows.filter(row=>row.playerId===player).reduce((total,row)=>total+Math.round(row.amount*10),0)/10;
+
+async function useGoldAdjustment(ledger,mode,amount,note) {
+  ledger.removeAllListeners('dialog');
+  ledger.on('dialog',dialog=>dialog.type()==='confirm' ? dialog.accept() : dialog.dismiss());
+  await ledger.locator('#goldManualPlayer').selectOption('GP-A');
+  await ledger.locator('#goldManualMode').selectOption(mode);
+  await ledger.locator('#goldManualAmount').fill(amount);
+  await ledger.locator('#goldManualNote').fill(note);
+  await ledger.locator('#goldManualSubmit').click();
+  const status=ledger.locator('#goldManualStatus');
+  await status.getByText(/Saved:/).waitFor().catch(async error=>{throw new Error(await status.innerText(),{cause:error});});
+}
+
+test('M07 admits the full Gold ledger and uses the real Add, Subtract and Set controls',async t=>{
+  const profile=await completionProfile(t);
+  const seed=settlementFixture();
+  seed.goldEconomy={...seed.goldEconomy,unknownEconomy:{retained:true}};
+  seed.goldLedger=structuredClone(seed.goldLedger);
+  seed.goldLedger[0].customMetadata={colour:'green'};
+  const {ledger}=await ownedGoldPage(t,{profile,seed});
+  const original=(await goldProof(ledger)).payload;
+  assert.deepEqual(original,{goldLedger:seed.goldLedger,goldEconomy:seed.goldEconomy});
+  await useGoldAdjustment(ledger,'add','1.2','First synthetic credit');
+  await useGoldAdjustment(ledger,'subtract','0.7','Synthetic debit');
+  await useGoldAdjustment(ledger,'set','18.1','Independent synthetic adjustment');
+  const read=(await goldProof(ledger)).payload;
+  assert.deepEqual(read.goldLedger.slice(0,5),seed.goldLedger);
+  assert.deepEqual(read.goldLedger.slice(5).map(row=>[row.meta.mode,row.amount,row.balanceAfter]),
+    [['add',1.2,14.2],['subtract',-0.7,13.5],['set',4.6,18.1]]);
+  assert.deepEqual(read.goldEconomy,seed.goldEconomy);
+  await ledger.locator('#goldBalances .gold-balance-card').filter({hasText:'Synthetic Gold Alpha'}).getByText('18.1',{exact:true}).waitFor();
+  assert.equal(goldWallet(read.goldLedger,'GP-B'),18);
+  const raw=await canonicalSnapshot(ledger);
+  assert.deepEqual(raw.goldLedger,read.goldLedger);
+  assert.deepEqual(raw.goldEconomy,read.goldEconomy);
+  await assert.rejects(ledger.evaluate(()=>{
+    const current=TaskPointsCore.readTaskPointsStoredState();
+    current.goldLedger=[];
+    return TaskPointsCore.writeTaskPointsStoredState(current);
+  }),/verified Gold transition/);
+  const reopened=await openScoringPage(await profile.restart(),'gold_ledger.html');
+  assert.equal(await reopened.evaluate(()=>window.taskPointsGoldLedgerReady),true);
+  assert.deepEqual((await goldProof(reopened)).payload,read);
+  await reopened.locator('#goldBalances .gold-balance-card').filter({hasText:'Synthetic Gold Alpha'}).getByText('18.1',{exact:true}).waitFor();
+});
+
+test('M07 historical Gold recalculation uses Main replay rules and its verified recovery checkpoint',async t=>{
+  const seed=settlementFixture();
+  seed.goldLedger=structuredClone(seed.goldLedger);
+  seed.goldLedger[2].amount=2;
+  seed.goldLedger[2].balanceAfter=12;
+  seed.goldLedger[4].balanceAfter=14;
+  const {ledger}=await ownedGoldPage(t,{seed});
+  const before=(await goldProof(ledger)).payload.goldLedger;
+  const projected=await ledger.evaluate(()=>TaskPointsGoldRecalculation.preview());
+  assert.deepEqual(projected.changes.map(row=>[row.playerId,row.before,row.after]),[['GP-A',14,13]]);
+  await ledger.locator('#goldRecalcSection summary').click();
+  await ledger.locator('#goldRecalcPreviewButton').click();
+  ledger.removeAllListeners('dialog');
+  ledger.on('dialog',dialog=>dialog.type()==='confirm' ? dialog.accept() : dialog.dismiss());
+  await ledger.locator('#goldRecalcApplyButton').click();
+  await ledger.locator('#goldRecalcStatus').getByText(/Verified: 1 corrections saved/).waitFor();
+  const after=(await goldProof(ledger)).payload.goldLedger;
+  assert.deepEqual(after.slice(0,before.length),before);
+  assert.deepEqual([after.at(-1).type,after.at(-1).amount,after.at(-1).balanceAfter],['gold_recalculation_adjustment',-1,13]);
+  assert.deepEqual(await ledger.evaluate(async()=> (await TaskPointsCore.readVerifiedGoldRepairBackup()).state.goldLedger),before);
+  assert.deepEqual((await ledger.evaluate(()=>TaskPointsGoldRecalculation.preview())).changes,[]);
+});
+
+test('M07 refuses a contradictory legacy running balance without editing Gold evidence',async t=>{
+  const seed=settlementFixture();
+  seed.goldLedger=structuredClone(seed.goldLedger);
+  seed.goldLedger[3].balanceAfter=99;
+  const {page}=await stageTaskCollection(t,undefined,{goldCollection:true,settlementSeed:seed});
+  const before=await canonicalSnapshot(page);
+  await assert.rejects(admitCollection(page),/owned_gold_balance_unverified/);
+  assert.deepEqual((await canonicalSnapshot(page)).goldLedger,before.goldLedger);
+  const unmatched=settlementFixture();
+  unmatched.goldLedger=unmatched.goldLedger.slice(0,4);
+  const incomplete=await stageTaskCollection(t,undefined,{goldCollection:true,settlementSeed:unmatched});
+  await assert.rejects(admitCollection(incomplete.page),/owned_gold_transfer_unverified/);
+  assert.deepEqual((await canonicalSnapshot(incomplete.page)).goldLedger,unmatched.goldLedger);
+});
+
+test('M07 serializes two Gold tabs and replays a quota-interrupted transaction after restart',async t=>{
+  const profile=await completionProfile(t);
+  const {context,ledger}=await ownedGoldPage(t,{profile});
+  const peer=await openScoringPage(context,'gold_ledger.html');
+  assert.equal(await peer.evaluate(()=>window.taskPointsGoldLedgerReady),true);
+  await settleRollbackSourceMirror(ledger);
+  const makeWork=(tab,note)=>tab.evaluate(note=>{
+    const request={playerId:'GP-A',mode:'add',amount:'1.1',note};
+    return {kind:'manual',request,confirmed:TaskPointsManualGoldAdjustment.preview(request)};
+  },note);
+  const commit=(tab,work,id)=>tab.evaluate(([work,id])=>TaskPointsStateRuntimeV2.commitIsolatedGold(work,id),[work,id]);
+  const [first,second]=await Promise.all([makeWork(ledger,'A'),makeWork(peer,'B')]);
+  const intents=[first,second];
+  const race=await Promise.allSettled([commit(ledger,first),commit(peer,second)]);
+  assert.equal(race.filter(item=>item.status==='fulfilled').length,1);
+  const winner=race.findIndex(item=>item.status==='fulfilled');
+  assert.equal(race[winner].value.confirmedDurable,true);
+  assert.equal(race[winner].value.transaction.meta.note,intents[winner].request.note);
+  assert.equal(goldWallet((await goldProof(ledger)).payload.goldLedger,'GP-A'),14.1);
+  await peer.close();
+  const live=await openScoringPage(context,'gold_ledger.html');
+  assert.equal(await live.evaluate(()=>window.taskPointsGoldLedgerReady),true);
+  await settleRollbackSourceMirror(live);
+  const request=await makeWork(live,'Interrupted at V2 receipt');
+  const id=await live.evaluate(()=>crypto.randomUUID());
+  await live.evaluate(()=>{
+    const add=IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add=function(row) {
+      if (this.name==='mutations' && row?.intent?.operation==='change-gold-economy')
+        throw new DOMException('Synthetic Gold receipt quota','QuotaExceededError');
+      return add.apply(this,arguments);
+    };
+  });
+  await assert.rejects(commit(live,request,id),/Synthetic Gold receipt quota/);
+  await assert.rejects(goldProof(live),/recovery_evidence_blocks_task_write/);
+  assert.equal(await live.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery('gold')),id);
+  const reopened=await openScoringPage(await profile.restart(),'gold_ledger.html');
+  assert.equal(await reopened.evaluate(()=>window.taskPointsGoldLedgerReady),true);
+  const saved=await commit(reopened,request,id);
+  assert.equal(saved.replayed,true);
+  assert.equal(saved.transaction.id,'gold:manual:'+id);
+  assert.equal(saved.balance,15.2);
+  assert.equal((await goldProof(reopened)).payload.goldLedger.filter(row=>row.id===saved.transaction.id).length,1);
+  await assert.rejects(commit(reopened,{...request,request:{...request.request,note:'Different action'}},id),/owned_gold_action_conflict/);
+});
+
+test('M07 Settings rate and Home Yes or No interest decisions share the Gold ledger and survive restart',async t=>{
+  const profile=await completionProfile(t);
+  const {context,ledger}=await ownedGoldPage(t,{profile});
+  const settings=await openScoringPage(context,'settings.html');
+  await settings.locator('#goldInterestSettingsSection summary').click();
+  await settings.locator('#goldInterestRateStatus').getByText(/Saved rate applies/).waitFor();
+  await settings.locator('#goldInterestRateInput').fill('10');
+  await settings.locator('#goldInterestRateSaveBtn').click();
+  await settings.locator('#goldInterestRateStatus').getByText(/Saved 10%/).waitFor();
+  assert.equal((await goldProof(ledger)).payload.goldEconomy.interestRatePercent,10);
+  await Promise.all([settings.close(),ledger.close()]);
+  const openOn=async (ctx,date)=>{
+    const home=await ctx.newPage();
+    home.setDefaultTimeout(12000);
+    await home.clock.setFixedTime(new Date(date+'T06:00:00Z'));
+    await home.goto(origin+prefix+'index.html');
+    return home;
+  };
+  const first=await openOn(context,'2027-01-01');
+  const offer=first.locator('#tpSeasonInterestModal');
+  await offer.getByRole('button',{name:/Yes/}).click();
+  await offer.waitFor({state:'hidden'});
+  const paid=(await goldProof(first)).payload;
+  assert.deepEqual(paid.goldLedger.filter(row=>row.type==='season_interest').map(row=>[row.playerId,row.amount]).sort(),
+    [['GP-A',1.3],['GP-B',1.8]]);
+  const restarted=await profile.restart();
+  const again=await openOn(restarted,'2027-01-01');
+  const replay=await again.evaluate(()=>TaskPointsGoldSeasonInterest.ensureSeasonDecision());
+  assert.equal(replay.status,'applied');
+  assert.deepEqual((await goldProof(again)).payload,paid);
+  await again.close();
+  const next=await openOn(restarted,'2027-03-01');
+  const nextOffer=next.locator('#tpSeasonInterestModal');
+  await nextOffer.getByRole('button',{name:/No/}).click();
+  await nextOffer.waitFor({state:'hidden'});
+  const declined=(await goldProof(next)).payload;
+  assert.deepEqual(declined.goldLedger,paid.goldLedger);
+  assert.deepEqual(declined.goldEconomy.seasonInterestDecisions.map(row=>[row.seasonStartDateKey,row.status]),
+    [['2027-01-01','applied'],['2027-03-01','skipped']]);
+});
+
+test('M07 recorded Finals results settle the matchup and champion exactly once',async t=>{
+  const profile=await completionProfile(t);
+  const seed=settlementFixture();
+  const seasonId='synthetic-gold-finals',seriesId='synthetic-gold-final-series';
+  const gameId='m07-final-game',day='2026-11-17';
+  const game={id:gameId,dateKey:day,date:day,playerAId:'GP-A',playerBId:'GP-B',scoreA:61,scoreB:41,
+    playerAScore:61,playerBScore:41,winnerId:'GP-A',loserId:'GP-B',seasonId,seriesId,roundId:'finals',matchupType:'tournament'};
+  const season={id:seasonId,monthKey:'2026-11',endDate:day,endDateKey:day,
+    status:'champion_crowned',championId:'GP-A',series:{[seriesId]:{id:seriesId,roundId:'finals',status:'complete',
+      playerAId:'GP-A',playerBId:'GP-B',winsA:1,winsB:0,bestOf:1,winsNeeded:1,winnerId:'GP-A',loserId:'GP-B',
+      gameResults:[{matchupId:gameId,dateKey:day,winnerId:'GP-A',playerAScore:61,playerBScore:41}]}}};
+  seed.matchups=[...seed.matchups,game];
+  seed.currentSeason=season;
+  const {ledger}=await ownedGoldPage(t,{profile,seed});
+  const settled=(await goldProof(ledger)).payload;
+  const before=seed.goldLedger.length;
+  assert.deepEqual(settled.goldLedger.slice(0,before),seed.goldLedger);
+  assert.equal(settled.goldLedger.filter(row=>row.matchupId===gameId && row.type==='matchup_margin').length,1,
+    await ledger.locator('#ledgerLaunchMeta').innerText());
+  assert.equal(settled.goldLedger.filter(row=>row.seasonId===seasonId && row.type==='champion_bonus').length,1);
+  assert.equal((await canonicalSnapshot(ledger)).matchups.find(row=>row.id===gameId).goldOutcome.winnerId,'GP-A');
+  const again=await openScoringPage(await profile.restart(),'gold_ledger.html');
+  assert.equal(await again.evaluate(()=>window.taskPointsGoldLedgerReady),true);
+  assert.deepEqual((await goldProof(again)).payload,settled);
+
+  const ambiguous=structuredClone(seed);
+  ambiguous.currentSeason.series[seriesId].gameResults[0].matchupId='missing-result';
+  const held=await ownedGoldPage(t,{seed:ambiguous});
+  assert.deepEqual((await goldProof(held.ledger)).payload.goldLedger,seed.goldLedger);
+  await held.ledger.locator('#ledgerLaunchMeta').getByText(/Championship payout lacks verified Finals results/).waitFor();
+});
+
+test('M07 Gold survives JSON, ZIP, a native restore, signed readmission and Reset All',async t=>{
+  const {context,ledger}=await ownedGoldPage(t);
+  await useGoldAdjustment(ledger,'add','1.1','Recovery evidence');
+  const original=(await goldProof(ledger)).payload;
+  await ledger.close();
+  for (const name of ['synthetic-gold.json','synthetic-gold.zip']) {
+    const settings=await openScoringPage(context,'settings.html');
+    await settleRollbackSourceMirror(settings);
+    const checkpoint=await settings.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(false,true));
+    assert.equal(checkpoint.goldAuthority.owner.present,true);
+    const buffer=name.endsWith('.zip') ? Buffer.from(await settings.evaluate(async data=>
+      Array.from(new Uint8Array(await (await TaskPointsResponsiveExport.buildZipBlob([
+        {path:'checkpoint.json',blob:new Blob([JSON.stringify(data)])}
+      ])).arrayBuffer())),checkpoint)) : Buffer.from(JSON.stringify(checkpoint));
+    allowRecoveryDialogs(settings);
+    await settings.locator('#settingsImportInput').setInputFiles({name,buffer,
+      mimeType:name.endsWith('.zip')?'application/zip':'application/json'});
+    await settings.waitForURL(/rollback\.html\?profile=/);
+    await fullProfileStatus(settings).getByText('Full profile verified.').waitFor();
+    assert.deepEqual((await canonicalSnapshot(settings)).goldLedger,original.goldLedger);
+    await settings.close();
+  }
+  const native=await rollbackLoader(context);
+  await native.evaluate(()=>{
+    const core=TaskPointsCore,state=core.parseTaskPointsStorageJson(localStorage.getItem(core.STORAGE_KEY));
+    localStorage.setItem('taskpoints_backup_latest',JSON.stringify({timestamp:new Date().toISOString(),reason:'Synthetic Gold rolling',
+      storageKey:core.STORAGE_KEY,summary:{tasks:state.tasks.length,completions:state.completions.length},state}));
+  });
+  assert.equal((await native.evaluate(()=>TaskPointsStateRuntimeV2.captureIsolatedNativeProfileBackup('rolling:latest'))).verified,true);
+  const restore=await native.evaluate(async()=>{
+    const runtime=TaskPointsStateRuntimeV2,checkpoint=await runtime.readIsolatedNativeProfileBackup('rolling:latest');
+    return runtime.startIsolatedNativeProfileRecovery('rolling:latest',checkpoint.checksum);
+  });
+  assert.equal((await fullProfileResume(native,restore)).confirmedDurable,true);
+  await native.close();
+  const source=await openScoringPage(context,'settings.html');
+  await settleRollbackSourceMirror(source);
+  const frozen=await source.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));
+  const target=await completionProfile(t);
+  await configureContext(target.context);
+  const destination=await rollbackLoader(target.context);
+  assert.equal((await restoreCompletionCheckpoint(destination,frozen)).verified,true);
+  assert.deepEqual((await canonicalSnapshot(destination)).goldLedger,original.goldLedger);
+  const code=await destination.evaluate(checkpoint=>TaskPointsStateRuntimeV2.getIsolatedCollectionDestination(checkpoint),frozen);
+  const grant=await source.evaluate(code=>TaskPointsStateRuntimeV2.authorizeIsolatedCollectionDestination(code),code);
+  assert.equal((await destination.evaluate(([checkpoint,grant])=>TaskPointsStateRuntimeV2.readmitIsolatedDetachedCollection(checkpoint,grant),[frozen,grant])).confirmedDurable,true);
+  const readmitted=await openScoringPage(target.context,'settings.html');
+  assert.deepEqual((await goldProof(readmitted)).payload,original);
+  await settleRollbackSourceMirror(readmitted);
+  const reset=await fullProfileWrite(readmitted,'reset-full-profile');
+  assert.equal((await fullProfileResume(await rollbackLoader(target.context),reset)).confirmedDurable,true);
+  const reopened=await openScoringPage(await target.restart(),'settings.html');
+  assert.equal((await goldProof(reopened)).present,false);
+  assert.deepEqual((await goldProof(reopened)).payload,{});
+});
+
+test('M07 linked matchup correction updates the Gold owner and Home wallet without re-awarding rows',async t=>{
+  const seed=settlementFixture();
+  seed.youName='Synthetic home wallet';
+  const profile=await completionProfile(t);
+  const {context,ledger}=await ownedGoldPage(t,{profile,seed});
+  const game=await openScoringPage(context,'matchups.html');
+  await settleRollbackSourceMirror(game);
+  const original=await savedSettlement(game);
+  const id=await startSettlement(game,original.row,[50,55]);
+  const loader=await rollbackLoader(context);
+  assert.equal((await fullProfileResume(loader,id)).confirmedDurable,true);
+  const after=(await goldProof(ledger)).payload.goldLedger;
+  assert.deepEqual(after.slice(0,original.ledger.length),original.ledger);
+  assert.deepEqual(after.slice(original.ledger.length).map(row=>[row.playerId,row.amount]).sort(),[['GP-A',-3.5],['GP-B',3]]);
+  assert.equal((await fullProfileResume(loader,id)).replayed,true);
+  await game.close();
+  await loader.close();
+  await ledger.close();
+  const current=await openScoringPage(context,'gold_ledger.html');
+  assert.equal(await current.evaluate(()=>window.taskPointsGoldLedgerReady),true);
+  const home=await context.newPage();
+  home.setDefaultTimeout(12000);
+  await home.clock.setFixedTime(new Date(quietDate+'T06:00:00Z'));
+  await home.goto(origin+prefix+'index.html');
+  await home.waitForFunction(()=>getHomepageGoldValue('YOU')===0);
+  await settleRollbackSourceMirror(home);
+  current.removeAllListeners('dialog');
+  current.on('dialog',dialog=>dialog.type()==='confirm' ? dialog.accept() : dialog.dismiss());
+  await current.locator('#goldManualPlayer').selectOption('YOU');
+  await current.locator('#goldManualAmount').fill('3.2');
+  await current.locator('#goldManualSubmit').click();
+  await current.locator('#goldManualStatus').getByText(/now has 3.2 Gold/).waitFor();
+  await home.waitForFunction(()=>getHomepageGoldValue('YOU')===3.2);
+  const verified=(await goldProof(home)).payload.goldLedger;
+  assert.equal(goldWallet(verified,'YOU'),3.2);
+  assert.deepEqual(verified.slice(0,after.length),after);
+  assert.deepEqual((await canonicalSnapshot(home)).goldLedger,verified);
+});
+
+test('M07 Home startup settles a newly recorded NPC matchup through the same Gold owner',async t=>{
+  const seed=settlementFixture();
+  const id='m07-home-unsettled',day=quietDate;
+  const game={id,date:day,dateKey:day,playerAId:'GP-A',playerBId:'GP-B',scoreA:61,scoreB:41,
+    playerAScore:61,playerBScore:41,winnerId:'GP-A',loserId:'GP-B'};
+  seed.matchups=[...seed.matchups,game];
+  seed.schedule=[...seed.schedule,{date:day,dateKey:day,matchups:[game]}];
+  const {context,page}=await stageTaskCollection(t,undefined,{goldCollection:true,settlementSeed:seed});
+  await admitCollection(page);
+  await page.close();
+  const home=await openScoringPage(context,'index.html');
+  const diagnostics=[];
+  home.on('console',message=>{if (message.type()==='error') diagnostics.push(message.text().split('\n')[0]);});
+  await home.waitForFunction(id=>TaskPointsCore.readTaskPointsStoredState().matchups.find(row=>row.id===id)?.goldOutcome?.settled
+    && localStorage.getItem('taskpoints_recovery_write_lock_v1')===null,id).catch(error=>{
+    throw new Error(diagnostics.join(' | '),{cause:error});
+  });
+  const verified=(await goldProof(home)).payload;
+  assert.equal(verified.goldLedger.filter(row=>row.matchupId===id && row.type==='matchup_margin').length,1);
+  assert.deepEqual(verified.goldLedger.slice(0,seed.goldLedger.length),seed.goldLedger);
+  const ledger=await openScoringPage(context,'gold_ledger.html');
+  assert.equal(await ledger.evaluate(()=>window.taskPointsGoldLedgerReady),true);
+  assert.deepEqual((await goldProof(ledger)).payload,verified);
+});
+
+test('M07 holds simultaneous Season simulation and Gold ownership before either result can change',async t=>{
+  const seed=seasonWriterFixture();
+  const established=settlementFixture();
+  seed.goldEconomy=established.goldEconomy;
+  seed.goldLedger=established.goldLedger;
+  const {context,page}=await stageTaskCollection(t,undefined,{goldCollection:true,gameSeasonWriters:true,settlementSeed:seed});
+  await admitCollection(page);
+  await page.close();
+  const home=await context.newPage();
+  await home.clock.setFixedTime(new Date(quietDate+'T06:00:00Z'));
+  await home.goto(origin+prefix+'index.html');
+  await assert.rejects(home.evaluate(day=>TaskPointsStateRuntimeV2.runIsolatedSeasonMaintenance('slate',day),quietDate),
+    /Season simulation with V2 Gold needs verified linked settlement/);
+  const raw=await canonicalSnapshot(home);
+  assert.deepEqual(raw.goldLedger,seed.goldLedger);
+  assert.deepEqual(raw.matchups,[]);
+  assert.equal(await home.evaluate(()=>localStorage.getItem('taskpoints_recovery_write_lock_v1')),null);
 });

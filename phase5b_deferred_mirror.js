@@ -469,7 +469,7 @@
       const original = storage.setItem.bind(storage);
       const wrapped = function phase5cSetItem(key, value) {
         const result = original(key, value);
-        if (core.holdsVerifiedSeasonRecoveryLease?.()) return result;
+        if (core.holdsVerifiedLiveRecoveryLease?.()) return result;
         const storageKey = String(key);
         if (storageKey === KEY && get(KEY) === String(value)) queue(String(value));
         else if (storageKey === JOURNAL) handleJournalState();
@@ -484,7 +484,7 @@
     Object.defineProperty(prototype, '__taskPointsPhase5COriginalSetItem', { value: original, configurable: true });
     prototype.setItem = function phase5cSetItem(key, value) {
       const result = original.call(this, key, value);
-      if (this !== storage || core.holdsVerifiedSeasonRecoveryLease?.()) return result;
+      if (this !== storage || core.holdsVerifiedLiveRecoveryLease?.()) return result;
       const storageKey = String(key);
       if (storageKey === KEY && get(KEY) === String(value)) queue(String(value));
       else if (storageKey === JOURNAL) handleJournalState();
@@ -534,7 +534,7 @@
   if (typeof global.addEventListener === 'function') {
     global.addEventListener('storage', (event) => {
       if (event?.storageArea && event.storageArea !== storage) return;
-      if (core.usesIsolatedSeasonWriters?.() && core.isIsolatedProfileWriteBlocked?.()) return;
+      if ((core.usesIsolatedSeasonWriters?.() || core.usesIsolatedGoldCollection?.()) && core.isIsolatedProfileWriteBlocked?.()) return;
       if (event?.key === KEY && event.newValue && get(KEY) === event.newValue) queue(event.newValue);
       else if (event?.key === JOURNAL) handleJournalState();
     });
@@ -602,7 +602,7 @@
 
   function assertWriteAllowed(operation) {
     const lock = readLock();
-    if (!lock || thisPageMayWrite(lock) || core.holdsVerifiedSeasonRecoveryLease?.(lock.token)) return;
+    if (!lock || thisPageMayWrite(lock) || core.holdsVerifiedLiveRecoveryLease?.(lock.token)) return;
     const error = new Error('TaskPoints blocked a save from a tab that was open before a confirmed recovery. Reload this tab before making changes.');
     error.code = 'TASKPOINTS_RECOVERY_WRITE_LOCKED';
     error.operation = operation;

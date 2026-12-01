@@ -33,6 +33,7 @@
   let isolatedGamePhotoSelected = false;
   let isolatedRosterSelected = false;
   let isolatedSeasonSelected = false;
+  let isolatedGoldSelected = false;
   let isolatedCollectionDeletedRewards = new Set();
 
   function rememberIsolatedCollection(raw) {
@@ -127,7 +128,7 @@
     try {
       const fixture=JSON.parse(global.localStorage.getItem(ISOLATED_TASK_FIXTURE_KEY));
       isolatedMatchupCorrectionSelected ||= fixture?.syntheticOnly===true && fixture.taskCollection===true
-        && fixture.matchupSettlementCorrection===true;
+        && (fixture.matchupSettlementCorrection===true || fixture.goldCollection===true);
     } catch (_) { /* Retain the owner already observed by this document. */ }
     return isolatedMatchupCorrectionSelected;
   }
@@ -188,10 +189,39 @@
       && /\/(index|season|tournament)\.html$/.test(global.location.pathname);
   }
 
-  function adoptVerifiedSeasonGeneration(previous,next) {
-    if (!allowsIsolatedSeasonMaintenancePage() || (profileGenerationAtOpen!==previous && profileGenerationAtOpen!==next)
+  const GOLD_FIELDS=['goldLedger','goldEconomy'];
+  function gameGoldProjection(state) {
+    return Object.fromEntries(GOLD_FIELDS.filter(key=>Object.hasOwn(state,key)).map(key=>[key,state[key]]));
+  }
+
+  function goldOutcomeProjection(state) {
+    const seasons=[state.currentSeason,...(state.seasonHistory || [])];
+    const groups=[state.matchups,state.gameHistory,...(state.schedule || []).map(day=>day?.matchups),
+      ...seasons.map(season=>season?.tournamentMatchupResults)];
+    return [...new Set(groups.flatMap(rows=>(rows || []).filter(row=>row?.goldOutcome?.settled===true)
+      .map(row=>shadowCanonicalJson([row.id || row.matchupId || '',row.dateKey || row.date || '',
+        row.playerAId ?? null,row.playerBId ?? null,row.goldOutcome]))))].sort();
+  }
+
+  function usesIsolatedGoldCollection() {
+    if (!isolatedCompletionOrigin) return false;
+    try {
+      const marker=JSON.parse(global.localStorage.getItem(ISOLATED_TASK_FIXTURE_KEY));
+      isolatedGoldSelected ||= marker?.syntheticOnly===true && marker.taskCollection===true && marker.goldCollection===true;
+    } catch (_) { /* Keep protecting Gold if an admitted marker becomes unreadable. */ }
+    return isolatedGoldSelected;
+  }
+
+  function allowsIsolatedGoldRecoveryPage() {
+    return isolatedCompletionPage && usesIsolatedGoldCollection()
+      && /\/(gold_ledger|settings|index)\.html$/.test(global.location.pathname);
+  }
+
+  function adoptVerifiedLiveRecoveryGeneration(previous,next) {
+    if (!(allowsIsolatedSeasonMaintenancePage() || allowsIsolatedGoldRecoveryPage())
+      || (profileGenerationAtOpen!==previous && profileGenerationAtOpen!==next)
       || localStorage.getItem(ISOLATED_RECOVERY_LOCK_KEY)!==null || localStorage.getItem(ISOLATED_PROFILE_GENERATION_KEY)!==next)
-      throw Error('Verified Season changes require a fresh page.');
+      throw Error('Verified storage changes require a fresh page.');
     profileGenerationAtOpen=next;
   }
 
@@ -228,10 +258,10 @@
   // writer admits a snapshot synchronously after its scoring and shadow checks.
   let checkedCollectionWrite = 0;
   let checkedProfileWrite = 0;
-  let checkedSeasonRecoveryLease = null;
-  function holdsVerifiedSeasonRecoveryLease(token=checkedSeasonRecoveryLease?.token) {
-    return checkedSeasonRecoveryLease?.token===token && typeof token==='string'
-      && global.localStorage.getItem(ISOLATED_RECOVERY_LOCK_KEY)===checkedSeasonRecoveryLease.raw;
+  let checkedLiveRecoveryLease = null;
+  function holdsVerifiedLiveRecoveryLease(token=checkedLiveRecoveryLease?.token) {
+    return checkedLiveRecoveryLease?.token===token && typeof token==='string'
+      && global.localStorage.getItem(ISOLATED_RECOVERY_LOCK_KEY)===checkedLiveRecoveryLease.raw;
   }
   let checkedDetachedProjectsWrite = false;
   function withDetachedProjectsWrite(edit) {
@@ -258,13 +288,15 @@
     try {hold=JSON.parse(expectedHold);} catch (_) {}
     if (!isolatedCompletionPage || global.__TASKPOINTS_OWNED_TASK_SYNTHETIC__!==true
       || (global.location.pathname!=='/experiments/v2-home-plus-one-day/full/rollback.html'
-        && !(hold?.seasonMaintenance===true && allowsIsolatedSeasonMaintenancePage()))
+        && !(hold?.seasonMaintenance===true && allowsIsolatedSeasonMaintenancePage())
+        && !(hold?.goldTransition===true && allowsIsolatedGoldRecoveryPage()))
       || global.localStorage.getItem(ISOLATED_RECOVERY_LOCK_KEY)!==expectedHold
       || hold?.isolatedFullProfile!==true)
       throw new Error('profile_recovery_write_unverified');
     checkedProfileWrite++;
-    const priorLease=checkedSeasonRecoveryLease;
-    if (hold.seasonMaintenance===true) checkedSeasonRecoveryLease={raw:expectedHold,token:hold.token};
+    const priorLease=checkedLiveRecoveryLease;
+    if (hold.seasonMaintenance===true || hold.goldTransition===true)
+      checkedLiveRecoveryLease={raw:expectedHold,token:hold.token};
     try {
       const result=write();
       // A checked profile replacement may retire detached V1 protection.
@@ -273,7 +305,7 @@
         observedRollbackTombstones=null;
       return result;
     }
-    finally {checkedProfileWrite--;checkedSeasonRecoveryLease=priorLease;}
+    finally {checkedProfileWrite--;checkedLiveRecoveryLease=priorLease;}
   }
 
   function installIsolatedCollectionStorageBoundary() {
@@ -1813,6 +1845,13 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
         const after=parseTaskPointsStorageJson(serializedCandidate,null);
         if (!before || !after || ISOLATED_SEASON_FIELDS.some(key=>!deepEqual(before[key],after[key])))
           throw Error('Use a verified Season change before replacing Season records.');
+      }
+      if (usesIsolatedGoldCollection()) {
+        const before=parseTaskPointsStorageJson(localStorage.getItem(STORAGE_KEY),null);
+        const after=parseTaskPointsStorageJson(serializedCandidate,null);
+        if (!before || !after || !deepEqual(gameGoldProjection(before),gameGoldProjection(after))
+          || !deepEqual(goldOutcomeProjection(before),goldOutcomeProjection(after)))
+          throw Error('Use a verified Gold transition before replacing the ledger.');
       }
       if (usesIsolatedGamePhoto()) {
         const links=raw=>{
@@ -8984,6 +9023,14 @@ return { state: merged, storageKey };
         else delete next[key];
       }
     }
+    if (storageKey===STORAGE_KEY && latest && usesIsolatedGoldCollection()) {
+      if (/^(gold-manual-adjustment$|gold-recalculation$|gold-season-interest-|greed-gold-economy-reconcile$)/.test(options.savePath || ''))
+        throw Error('Use a verified Gold transition before replacing the ledger.');
+      for (const key of GOLD_FIELDS) {
+        if (Object.hasOwn(latest,key)) next[key]=latest[key];
+        else delete next[key];
+      }
+    }
     return preserveAuthoritativeNotesBeforeSave(next, storageKey, options);
   }
 
@@ -12389,8 +12436,11 @@ return Number(cappedScore.toFixed(1));
     commitDetachedPlayerDeletion,
     usesIsolatedSeasonWriters,
     allowsIsolatedSeasonMaintenancePage,
-    holdsVerifiedSeasonRecoveryLease,
-    adoptVerifiedSeasonGeneration,
+    holdsVerifiedLiveRecoveryLease,
+    adoptVerifiedLiveRecoveryGeneration,
+    gameGoldProjection,
+    usesIsolatedGoldCollection,
+    allowsIsolatedGoldRecoveryPage,
     assertRecordedNpcHistoryPreserved,
     usesDetachedNotesCollection,
     withDetachedNotesWrite,

@@ -10,8 +10,8 @@
 | Measure | Current | What it actually means |
 | --- | ---: | --- |
 | **Nonpilot engineering checkpoints verified** | **8 / 23** | Eight *preview foundations* have passing evidence. This is a count, **not** "35% ready" or a prediction of time to completion. |
-| Checkpoints under active development | **6** | Work has begun, but their pass conditions are **not** met. |
-| Checkpoints still open | **9** | No complete evidence for their pass condition. |
+| Checkpoints under active development | **7** | Work has begun, but their pass conditions are **not** met. |
+| Checkpoints still open | **8** | No complete evidence for their pass condition. |
 | **Next weighted gate: nonpilot migration** | **0 / 12 points credited** | Only earns the **12** points when all 23 checkpoints and the gate's stated acceptance conditions pass. |
 | **Total weighted cutover-readiness rubric** | **67 / 100 points** | Five previously credited planning gates, **not** 67% of engineering hours/code/remaining time. |
 | **Other blocked cutover gates** | **11 + 5 + 3 + 2 points** | Production writer fencing; independent off-device recovery; physical iPhone Safari; explicit authorization/cutover. |
@@ -71,7 +71,7 @@ These are **required groundwork**, intentionally less ambitious than deployed st
 | P07 | Verified | Three independent Game UI preferences are located and source-validated without changing old keys. This does **not** cover all app preferences. | [Game preferences contracts](tests/state_runtime_v2_game_preferences_source_contract.test.js) |
 | P08 | Verified | Habit-order sidecar can be inspected/reconciled in a preview with retention of existing live ordering/storage authority. | [Habit-order sidecar contracts](tests/state_runtime_v2_habit_order_sidecar_contract.test.js) |
 
-## Stage M — actual nonpilot feature migration (0 Verified; 6 Working, 3 Open)
+## Stage M — actual nonpilot feature migration (0 Verified; 7 Working, 2 Open)
 
 A preview test does **not** satisfy these. For each feature, success must show that a genuine user action produces a single durable logical change in V2 **under the required admission/generation rules**, survives restart/quota/interruption, preserves the original V1 compatibility and rollback route, and works from the actual page. Do **not** enable live authority while the separate writer-fence and recovery gates remain blocked.
 
@@ -83,7 +83,7 @@ A preview test does **not** satisfy these. For each feature, success must show t
 | M04 | Working | Real Projects create/edit/delete/order operations commit as admitted atomic V2 changes with compatible project exports/restores. | Real Project and subtask controls use verified V2 rows in synthetic storage, including profile recovery and detached V1 readmission. Physical iPhone, old-client and cross-domain qualification remain open. [M04 acceptance](experiments/v2-home-plus-one-day/FULL-HOME.md#m04-projects-collection-acceptance) |
 | M05 | Working | Real Notes first edit, rapid/repeated edits, dirty markers and snapshot continuation are durable/coherent as an admitted V2 write, including interruption and restart. | Synthetic Notes uses verified V2 receipts, restartable drafts, profile recovery and detached V1 readmission. Physical iPhone and cross-domain qualification remain open. [M05 acceptance](experiments/v2-home-plus-one-day/FULL-HOME.md#m05-notes-collection-acceptance) |
 | M06 | Working | Real Game/player/season/matchup changes and separate player sort/group/gallery settings use admitted V2 transactions while maintaining original behavior and images. | Synthetic receipts cover roster and photo controls, detached roster deletion, the Home Season slate, Season regeneration, Tournament's recorded tally, and supported historical match and active-series Gold corrections. Remaining simulation, rollover, bracket payouts and recovery keep this checkpoint open. [M06 acceptance](experiments/v2-home-plus-one-day/FULL-HOME.md#m06-game-collection-acceptance) |
-| M07 | Open | Real Gold ledger/economy/settlement events have exactly-once admitted V2 commits, validated balances and compatible recovery without changing gameplay outcomes. | Independent synthetic Gold work can begin using the verified correction and recovery boundary. General Gold ownership stays with V1 while ledger and settlement acceptance remains open. |
+| M07 | Working | Real Gold ledger/economy/settlement events have exactly-once admitted V2 commits, validated balances and compatible recovery without changing gameplay outcomes. | Synthetic Gold admission, manual controls, recalculation, interest, supported matchup and Finals payouts, and profile recovery have verified receipts. Remaining automatic Game writers, historical holds, other display scopes and detached edits stay open. [M07 acceptance](experiments/v2-home-plus-one-day/FULL-HOME.md#m07-gold-ledger-and-economy-acceptance) |
 | M08 | Open | All remaining auxiliary preferences, Habit-order sidecars, Today settings and other M01-discovered keys have verified ownership and durable write paths without data loss. | Synthetic Game preferences have a verified owner. The remaining whole-app auxiliary inventory and writer handoff are incomplete. |
 | M09 | Open | All nonpilot writers can navigate Home ↔ Today ↔ Notes ↔ Game ↔ Settings and preserve one logical edit through page close/reopen and coexistence with pending journals. | Page-level simulations exist, but no end-to-end deployed V2 authority across pages. |
 

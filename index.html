@@ -4545,6 +4545,7 @@ function getHomepageGoldValue(playerId) {
   // Before the Gold runtime is ready, show a placeholder, never a fake balance.
   const goldApi = window.TaskPointsGreedGoldEconomy;
   if (!goldApi) return null;
+  if (window.TaskPointsCore?.usesIsolatedGoldCollection?.()) return goldApi.verifiedHomeWallet(playerId);
   let snapshot = state || {};
   if (Number(snapshot.goldEconomy?.version) !== 1 || !Array.isArray(snapshot.goldLedger)) {
     snapshot = goldApi.getGoldLedgerViewState?.() || snapshot;
@@ -5511,6 +5512,14 @@ function maybeAutoSimToday(){
 // The same simulation, rules and protected save still run automatically.
 let homeMorningSimulationScheduled = false;
 let verifiedHomeSeasonRun = null;
+async function runHomeGoldMaintenance() {
+  const runtime=window.TaskPointsStateRuntimeV2;
+  const result=await runtime.resumePendingIsolatedGold() || await runtime.commitIsolatedGold({kind:'settle'});
+  if (result.confirmedDurable) {
+    Object.assign(state,TaskPointsCore.gameGoldProjection(result.state));
+    refreshHomeMatchupAfterSimulation();
+  }
+}
 function runHomeSeasonMaintenance(day) {
   if (!verifiedHomeSeasonRun) verifiedHomeSeasonRun=TaskPointsStateRuntimeV2.runIsolatedSeasonMaintenance('slate',day)
     .then(result=>{
@@ -5531,8 +5540,8 @@ function scheduleHomeDailySimulationAfterReveal() {
   const now = new Date();
   const dayKey = getGameDayKey(now);
   if (homeMorningSimulationScheduled || now.getHours() < 5) return false;
-  if (!Array.isArray(state.players) || state.players.length === 0) return false;
-  if (homeDailyMatchupsReady(dayKey)) return false;
+  const ownsGold=window.TaskPointsCore?.usesIsolatedGoldCollection?.();
+  if (!ownsGold && (!Array.isArray(state.players) || state.players.length === 0 || homeDailyMatchupsReady(dayKey))) return false;
 
   homeMorningSimulationScheduled = true;
   markHomeMorningStartupPhase('scheduled', {
@@ -5583,9 +5592,14 @@ function scheduleHomeDailySimulationAfterReveal() {
             state = normalizeState(load());
             markCompletionsDirty();
           }
+          if (ownsGold) {
+            await runHomeGoldMaintenance();
+            if (!state.players?.length || homeDailyMatchupsReady(dayKey)) return;
+          }
           if (window.TaskPointsCore?.usesIsolatedSeasonWriters?.()
             && ['locked','active'].includes(String(state.currentSeason?.status || ''))) {
             await runHomeSeasonMaintenance(dayKey);
+            if (ownsGold) await runHomeGoldMaintenance();
             return;
           }
           const runSimulation = () => {
@@ -5604,6 +5618,7 @@ function scheduleHomeDailySimulationAfterReveal() {
           } else {
             runSimulation();
           }
+          if (ownsGold) await runHomeGoldMaintenance();
         } catch (error) {
           markHomeMorningStartupPhase('simulation-error');
           console.error('TaskPoints first-of-day simulation failed; saved data was preserved.', error);

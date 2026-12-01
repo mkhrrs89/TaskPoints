@@ -26,7 +26,7 @@
     const core=global.TaskPointsCore,storage=global.localStorage;
     if(!core||typeof core.parseTaskPointsStorageJson!=='function'
       ||typeof core.saveValidatedSnapshot!=='function'||!storage)throw Error('Protected storage is unavailable.');
-    if(core.usesIsolatedTaskScoring?.())
+    if(core.usesIsolatedTaskScoring?.()&&!core.usesIsolatedGoldCollection?.())
       throw Error('Historical Gold recalculation is paused while V2 owns Task scoring. No Gold changed.');
     const hold=storage.getItem(HOLD);
     if(hold){try{if(JSON.parse(hold)?.active===true)throw Error('Recovery hold is active.');}
@@ -233,7 +233,26 @@
     const current=read(),result=plan(current.state,options);
     pending={raw:current.raw,result};return result;
   }
+  function buildAdjustments(state,verified,runId,now){
+    const timestamp=now.toISOString(),today=localDay(now);
+    const balances=new Map();
+    state.goldLedger.forEach(e=>add(balances,str(e.playerId),tenth(e.amount)));
+    const existing=new Set(state.goldLedger.map(e=>str(e.id)));
+    return verified.changes.map(row=>{
+      const key='gold:recalculation:'+runId+':'+encodeURIComponent(row.playerId);
+      if(existing.has(key))throw Error('A correction ID collided with saved history.');
+      add(balances,row.playerId,tenth(row.delta));
+      return {id:key,type:TYPE,playerId:row.playerId,opponentId:'',matchupId:'',seasonId:'',
+        dateKey:today,createdAtISO:timestamp,amount:row.delta,balanceAfter:money(balances.get(row.playerId)),
+        meta:{reason:'historical_gold_replay',runId,launchDateKey:verified.launch,
+          throughDateKey:verified.until,oldBalance:row.before,correctedBalance:row.after,
+          gamesReplayed:verified.stats.games,replacedDays:verified.stats.replacedDays,
+          orphanTransactions:verified.stats.orphanTransactions}};
+    });
+  }
   function commit(approved=pending,goldRepairBackupToken=null){
+    if(global.TaskPointsCore?.usesIsolatedGoldCollection?.())
+      throw Error('Use the verified recalculation flow while V2 owns Gold.');
     if(saving)throw Error('A recalculation is already saving.');
     if(!approved?.raw||!approved?.result)throw Error('Preview before confirming.');
     if(!approved.result.changes.length)throw Error('No Gold corrections are needed.');
@@ -246,21 +265,7 @@
         throw Error('The projected correction changed. Run a fresh preview.');
       const runId=typeof global.crypto?.randomUUID==='function'
         ?global.crypto.randomUUID():Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
-      const timestamp=new Date().toISOString(),today=localDay(new Date());
-      const balances=new Map();
-      latest.state.goldLedger.forEach(e=>add(balances,str(e.playerId),tenth(e.amount)));
-      const existing=new Set(latest.state.goldLedger.map(e=>str(e.id)));
-      const adjustments=verified.changes.map(row=>{
-        const key='gold:recalculation:'+runId+':'+encodeURIComponent(row.playerId);
-        if(existing.has(key))throw Error('A correction ID collided with saved history.');
-        add(balances,row.playerId,tenth(row.delta));
-        return {id:key,type:TYPE,playerId:row.playerId,opponentId:'',matchupId:'',seasonId:'',
-          dateKey:today,createdAtISO:timestamp,amount:row.delta,balanceAfter:money(balances.get(row.playerId)),
-          meta:{reason:'historical_gold_replay',runId,launchDateKey:verified.launch,
-            throughDateKey:verified.until,oldBalance:row.before,correctedBalance:row.after,
-            gamesReplayed:verified.stats.games,replacedDays:verified.stats.replacedDays,
-            orphanTransactions:verified.stats.orphanTransactions}};
-      });
+      const adjustments=buildAdjustments(latest.state,verified,runId,new Date());
       const candidate={...latest.state,goldLedger:[...latest.state.goldLedger,...adjustments]};
       if(latest.storage.getItem(KEY)!==latest.raw)throw Error('Saved data changed. Preview again.');
       const answer=latest.core.saveValidatedSnapshot(candidate,{storageKey:KEY,immediateWrite:true,
@@ -290,6 +295,11 @@
     try{
       const latest=read();
       if(latest.raw!==approved.raw)throw Error('Your saved data changed. Run a fresh preview.');
+      if(latest.core.usesIsolatedGoldCollection?.()){
+        const result=await global.TaskPointsStateRuntimeV2.commitIsolatedGold({kind:'recalculate',confirmed:approved});
+        pending=null;
+        return result;
+      }
       if(typeof latest.core.createVerifiedGoldRepairBackup!=='function')
         throw Error('Verified recovery storage is unavailable. Refresh the app before applying.');
       const token=await latest.core.createVerifiedGoldRepairBackup(approved.raw);
@@ -350,7 +360,7 @@
       finally{previewBtn.disabled=false;}
     });
   }
-  const api={plan,preview,commit,commitWithRecovery,readLatest:read,throughDay};
+  const api={plan,preview,commit,commitWithRecovery,buildAdjustments,readLatest:read,throughDay};
   global.TaskPointsGoldRecalculation=api;
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   if(global.document?.readyState==='loading')

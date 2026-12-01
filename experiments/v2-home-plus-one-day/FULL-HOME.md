@@ -1502,3 +1502,63 @@ shared Game–Gold receipt can be reused for supported corrections. Season
 and bracket payouts with incomplete evidence remain held. The physical
 iPhone handoff, retirement of earlier clients and full-app qualification
 are separate production requirements.
+
+## M07 Gold ledger and economy acceptance
+
+The synthetic collection owner verifies the ordered Gold ledger and economy
+in the existing IndexedDB `goldLedger` store. The original IDs, amounts,
+dates, wallet balances, transfer IDs, unknown fields and economy metadata
+survive admission. Every supported action uses the shared recovery plan,
+generation check and writer hold. The checked compatibility snapshot and
+the IndexedDB receipt are separate writes. The hold keeps scoring and
+ledger reads paused until the effect and receipt have been verified.
+
+- [x] Admit initialized synthetic wallets with exact running balances and
+  preserve contradictory or unreadable balances under a refusal. Ordinary
+  participating V1 saves preserve the ledger and settled Game evidence.
+- [x] Use the real Ledger Add, Subtract and Set controls and Settings rate
+  editor. Home's real Yes and No choices record one decision per eligible
+  season. Applied interest uses the existing V1 rounding and wallet rules.
+- [x] Use Main's historical recalculation planner and its verified Gold
+  repair backup. Original transaction IDs, values and metadata stay intact.
+  The correction adds only the verified wallet deltas.
+- [x] Link supported historical Game corrections to the Gold owner. Verify
+  the corrected outcome and appended adjustments together. Existing Game
+  receipts continue to protect original payout and historical identities.
+- [x] Settle supported recorded NPC results and an explicit Finals winner
+  using the existing Game and champion award rules. Missing Finals evidence
+  holds the payout. The Gold Ledger and Home have qualified settlement entry
+  points. Home wallet reads the same verified balance as the Gold Ledger.
+- [x] Test competing tabs, an interrupted receipt write, same-ID replay,
+  a conflicting request with the same identity, and Chromium restart.
+- [x] Verify Settings profile JSON and ZIP, native rolling recovery,
+  detached V1 rollback, signed readmission of unchanged Gold, and Reset All.
+  The broader recovery infrastructure still governs generations and
+  preserves source checkpoints. A changed detached ledger requires evidence.
+
+M07 is **Working**. Remaining synthetic requirements are finite.
+
+1. Qualify the rest of the automatic Game writer family, including the
+   standalone Players simulation, season rollover and bracket progression.
+   Keep simultaneous Season slate simulation and Gold settlement held until
+   their interleaved Greed inputs have shared receipts.
+   Qualify a new final YOU settlement through the real writer. Reversing a
+   decided championship or revising ambiguous historical payouts stays held.
+2. Verify the remaining wallet and historically scoped displays with real
+   page tests. Home and Gold Ledger are covered. Standings and ranking
+   scores retain their existing scope and historical margin rules.
+3. Qualify native recovery beyond the demonstrated rolling slot and prove
+   authorized readmission of supported detached V1 Gold edits. Keep the
+   verified Gold repair backup available through Emergency Recovery and
+   qualify deliberate restoration separately.
+
+M02's outstanding recovery conditions and M06's future scheduling,
+simulation, rollover and bracket acceptance stay open. Physical iPhone
+handoff, old-client retirement and full-app production qualification are
+separate.
+
+Regression comparison against `a70aeb41` covered 22 existing Chromium
+cases and ten new M07 cases. The candidate passed all 32 cases, and the
+baseline passed the 22 existing cases.
+Both Node revisions recorded 3,163 passes, the same 19 failures and one
+TODO across 3,183 tests, including the maintenance file run separately.

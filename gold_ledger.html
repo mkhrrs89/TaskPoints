@@ -288,10 +288,12 @@
   <script src="scoring_core.js"></script>
   <script src="gold_ledger_integrity.js?v=20261105-gold-check-1"></script>
   <script src="gold_circulation_total.js?v=20261108-gold-in-circulation-1"></script>
+  <script src="gold_season_interest.js?v=20261111-season-interest-1"></script>
   <script>
   (function () {
     const core = window.TaskPointsCore || {};
     const api = window.TaskPointsGreedGoldEconomy || {};
+    const ownedGold = core.usesIsolatedGoldCollection?.();
     const esc = (value) => String(value == null ? '' : value).replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
     const roundGold = api.roundGold || ((value) => Math.round((Number(value || 0) + Number.EPSILON) * 10) / 10);
 
@@ -299,7 +301,7 @@
       try {
         const loaded = core.loadAppState?.({ syncDerived: false, persistSync: false });
         const state = loaded?.state || loaded || {};
-        if (core.reconcileGoldEconomy) core.reconcileGoldEconomy(state);
+        if (!ownedGold && core.reconcileGoldEconomy) core.reconcileGoldEconomy(state);
         return state;
       } catch (error) {
         console.error('Could not load Gold Ledger state', error);
@@ -307,7 +309,7 @@
       }
     }
 
-    let state = loadState();
+    let state = ownedGold ? {} : loadState();
     let players = new Map((Array.isArray(state.players) ? state.players : []).map((player) => [String(player.id || player.playerId || ''), player]));
     const playerName = (id) => {
       if (String(id) === 'YOU') return String(state.youName || 'You');
@@ -482,28 +484,70 @@
       renderGoldLedgerHistoryCheck(playerId);
     }
 
-    const economy = state.goldEconomy || {};
-    document.getElementById('ledgerLaunchMeta').innerHTML = economy.launchedAtISO
-      ? `Ledger started<br><strong>${esc(String(economy.launchedAtISO).replace('T',' ').replace('.000Z',' UTC'))}</strong>`
-      : 'Ledger not initialized';
-    renderBalances();
-    installPlayerFilter();
-    renderLedger();
+    window.addEventListener('taskpoints:gold-manual-adjusted', event => {
+      if (ownedGold) refreshOwnedLedger().catch(warnOwnedLedger);
+      else display(event.detail?.state || loadState());
+    });
+
+    function renderState() {
+      const economy = state.goldEconomy || {};
+      document.getElementById('ledgerLaunchMeta').innerHTML = economy.launchedAtISO
+        ? `Ledger started<br><strong>${esc(String(economy.launchedAtISO).replace('T',' ').replace('.000Z',' UTC'))}</strong>`
+        : 'Ledger not initialized';
+      renderBalances();
+      installPlayerFilter();
+      renderLedger();
+    }
     document.getElementById('playerFilter').addEventListener('change', renderLedger);
     document.getElementById('typeFilter').addEventListener('change', renderLedger);
-    window.addEventListener('taskpoints:gold-manual-adjusted', (event) => {
-      // Refresh the on-screen wallet totals, transaction history and filters
-      // from the verified snapshot returned by the protected save.
-      const refreshed = event.detail?.state || loadState();
+    function display(refreshed) {
       if (!refreshed || !Array.isArray(refreshed.goldLedger)) return;
       state = refreshed;
       players = new Map((Array.isArray(state.players) ? state.players : []).map(player =>
         [String(player.id || player.playerId || ''), player]));
       historicalCheck = window.TaskPointsGoldLedgerIntegrity?.analyzeGoldLedger?.(state);
-      renderBalances();
-      installPlayerFilter();
-      renderLedger();
-    });
+      renderState();
+    }
+    let ledgerRead = 0;
+    async function refreshOwnedLedger() {
+      const request = ++ledgerRead;
+      try {
+        const proof = await TaskPointsStateRuntimeV2.readIsolatedGold();
+        const legacy = core.readTaskPointsStoredState();
+        if (request === ledgerRead) display({ ...legacy, goldLedger: [], goldEconomy: null, ...proof.payload });
+      } catch (error) {
+        if (request === ledgerRead) throw error;
+      }
+    }
+    function warnOwnedLedger(error) {
+      document.getElementById('ledgerLaunchMeta').textContent = error.message;
+      document.getElementById('goldBalances').replaceChildren();
+      document.getElementById('ledgerRows').replaceChildren();
+      document.getElementById('goldCirculationTotal').textContent = '—';
+    }
+    if (ownedGold) {
+      window.taskPointsGoldLedgerReady = (async () => {
+        const resumed = await TaskPointsStateRuntimeV2.resumePendingIsolatedGold();
+        let settlementProblem;
+        if (!resumed) {
+          try {
+            await TaskPointsStateRuntimeV2.readIsolatedGold();
+            await core.flushPhase5CVerifiedSecondaryWrites?.();
+            await TaskPointsStateRuntimeV2.commitIsolatedGold({kind:'settle'});
+          }
+          catch (error) {
+            console.warn('Verified Gold settlement stopped.', error);
+            settlementProblem = error;
+          }
+        }
+        await refreshOwnedLedger();
+        if (settlementProblem) document.getElementById('ledgerLaunchMeta').textContent = settlementProblem.message;
+      })().then(() => true, error => { warnOwnedLedger(error); return false; });
+      window.addEventListener('storage', event => {
+        if (event.key === core.STORAGE_KEY || (event.key === 'taskpoints_recovery_write_lock_v1' && event.newValue === null))
+          refreshOwnedLedger().catch(warnOwnedLedger);
+      });
+    } else renderState();
   })();
   </script>
   <script src="gold_manual_adjustment.js?v=20261117-you-wallet-2"></script>

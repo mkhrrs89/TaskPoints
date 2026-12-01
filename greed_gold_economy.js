@@ -294,7 +294,7 @@
     const previous = activeGoldNpcScoringBatch;
     // Full reconciliation remains mandatory once BEFORE the pre-game snapshot.
     // Any new Gold transactions still pass the existing append-only safeguards.
-    reconcileGoldEconomy(state, { dateKey: localDateKey(), nowISO: new Date().toISOString() });
+    if (!core.usesIsolatedGoldCollection?.()) reconcileGoldEconomy(state, { dateKey: localDateKey(), nowISO: new Date().toISOString() });
     if (Number(state.goldEconomy?.version) !== ECONOMY_VERSION || !Array.isArray(state.goldLedger)) {
       return scorePlayers(); // fall back to ordinary Gold reads if not initialized
     }
@@ -896,7 +896,7 @@
   }
 
   function prepareStateForSave(candidate) {
-    if (!candidate || typeof candidate !== 'object') return candidate;
+    if (!candidate || typeof candidate !== 'object' || core.usesIsolatedGoldCollection?.()) return candidate;
     preserveStoredEconomy(candidate);
     reconcileGoldEconomy(candidate, { dateKey: localDateKey(), nowISO: new Date().toISOString() });
     return candidate;
@@ -915,7 +915,7 @@
       // During Home's single-day NPC scoring pass, the Gold snapshot was
       // already reconciled once before the loop. Other paths stay unchanged.
       if (state && activeGoldNpcScoringBatch?.state !== state) {
-        reconcileGoldEconomy(state, { dateKey: localDateKey(), nowISO: new Date().toISOString() });
+        if (!core.usesIsolatedGoldCollection?.()) reconcileGoldEconomy(state, { dateKey: localDateKey(), nowISO: new Date().toISOString() });
       }
       const context = options?.context || {};
       const originalCapture = typeof context.captureEffects === 'function' ? context.captureEffects : null;
@@ -956,7 +956,8 @@
     core.materializeSeasonSlateMatchupsForDate = function greedAwareSeasonMaterialization(state, dateKey, options = {}) {
       const working = state && typeof state === 'object' ? state : {};
       const today = localDateKey();
-      reconcileGoldEconomy(working, { dateKey: today, nowISO: options.nowISO || new Date().toISOString() });
+      const ownedGold=core.usesIsolatedGoldCollection?.();
+      if (!ownedGold) reconcileGoldEconomy(working, { dateKey: today, nowISO: options.nowISO || new Date().toISOString() });
       const targetDate = String(dateKey || '').slice(0, 10);
       const before = completeIdentitySet(working, targetDate);
       const result = originalMaterialize(working, dateKey, options) || { state: working, changed: false };
@@ -976,7 +977,7 @@
           updateMatchingScoresAndEffects(nextState, source);
           greedChanged = true;
         }
-        if (settleOneMatchup(nextState, source)) greedChanged = true;
+        if (!ownedGold && settleOneMatchup(nextState, source)) greedChanged = true;
       });
 
       if (greedChanged) {
@@ -984,8 +985,8 @@
         nextState = seasonSync.state || nextState;
         if (seasonSync.changed) greedChanged = true;
       }
-      const finalReconcile = reconcileGoldEconomy(nextState, { dateKey: today, nowISO: options.nowISO || new Date().toISOString() });
-      if (finalReconcile.changed) greedChanged = true;
+      if (!ownedGold && reconcileGoldEconomy(nextState,{dateKey:today,nowISO:options.nowISO || new Date().toISOString()}).changed)
+        greedChanged = true;
       return { ...result, state: nextState, changed: Boolean(result.changed || greedChanged) };
     };
     core.materializeSeasonSlateMatchupsForDate.__taskPointsGreedAware = true;
@@ -1019,7 +1020,7 @@
     core.loadAppState = function greedAwareLoadAppState(options = {}) {
       const loaded = originalLoadAppState(options);
       const state = loaded?.state && typeof loaded.state === 'object' ? loaded.state : loaded;
-      if (!state || typeof state !== 'object') return loaded;
+      if (!state || typeof state !== 'object' || core.usesIsolatedGoldCollection?.()) return loaded;
       const reconciled = reconcileGoldEconomy(state, { dateKey: localDateKey(), nowISO: new Date().toISOString() });
       if (reconciled.changed && originalSaveStateSnapshot && internalPersistDepth === 0) {
         try {
@@ -1108,6 +1109,7 @@
     if (typeof global.getHomepageGoldValue === 'function' && !global.getHomepageGoldValue.__taskPointsLedgerGold) {
       const original = global.getHomepageGoldValue;
       global.getHomepageGoldValue = function ledgerHomepageGold(playerId) {
+        if (core.usesIsolatedGoldCollection?.()) return verifiedHomeWallet(playerId);
         const state = loadCurrentState();
         if (state?.goldEconomy?.version === ECONOMY_VERSION) return goldBalance(state, playerId);
         return original.apply(this, arguments);
@@ -1230,29 +1232,53 @@
 
   function patchWhenReady() {
     const installed = patchGoldDisplays();
-    if (installed) {
-      // After the late Gold adapter installs, repaint just the Gold text.
-      // Do not resimulate scores, change transactions, or force a full save.
-      try {
-        const yourGold = global.document?.getElementById?.('matchupYourGold');
-        if (yourGold && typeof global.formatHomepageGold === 'function') {
-          yourGold.textContent = global.formatHomepageGold('YOU');
-          const opponentGold = global.document.getElementById('matchupOpponentGold');
-          const snapshot = global.TaskPointsHomeLiveState?.getState?.() || null;
-          const todayMatch = snapshot && typeof core.chooseUserMatchupForDate === 'function'
-            ? core.chooseUserMatchupForDate(snapshot, localDateKey(), 'YOU') : null;
-          const opponentId = todayMatch?.playerAId === 'YOU' ? todayMatch.playerBId
-            : todayMatch?.playerBId === 'YOU' ? todayMatch.playerAId : '';
-          if (opponentGold) opponentGold.textContent = opponentId
-            ? global.formatHomepageGold(opponentId) : 'Gold: —';
-        }
-      } catch (error) { console.warn('Gold scoreboard refresh skipped', error); }
-    }
+    if (installed) repaintHomeWallet();
     patchMatchupDescriptions();
     installLedgerNavLink();
     patchAttempts += 1;
     if (patchAttempts < MAX_PATCH_ATTEMPTS) global.setTimeout?.(patchWhenReady, 50);
   }
+
+  function repaintHomeWallet() {
+    try {
+      const yourGold = global.document?.getElementById?.('matchupYourGold');
+      if (yourGold && typeof global.formatHomepageGold === 'function') {
+        yourGold.textContent = global.formatHomepageGold('YOU');
+        const opponentGold = global.document.getElementById('matchupOpponentGold');
+        const snapshot = global.TaskPointsHomeLiveState?.getState?.() || null;
+        const todayMatch = snapshot && typeof core.chooseUserMatchupForDate === 'function'
+          ? core.chooseUserMatchupForDate(snapshot, localDateKey(), 'YOU') : null;
+        const opponentId = todayMatch?.playerAId === 'YOU' ? todayMatch.playerBId
+          : todayMatch?.playerBId === 'YOU' ? todayMatch.playerAId : '';
+        if (opponentGold) opponentGold.textContent = opponentId
+          ? global.formatHomepageGold(opponentId) : 'Gold: —';
+      }
+    } catch (error) { console.warn('Gold scoreboard refresh skipped', error); }
+  }
+
+  let homeWalletProof = null;
+  let homeWalletReading = false;
+  function verifiedHomeWallet(playerId) {
+    const storage=global.localStorage;
+    if (storage.getItem('taskpoints_recovery_write_lock_v1')!==null) return null;
+    const raw=storage.getItem(STORAGE_KEY);
+    if (homeWalletProof?.raw===raw) return homeWalletProof.present ? goldBalance(homeWalletProof.payload,playerId) : null;
+    if (!homeWalletReading && raw) {
+      homeWalletReading=true;
+      global.TaskPointsStateRuntimeV2.readIsolatedGold().then(proof=>{
+        homeWalletReading=false;
+        if (storage.getItem(STORAGE_KEY)!==raw || storage.getItem('taskpoints_recovery_write_lock_v1')!==null) return;
+        homeWalletProof={raw,...proof};
+        repaintHomeWallet();
+      }).catch(()=>{homeWalletReading=false;});
+    }
+    return null;
+  }
+
+  global.addEventListener?.('storage',event=>{
+    if (!core.usesIsolatedGoldCollection?.() || !global.location?.pathname.endsWith('/index.html')) return;
+    if (event.key===STORAGE_KEY || event.key==='taskpoints_recovery_write_lock_v1') repaintHomeWallet();
+  });
 
   const api = {
     version: ECONOMY_VERSION,
@@ -1274,6 +1300,7 @@
     reconcileChampionBonuses,
     settleOneMatchup,
     goldBalance,
+    verifiedHomeWallet,
     getGoldLedgerViewState,
     activeNpcPlayers,
     richestActiveNpcGold,
