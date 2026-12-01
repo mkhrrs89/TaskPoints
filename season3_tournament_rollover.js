@@ -40,10 +40,10 @@
       || label.includes('october 2026');
   }
 
-  function scopedQualificationState(state) {
+  function scopedQualificationState(state, start = QUALIFICATION_START, end = TOURNAMENT_START) {
     const filterRows = (rows) => (Array.isArray(rows) ? rows : []).filter((row) => {
       const key = rowDateKey(row);
-      return key >= QUALIFICATION_START && key < TOURNAMENT_START;
+      return key >= start && key < end;
     });
     return {
       ...(state || {}),
@@ -75,10 +75,10 @@
     return active.filter((player) => allowedIds.has(String(player?.id || player?.playerId || '')));
   }
 
-  function finalQualificationSeeds(state, season) {
+  function finalQualificationSeeds(state, season, start = QUALIFICATION_START, end = TOURNAMENT_START) {
     const pool = allowedPool(state, season);
     const allowedIds = new Set(pool.map((player) => String(player?.id || player?.playerId || '')).filter(Boolean));
-    const scoped = scopedQualificationState(state);
+    const scoped = scopedQualificationState(state, start, end);
     const source = typeof core.getSeasonSeedSourceRows === 'function'
       ? core.getSeasonSeedSourceRows(scoped)
       : { rows: [], warnings: [] };

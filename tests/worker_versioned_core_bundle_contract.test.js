@@ -56,6 +56,7 @@ function loadWorker({ assetVersion = 'a' } = {}) {
         if (url.pathname === '/season_bracket_builder_core.js') return new Response('SEASON_BUILDER');
         if (url.pathname === '/season_bracket_builder_fixes.js') return new Response('SEASON_BUILDER_FIXES');
         if (url.pathname === '/season3_tournament_rollover.js') return new Response('SEASON3_ROLLOVER');
+        if (url.pathname === '/season4_tournament_rollover.js') return new Response('SEASON4_ROLLOVER');
         return new Response(`ASSET:${url.pathname}`);
       }
     }
@@ -132,7 +133,7 @@ test('the versioned bundle is immutable and reused from the edge cache', async (
     harness.ctx
   );
   const versionedUrl = redirect.headers.get('location');
-  const expected = 'PERF\nCORE\nALIAS\nYOU_ALIAS\nGUARD\nASSET:/habit_fast_path_control.js\nSHARED\nINBOX\nSERIES_UPSET\nASSET:/task_mutation_journal.js\nASSET:/task_create_fast_path.js\nHOT_CACHE\nSTORAGE_IDLE\nASSET:/greed_gold_economy.js\nASSET:/gold_theft_top50_notifications.js\nSEASON_BUILDER\nSEASON_BUILDER_FIXES\nSEASON3_ROLLOVER\n;globalThis.TaskPointsPerf?.recordBundleReady?.();\n';
+  const expected = 'PERF\nCORE\nALIAS\nYOU_ALIAS\nGUARD\nASSET:/habit_fast_path_control.js\nSHARED\nINBOX\nSERIES_UPSET\nASSET:/task_mutation_journal.js\nASSET:/task_create_fast_path.js\nHOT_CACHE\nSTORAGE_IDLE\nASSET:/greed_gold_economy.js\nASSET:/gold_theft_top50_notifications.js\nSEASON_BUILDER\nSEASON_BUILDER_FIXES\nSEASON3_ROLLOVER\nSEASON4_ROLLOVER\n;globalThis.TaskPointsPerf?.recordBundleReady?.();\n';
 
   const first = await harness.worker.fetch(new Request(versionedUrl), harness.env, harness.ctx);
   assert.equal(first.status, 200);
@@ -147,6 +148,7 @@ test('the versioned bundle is immutable and reused from the edge cache', async (
   assert.equal(first.headers.get('x-taskpoints-storage-idle'), 'included');
   assert.equal(first.headers.get('x-taskpoints-season-bracket-builder'), 'included');
   assert.equal(first.headers.get('x-taskpoints-season3-rollover'), 'included');
+  assert.equal(first.headers.get('x-taskpoints-season4-rollover'), 'included');
   assert.equal(first.headers.get('x-taskpoints-scwm-fast-path'), null);
   assert.equal(harness.baseFetchCalls(), 1);
   await harness.flush();
@@ -193,7 +195,8 @@ test('the fingerprint list covers every module assembled by the core worker', ()
     '/storage_maintenance_idle.js',
     '/season_bracket_builder_core.js',
     '/season_bracket_builder_fixes.js',
-    '/season3_tournament_rollover.js'
+    '/season3_tournament_rollover.js',
+    '/season4_tournament_rollover.js'
   ]) {
     const escaped = pathname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     assert.match(outer, new RegExp(`['"]${escaped}['"]`), pathname);

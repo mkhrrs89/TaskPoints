@@ -26,7 +26,10 @@
     const entrantCount = requestedEntrantCount(incoming, availableSeeds);
     const useSeasonTwoPreset = incoming.presetId === api.SEASON_TWO_PRESET_ID && entrantCount >= 60;
     const useSeasonThreePreset = incoming.presetId === api.SEASON_THREE_PRESET_ID && entrantCount >= 60;
-    const generated = useSeasonThreePreset
+    const useSeasonFourPreset = incoming.presetId === api.SEASON_FOUR_PRESET_ID && entrantCount >= 60;
+    const generated = useSeasonFourPreset
+      ? api.createSeasonFourPreset()
+      : useSeasonThreePreset
       ? api.createSeasonThreePreset(incoming)
       : (useSeasonTwoPreset
         ? api.createSeasonTwoPreset(incoming)
@@ -64,6 +67,15 @@
     ) {
       const message = 'The Season 3 preset is only available for the October 1–31, 2026 championship.';
       if (!errors.includes(message)) errors.push(message);
+    }
+
+    if (normalized.presetId === api.SEASON_FOUR_PRESET_ID) {
+      const expected = api.createSeasonFourPreset();
+      if (normalized.startDate !== expected.startDate || normalized.endDate !== expected.endDate
+          || normalized.rounds.length !== expected.rounds.length
+          || normalized.rounds.some((round, index) => Object.keys(expected.rounds[index]).some(key => round[key] !== expected.rounds[index][key]))) {
+        errors.push('Season 4 must use the December 1–31, 2026 championship schedule.');
+      }
     }
 
     return {
@@ -121,6 +133,11 @@
     const season = state?.currentSeason || null;
     const seeds = season?.seeds || [];
     const validation = validateConfig(config, seeds);
+    if ((season?.id === 'season_4_december_2026' || season?.monthKey === '2026-12')
+        && validation.config?.presetId !== api.SEASON_FOUR_PRESET_ID) {
+      return { ok: false, error: 'invalid_config', state, config: validation.config,
+        errors: ['Season 4 requires the December 60-player preset.'], warnings: validation.warnings || [] };
+    }
     if (isSeasonThreeSeason(season) && validation.config?.presetId !== api.SEASON_THREE_PRESET_ID) {
       return {
         ok: false,

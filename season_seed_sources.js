@@ -8,11 +8,13 @@
   const SCOPE_SEASON_ONE = 'season1';
   const SCOPE_SEASON_TWO = 'season2';
   const SCOPE_SEASON_THREE = 'season3';
+  const SCOPE_SEASON_FOUR = 'season4';
   const SEASON_TWO_START_DATE = '2026-07-01';
   const SEASON_THREE_START_DATE = '2026-09-01';
   const SEASON_THREE_TOURNAMENT_START_DATE = '2026-10-01';
   const SCOPE_LABELS = {
     [SCOPE_SEASON_THREE]: 'Season 3 rankings',
+    [SCOPE_SEASON_FOUR]: 'Season 4 rankings (November)',
     [SCOPE_SEASON_TWO]: 'Season 2 rankings',
     [SCOPE_SEASON_ONE]: 'Season 1 rankings',
     [SCOPE_OVERALL]: 'Overall rankings'
@@ -20,12 +22,13 @@
 
   function normalizeScope(value, season = null) {
     const scope = String(value || '').trim().toLowerCase();
-    if ([SCOPE_OVERALL, SCOPE_SEASON_ONE, SCOPE_SEASON_TWO, SCOPE_SEASON_THREE].includes(scope)) return scope;
+    if ([SCOPE_OVERALL, SCOPE_SEASON_ONE, SCOPE_SEASON_TWO, SCOPE_SEASON_THREE, SCOPE_SEASON_FOUR].includes(scope)) return scope;
 
     const seasonId = String(season?.id || '').toLowerCase();
     const seasonName = String(season?.name || '').toLowerCase();
     const seasonLabel = String(season?.label || '').toLowerCase();
     const monthKey = String(season?.monthKey || '');
+    if (seasonId.includes('season_4') || seasonName === 'season 4' || monthKey === '2026-12' || seasonLabel.includes('december 2026')) return SCOPE_SEASON_FOUR;
     if (seasonId.includes('season_3') || seasonName === 'season 3' || monthKey === '2026-10' || seasonLabel.includes('october 2026')) return SCOPE_SEASON_THREE;
     if (seasonId.includes('season_2') || seasonName === 'season 2' || monthKey === '2026-08' || seasonLabel.includes('august 2026')) return SCOPE_SEASON_TWO;
     if (seasonId.includes('season_1') || seasonName === 'season 1' || monthKey === '2026-06' || seasonLabel.includes('june 2026')) return SCOPE_SEASON_ONE;
@@ -45,6 +48,7 @@
     if (normalized === SCOPE_SEASON_ONE) return key < SEASON_TWO_START_DATE;
     if (normalized === SCOPE_SEASON_TWO) return key >= SEASON_TWO_START_DATE && key < SEASON_THREE_START_DATE;
     if (normalized === SCOPE_SEASON_THREE) return key >= SEASON_THREE_START_DATE && key < SEASON_THREE_TOURNAMENT_START_DATE;
+    if (normalized === SCOPE_SEASON_FOUR) return key >= '2026-11-01' && key < '2026-12-01';
     return false;
   }
 
@@ -67,7 +71,7 @@
     select.className = 'season-admin-input';
     select.setAttribute(attributeName, '');
     const selected = normalizeScope(selectedScope);
-    [SCOPE_SEASON_THREE, SCOPE_SEASON_TWO, SCOPE_SEASON_ONE, SCOPE_OVERALL].forEach((scope) => {
+    [SCOPE_SEASON_FOUR, SCOPE_SEASON_THREE, SCOPE_SEASON_TWO, SCOPE_SEASON_ONE, SCOPE_OVERALL].forEach((scope) => {
       const option = global.document.createElement('option');
       option.value = scope;
       option.textContent = SCOPE_LABELS[scope];
@@ -337,6 +341,7 @@
     SCOPE_SEASON_ONE,
     SCOPE_SEASON_TWO,
     SCOPE_SEASON_THREE,
+    SCOPE_SEASON_FOUR,
     normalizeScope,
     scopeAllowsDate,
     getScopedState,

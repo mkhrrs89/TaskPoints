@@ -1097,6 +1097,12 @@ const DEFAULT_SEASON_MONTH_KEY = '2026-06';
   const custom = Array.isArray(season?.dateWindows) ? season.dateWindows : [];
   if (custom.length) return custom.map((round) => ({ ...round }));
 
+  if (season?.monthKey === '2026-12' || String(season?.id || '').includes('december_2026')) {
+    return OCTOBER_2026_SEASON_DATE_WINDOWS.map(round => ({ ...round,
+      startDate: round.startDate.replace('2026-10-', '2026-12-'),
+      endDate: round.endDate.replace('2026-10-', '2026-12-') }));
+  }
+
   if (season?.monthKey === '2026-10' || String(season?.id || '').includes('2026-10') || String(season?.id || '').includes('october_2026')) {
     return OCTOBER_2026_SEASON_DATE_WINDOWS.map((round) => ({ ...round }));
   }
@@ -2835,7 +2841,9 @@ const seasonGateOpen = directSeason
 
 function getSeasonManualResultDateKey(series, gameNumber, season = null) {
   const seasonId = String(series?.seasonId || '');
-  const inferredMonthKey = seasonId.includes('october_2026') || seasonId.includes('2026-10')
+  const inferredMonthKey = seasonId.includes('december_2026') || seasonId.includes('2026-12')
+    ? '2026-12'
+    : seasonId.includes('october_2026') || seasonId.includes('2026-10')
     ? '2026-10'
     : (seasonId.includes('august_2026') || seasonId.includes('2026-08') ? '2026-08' : DEFAULT_SEASON_MONTH_KEY);
   const seasonRef = season || { id: seasonId, monthKey: inferredMonthKey };
