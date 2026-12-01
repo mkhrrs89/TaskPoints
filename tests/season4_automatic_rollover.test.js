@@ -33,7 +33,18 @@ test('November qualification excludes October and December records',()=>{
 });
 test('Archive prior champion, reject incomplete or unrelated seasons and insufficient field, preserve prior data',()=>{
  const s=make(); s.currentSeason=core.createEmptySeasonDraft({id:'season_3_october_2026',name:'Season 3',monthKey:'2026-10',startDate:'2026-10-01',endDate:'2026-10-31',status:'champion_crowned',championSummary:{championId:'P0',championName:'Player 0',runnerUpId:'P1'}});
- const r=run(s); assert.equal(r.ok,true); assert.equal(r.state.seasonHistory.find(x=>x.id===s.currentSeason.id).championSummary.championId,'P0');
+
+ // Champion status without a completed Finals is not sufficient archive evidence.
+ assert.equal(run(s).reason,'prior_finals_not_verified');
+ const finalsId=s.currentSeason.id+'_finals_1';
+ s.currentSeason.series={[finalsId]:{id:finalsId,seasonId:s.currentSeason.id,roundId:'finals',roundName:'Finals',bestOf:7,winsNeeded:4,
+   playerAId:'P0',playerAName:'Player 0',playerASeed:1,playerBId:'P1',playerBName:'Player 1',playerBSeed:2,
+   status:'complete',winnerId:'P0',loserId:'P1',winsA:4,winsB:0,
+   gameResults:Array.from({length:4},(_,i)=>({dateKey:'2026-10-'+(25+i),gameNumber:i+1,matchupId:'final-'+i,winnerId:'P0',loserId:'P1',playerAScore:60,playerBScore:50}))}};
+ const r=run(s); assert.equal(r.ok,true); const archived=r.state.seasonHistory.find(x=>x.id===s.currentSeason.id);
+ assert.equal(archived.championSummary.championId,'P0');
+ assert.equal(archived.series[finalsId].gameResults.length,4);
+ assert.equal(archived.series[finalsId].winsA,4);
  assert.equal(run({...s,currentSeason:{...s.currentSeason,status:'active'}}).changed,false);
  assert.equal(run(make(59)).ok,false);
  assert.equal(rollover.ensureSeasonFourTournamentRollover(s,{...opts,effectiveDateKey:'2026-11-30'}).changed,false);

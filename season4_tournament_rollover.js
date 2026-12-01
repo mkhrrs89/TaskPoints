@@ -31,8 +31,13 @@
       { required: 60, available: qualification.seeds.length });
     let archive = null;
     if (prior && !preview) {
-      const finalized = core.finalizeCurrentSeason(state, { dateKey: day, force: true });
-      if (!finalized?.ok || !finalized.archiveEntry || !finalized.state) return stop('prior_archive_failed', false);
+      const champion = core.getSeasonChampionFromFinals(prior);
+      if (!champion?.playerId || !core.canFinalizeSeason(prior, state, day)) return stop('prior_finals_not_verified', false);
+      const finalized = core.finalizeCurrentSeason(state, { dateKey: day });
+      if (!finalized?.ok || !finalized.archiveEntry || !finalized.state
+          || finalized.archiveEntry.championSummary?.championId !== champion.playerId) {
+        return stop('prior_archive_failed', false);
+      }
       archive = finalized.archiveEntry;
       state = finalized.state;
     }
