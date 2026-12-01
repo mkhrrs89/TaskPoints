@@ -69,7 +69,7 @@ module.exports = function registerGoldDisplayReview(h) {
     assert.deepEqual(await verifyCirculation(reopened,364),credited);
   });
 
-  test('M07 review real Standings and Rankings historical Gold does not become wallet Gold after an unrelated credit',async t=>{
+  test('M07 review real Standings keeps historical Gold and Rankings uses the verified wallet after a credit',async t=>{
     const profile=await completionProfile(t);
     const {ledger,context}=await ownedGoldPage(t,{profile});
     const original=await verifyCirculation(ledger,310);
@@ -77,8 +77,10 @@ module.exports = function registerGoldDisplayReview(h) {
     assert.equal(before.standings.season4['Synthetic Gold Alpha'],'1.0');
     assert.equal(before.standings.lifetime['Synthetic Gold Alpha'],'1.0');
     assert.equal(before.standings.season4['Synthetic Gold Beta'],'0.0');
-    assert.ok(before.rankings.season4.some(row=>row.id==='GP-A'&&row.gold),'real active ranking card');
-    assert.ok(before.rankings.overall.some(row=>row.id==='GP-A'&&row.gold),'real overall ranking card');
+    for (const scope of ['season4','overall']) {
+      assert.equal(before.rankings[scope].find(row=>row.id==='GP-A')?.gold,'Gold 13.0',scope+' Alpha wallet');
+      assert.equal(before.rankings[scope].find(row=>row.id==='GP-B')?.gold,'Gold 18.0',scope+' Beta wallet');
+    }
     // No historical matchups or wins change when a manual wallet credit is made.
     const beforeMatches=(await canonicalSnapshot(ledger)).matchups;
     await useGoldAdjustment(ledger,'add','100.0','Review wallet versus historical Gold');
@@ -86,11 +88,42 @@ module.exports = function registerGoldDisplayReview(h) {
     assert.deepEqual(after.goldLedger.slice(0,original.goldLedger.length),original.goldLedger);
     assert.equal(after.goldLedger.length,original.goldLedger.length+1);
     assert.deepEqual((await canonicalSnapshot(ledger)).matchups,beforeMatches);
-    assert.deepEqual(await historicalDisplays(context),before,'scoped historical labels and ranks must not change with a wallet-only credit');
+    const updated=await historicalDisplays(context);
+    assert.deepEqual(updated.standings,before.standings,'historical Standings margins must not change with a wallet-only credit');
+    for (const scope of ['season4','overall']) {
+      assert.equal(updated.rankings[scope].find(row=>row.id==='GP-A')?.gold,'Gold 113.0',scope+' Alpha credit');
+      assert.equal(updated.rankings[scope].find(row=>row.id==='GP-B')?.gold,'Gold 18.0',scope+' unchanged Beta wallet');
+    }
     const restarted=await profile.restart();
     const reopened=await openScoringPage(restarted,'gold_ledger.html');
     assert.equal(await reopened.evaluate(()=>window.taskPointsGoldLedgerReady),true);
     assert.deepEqual(await verifyCirculation(reopened,1310),after);
-    assert.deepEqual(await historicalDisplays(restarted),before);
+    assert.deepEqual(await historicalDisplays(restarted),updated);
+  });
+  test('M07 review Rankings refuses unavailable Gold and recovers through real rendering without changing the ledger',async t=>{
+    const profile=await completionProfile(t);
+    const {ledger,context}=await ownedGoldPage(t,{profile});
+    const initial=(await goldProof(ledger)).payload;
+    const page=await openScoringPage(context,'rankings.html');
+    await page.locator('[data-rankings-scope="overall"]').click();
+    await page.evaluate(()=>renderRankings());
+    await page.waitForFunction(()=>document.querySelector('[data-player-id="GP-A"] .ranking-stat-gold')?.textContent.trim()==='Gold 13.0');
+    await page.evaluate(async()=>{
+      const runtime=TaskPointsStateRuntimeV2;
+      window.reviewOriginalGoldRead=runtime.readIsolatedGold;
+      runtime.readIsolatedGold=async()=>{throw Error('Synthetic Gold proof refusal');};
+      await renderRankings();
+    });
+    assert.equal(await page.locator('#rankingsList .ranking-row').count(),0);
+    await page.getByText('Synthetic Gold proof refusal',{exact:true}).waitFor();
+    await page.locator('[data-rankings-scope="season4"]').click();
+    await page.evaluate(()=>renderRankings());
+    assert.equal(await page.locator('#rankingsList .ranking-row').count(),0);
+    await page.evaluate(async()=>{
+      TaskPointsStateRuntimeV2.readIsolatedGold=window.reviewOriginalGoldRead;
+      await renderRankings();
+    });
+    await page.waitForFunction(()=>document.querySelector('[data-player-id="GP-A"] .ranking-stat-gold')?.textContent.trim()==='Gold 13.0');
+    assert.deepEqual((await goldProof(ledger)).payload,initial);
   });
 };

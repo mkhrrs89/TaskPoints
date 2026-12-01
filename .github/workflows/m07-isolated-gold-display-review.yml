@@ -16,13 +16,13 @@ jobs:
         with:
           node-version: 20
       - name: Run verified Gold display refusal contracts
-        run: node --test experiments/v2-home-plus-one-day/gold-display-refusal.test.cjs
+        run: node --test experiments/v2-home-plus-one-day/gold-display-refusal.test.cjs experiments/v2-home-plus-one-day/gold-ranking-projection.test.cjs tests/power_rankings_weighted_gold.test.js tests/home_scoreboard_power_rank_sync.test.js tests/standings_gold_sort.test.js
       - name: Install isolated browser test dependency
         run: |
           npm ci
           npm install --no-save --package-lock=false playwright@1.56.1
           npx playwright install chromium
-      - name: Check review scripts and run only the two isolated cases
+      - name: Check review scripts and run isolated display cases
         shell: bash
         run: |
           node --check experiments/v2-home-plus-one-day/gold-display-review-cases.cjs
@@ -30,7 +30,7 @@ jobs:
           export BOUNDARY_CHROMIUM_PATH="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
           status=0
           node experiments/v2-home-plus-one-day/run-gold-display-review.cjs > /tmp/m07-review.log 2>&1 || status=$?
-          grep -E '^not ok |^# (tests|pass|fail|cancelled|skipped|todo)|^  (error|code|failureType):' /tmp/m07-review.log | head -n 40 > m07-review-summary.txt || true
+          awk '/^not ok /{remaining=32} remaining>0{print substr($0,1,500);remaining--} /^# (tests|pass|fail|cancelled|skipped|todo)/{print}' /tmp/m07-review.log | head -n 110 > m07-review-summary.txt || true
           cat m07-review-summary.txt
           exit "$status"
       - name: Upload compact review summary

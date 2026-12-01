@@ -696,11 +696,48 @@ function computePowerRankedRows(scopedState, playerById = new Map()) {
       `;
     }
 
+    // The ordinary V1 page uses its original historical/Greed wrappers.
+    // In an owned profile, supply verified wallet data to those same formulas.
+    let rankingsRenderRevision = 0;
+    async function readVerifiedRankingState() {
+      const before = localStorage.getItem(STORAGE_KEY);
+      const lockKey = 'taskpoints_recovery_write_lock_v1';
+      if (localStorage.getItem(lockKey) !== null) throw Error('Gold verification is pending.');
+      const proof = await TaskPointsStateRuntimeV2.readIsolatedGold();
+      if (!proof?.present || !Array.isArray(proof.payload?.goldLedger) || !proof.payload?.goldEconomy) {
+        throw Error('Verified Gold Ledger is unavailable.');
+      }
+      const state = readState();
+      if (!state || localStorage.getItem(STORAGE_KEY) !== before || localStorage.getItem(lockKey) !== null) {
+        throw Error('Gold verification is pending.');
+      }
+      return { ...state, goldLedger: proof.payload.goldLedger, goldEconomy: proof.payload.goldEconomy };
+    }
     async function renderRankings() {
-const state = readState();
-const scopedState = getScopedRankingsState(state);
+const revision = ++rankingsRenderRevision;
+const ownedGold = !!window.TaskPointsCore?.usesIsolatedGoldCollection?.();
 const listEl = document.getElementById('rankingsList');
 const emptyEl = document.getElementById('emptyState');
+let state;
+      if (ownedGold) {
+        // Never retain a previous wallet ranking while a new read is pending.
+        listEl.innerHTML = '';
+        emptyEl.textContent = 'Verifying Gold Ledger…';
+        emptyEl.classList.remove('hidden');
+        try {
+          state = await readVerifiedRankingState();
+        } catch (error) {
+          if (revision === rankingsRenderRevision) {
+            emptyEl.textContent = error?.message || 'Verified Gold Ledger is unavailable.';
+          }
+          return;
+        }
+        if (revision !== rankingsRenderRevision) return;
+      } else {
+        state = readState();
+      }
+const scopedState = getScopedRankingsState(state);
+      emptyEl.textContent = 'No players available yet.';
 
       if (!state) {
         listEl.innerHTML = '';
@@ -748,6 +785,13 @@ return {
       }
 
       const imageUrls = await Promise.all(ranked.map((player) => loadImageUrl(player.imageId)));
+      if (revision !== rankingsRenderRevision) return;
+      if (ownedGold && localStorage.getItem('taskpoints_recovery_write_lock_v1') !== null) {
+        listEl.innerHTML = '';
+        emptyEl.textContent = 'Gold verification is pending.';
+        emptyEl.classList.remove('hidden');
+        return;
+      }
       listEl.innerHTML = ranked
         .map((player, index) => renderRow(player, index + 1, imageUrls[index], rankDeltaByPlayerId.get(player.playerId)))
         .join('');
@@ -758,6 +802,12 @@ return {
   initRankingsScopeTabs();
   renderRankings();
 });
+    window.addEventListener('storage', event => {
+      if (window.TaskPointsCore?.usesIsolatedGoldCollection?.()
+        && (event.key === STORAGE_KEY || event.key === 'taskpoints_recovery_write_lock_v1' || event.key === null)) {
+        renderRankings();
+      }
+    });
     window.addEventListener('beforeunload', () => {
       imageUrlCache.forEach((url) => URL.revokeObjectURL(url));
       imageUrlCache.clear();

@@ -5,8 +5,8 @@ Base: `43d2c1d833c231fe1c325c3e5dae1966e0d99471`. This review branch is delibera
 ## Scope
 
 - Real Gold Ledger circulation and wallet cards: an initialized retired wallet, exact tenths, a manual credit, preservation of original rows, and restart.
-- Actual Standings and Rankings scope tabs: historical winner-margin display, ranking order and Gold labels should be invariant under an unrelated manual wallet credit, including after restart. This is intentionally not an assertion that historic Gold equals current wallet balance.
-- Standings expected values are independently calculated from the fixture's recorded 50–40 game. Rankings compares visible rows before and after, preserving its existing historical wrappers and scope rules rather than prescribing new formulas.
+- Actual Standings scope tabs retain historical winner-margin totals. The existing Greed wrapper for Power Rankings uses current wallet Gold; that display and its 75/25 formula must retain the existing rules and react to a verified credit, including after restart.
+- Standings expected values are independently calculated from the fixture's recorded 50–40 game. Rankings compares the visible wallet amount for the two seeded players before and after, without changing historical wrappers or ranking weights.
 
 The launcher composes a disposable sibling of the original test runner; it uses the checked-in loopback fixture and real application scripts. It runs only cases named `M07 review`. Run from a checkout with Playwright and Chromium:
 
@@ -22,4 +22,8 @@ Unreviewed test additions until CI/browser execution succeeds. Work/Codex should
 
 ## Additional isolated implementation
 
-The review now includes a narrowly scoped Gold Ledger read-failure correction. An owned ledger that cannot be verified invalidates its cached state and all displayed transaction totals; changing filters cannot repaint unverified rows. A successful verified read restores the display and preserves filter selections. A superseded failed request cannot clear a newer verified result. Ordinary V1 behavior is unchanged. No Gold writes, calculations, or settlement logic are changed. Three targeted Node tests execute the actual extracted page functions and model read refusal, out-of-order completion, and malformed proof. The separate Chromium display cases still need a successful run.
+The review now includes a narrowly scoped Gold Ledger read-failure correction. An owned ledger that cannot be verified invalidates its cached state and all displayed transaction totals; changing filters cannot repaint unverified rows. A successful verified read restores the display and preserves filter selections. A superseded failed request cannot clear a newer verified result. Ordinary V1 behavior is unchanged. No Gold writes, calculations, or settlement logic are changed. Three targeted Node tests execute the actual extracted page functions and model read refusal, out-of-order completion, and malformed proof. The retired-wallet Chromium case passed on 42744afd; the initial historical-display test failed. Its expected invariance was incorrect for Power Rankings, because Greed uses wallet Gold there. The revised case checks the existing distinction. The exact failing assertion was not available from the first compact report.
+
+## Verified Power Rankings projection
+
+Power Rankings now reads the V2 Gold owner before rendering an owned profile, passes that wallet projection into the original ranking logic and refuses missing or racing proof. Its original V1 path and weighting remain. Cross-tab storage/recovery events request a fresh rendering, and superseded asynchronous renders may not replace a newer render. This is isolated review work only. Two source-function contracts check projection and refusal; a third real browser case checks read failure, scope navigation and recovery. CI must still qualify these additions. No change to Gold settlement, roster or migration authority.
