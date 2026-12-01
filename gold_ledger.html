@@ -310,6 +310,7 @@
     }
 
     let state = ownedGold ? {} : loadState();
+    let ownedLedgerAvailable = !ownedGold;
     let players = new Map((Array.isArray(state.players) ? state.players : []).map((player) => [String(player.id || player.playerId || ''), player]));
     const playerName = (id) => {
       if (String(id) === 'YOU') return String(state.youName || 'You');
@@ -457,6 +458,8 @@
     }
 
     function renderLedger() {
+      // Filter events must not repaint cached rows after a verified-read refusal.
+      if (ownedGold && !ownedLedgerAvailable) return;
       const playerId = document.getElementById('playerFilter').value;
       const type = document.getElementById('typeFilter').value;
       const all = Array.isArray(state.goldLedger) ? state.goldLedger : [];
@@ -485,7 +488,7 @@
     }
 
     window.addEventListener('taskpoints:gold-manual-adjusted', event => {
-      if (ownedGold) refreshOwnedLedger().catch(warnOwnedLedger);
+      if (ownedGold) refreshOwnedLedger();
       else display(event.detail?.state || loadState());
     });
 
@@ -503,6 +506,7 @@
     function display(refreshed) {
       if (!refreshed || !Array.isArray(refreshed.goldLedger)) return;
       state = refreshed;
+      ownedLedgerAvailable = true;
       players = new Map((Array.isArray(state.players) ? state.players : []).map(player =>
         [String(player.id || player.playerId || ''), player]));
       historicalCheck = window.TaskPointsGoldLedgerIntegrity?.analyzeGoldLedger?.(state);
@@ -513,17 +517,36 @@
       const request = ++ledgerRead;
       try {
         const proof = await TaskPointsStateRuntimeV2.readIsolatedGold();
+        if (request !== ledgerRead) return true;
+        if (!Array.isArray(proof?.payload?.goldLedger) || !proof.payload.goldEconomy) {
+          throw new Error('Verified Gold Ledger is unavailable.');
+        }
         const legacy = core.readTaskPointsStoredState();
-        if (request === ledgerRead) display({ ...legacy, goldLedger: [], goldEconomy: null, ...proof.payload });
+        display({ ...legacy, ...proof.payload });
+        return true;
       } catch (error) {
-        if (request === ledgerRead) throw error;
+        // An older request must never clear a more recent verified display.
+        if (request !== ledgerRead) return true;
+        warnOwnedLedger(error);
+        return false;
       }
     }
     function warnOwnedLedger(error) {
-      document.getElementById('ledgerLaunchMeta').textContent = error.message;
+      ownedLedgerAvailable = false;
+      // Invalidate both visible and cached data. Do not modify saved storage.
+      state = {};
+      players = new Map();
+      historicalCheck = null;
+      document.getElementById('ledgerLaunchMeta').textContent = error?.message || 'Verified Gold Ledger is unavailable.';
       document.getElementById('goldBalances').replaceChildren();
       document.getElementById('ledgerRows').replaceChildren();
       document.getElementById('goldCirculationTotal').textContent = '—';
+      document.getElementById('goldCirculationContext').textContent = 'Gold totals unavailable until the ledger is verified.';
+      document.getElementById('transactionCount').textContent = 'Gold transactions unavailable';
+      document.getElementById('ledgerEmpty').classList.add('hidden');
+      const historyCheck = document.getElementById('goldLedgerHistoryCheck');
+      historyCheck.replaceChildren();
+      historyCheck.classList.add('hidden');
     }
     if (ownedGold) {
       window.taskPointsGoldLedgerReady = (async () => {
@@ -540,12 +563,13 @@
             settlementProblem = error;
           }
         }
-        await refreshOwnedLedger();
+        if (!await refreshOwnedLedger()) return false;
         if (settlementProblem) document.getElementById('ledgerLaunchMeta').textContent = settlementProblem.message;
-      })().then(() => true, error => { warnOwnedLedger(error); return false; });
+        return true;
+      })().catch(error => { warnOwnedLedger(error); return false; });
       window.addEventListener('storage', event => {
         if (event.key === core.STORAGE_KEY || (event.key === 'taskpoints_recovery_write_lock_v1' && event.newValue === null))
-          refreshOwnedLedger().catch(warnOwnedLedger);
+          refreshOwnedLedger();
       });
     } else renderState();
   })();

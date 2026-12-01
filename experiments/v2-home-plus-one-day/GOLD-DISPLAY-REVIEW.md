@@ -19,3 +19,7 @@ Set `BOUNDARY_CHROMIUM_PATH` if Chromium is not installed at the existing fixtur
 ## Handoff
 
 Unreviewed test additions until CI/browser execution succeeds. Work/Codex should continue on its existing branch without merging this review branch. After it resumes, cherry-pick or adapt only the test files if useful; the workflow is disposable and need not be integrated. If a test fails, inspect its fixture and actual page behavior; do not weaken assertions or change gameplay to make it pass. This package does not address automatic settlement, detached Gold mutation evidence, emergency repair recovery, old-client fencing, or real-device qualification.
+
+## Additional isolated implementation
+
+The review now includes a narrowly scoped Gold Ledger read-failure correction. An owned ledger that cannot be verified invalidates its cached state and all displayed transaction totals; changing filters cannot repaint unverified rows. A successful verified read restores the display and preserves filter selections. A superseded failed request cannot clear a newer verified result. Ordinary V1 behavior is unchanged. No Gold writes, calculations, or settlement logic are changed. Three targeted Node tests execute the actual extracted page functions and model read refusal, out-of-order completion, and malformed proof. The separate Chromium display cases still need a successful run.
