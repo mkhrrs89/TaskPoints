@@ -1398,9 +1398,9 @@ preferences are admitted under the signed destination handoff.
   roster changes. Keep today and historical data. Stage combined profile
   and image changes with verified image bytes before linking them. Keep
   the prior attachment available after replacement or player deletion.
-- [ ] Admit the remaining Game data. Season-controlled schedules, automatic
-  simulation, rollover, and remaining Game history writers still need
-  their own verified handoff.
+- [ ] Admit the rest of the Game data. Future Season schedules, general
+  Game simulation, rollover and remaining history writers need verified
+  handoff.
 - [x] Prove the linked transaction for a first correction of a supported
   settled historical NPC matchup. The real Matchups editor stages the V2
   intent, including the original payout, corrected scores, copied results
@@ -1415,22 +1415,38 @@ preferences are admitted under the signed destination handoff.
   editor, using the current verified Task-derived YOU score. Repeat
   supported corrections only with a complete V2 receipt chain. Verify
   the original payout, prior adjustments, and the new net delta.
-- [ ] Support Season and tournament corrections that can change series
-  records, progression, or payouts. Earlier adjustments without complete
-  receipts, ambiguous historical greed evidence, and unrelated payout
-  changes stay held.
+- [ ] Support corrections that can change a decided series, later rounds
+  or archived Season and champion payouts. Earlier adjustments without
+  complete receipts, ambiguous historical greed evidence, and unrelated
+  payout changes stay held.
 - [x] Verify roster JSON and ZIP, registered rolling restore, Reset All,
   and signed readmission of a detached V1 rating edit.
-- [ ] Finish recovery qualification for remaining Game domains. Detached
-  V1 roster removals without verified deletion lineage require review.
-  Qualify the physical iPhone handoff, older clients, and production separately.
+- [x] Witness a detached V1 player removal from the real Game Delete
+  control. Preserve the last player record, attachment bytes, matchup
+  labels and retired identity. A failed snapshot write leaves the player
+  present. Signed readmission can finish a lost acknowledgment after the
+  snapshot was written and Chromium restarted.
+- [x] Route the Home automatic in-season slate, the Season Regenerate
+  control and Tournament's recorded-series refresh through the existing
+  checked profile transition. Home uses verified YOU scores and existing
+  NPC simulations. Regenerate only plans games and refuses changes that
+  would erase recorded scores. Schedule reads the saved pairing. Retain
+  schedule metadata on retries and resume the pending receipt after a
+  simulated quota error and restart.
+- [x] Correct a settled result inside a supported active tournament
+  series. Verify the result, series tally and net Gold adjustment in
+  one recovery intent. Repeating a correction preserves all original
+  transactions and prior adjustments. Detached V1 recovers the corrected
+  tally and ledger together.
+- [ ] Qualify the remaining Game domains in profile recovery, signed
+  readmission and ordinary subsequent saves. Detached removals without
+  verified lineage, including players created and removed entirely
+  during detached use, still require review.
 
 M06 remains **Working**. The supported correction uses V2 authority for
 admission and recovery. The result and adjustment remain in the verified
 compatible snapshot for existing readers. General Gold ownership and the
-ordinary V1 payout process retain their current authority. General
-simulation and season writers still use the established V1 scoring and
-conflict protections.
+ordinary V1 payout process retain their current authority.
 
 The candidate passed all five M06 Chromium cases and all nine selected
 Task, Today, Projects, Notes, scoring, and recovery cases. The synchronized
@@ -1455,3 +1471,34 @@ had 3,163 passes, the same 19 failures and one TODO, including the
 separately run maintenance contract. The new cases cover concurrent
 roster requests, a paused combined photo write, reserved IDs, native
 restore, signed readmission, verified YOU scores and repeat payouts.
+
+Against `9d18ea05`, the final candidate passed all 21 M06 Chromium
+cases and all five selected Task, Today, Projects, Notes and recovery
+cases. The baseline passed all 21 browser cases available in that
+selection. Both Node runs had 3,163 passes, the same 19 failures and one
+TODO across 3,183 tests, including the separately run maintenance file.
+
+### M06 reassessment against the original acceptance
+
+M06 stays **Working**. Real preferences, roster and photo controls,
+today's Season slate, confirmed regeneration, Tournament's recorded
+tally and supported settled game corrections now have synthetic receipts.
+The remaining implementation work has three groups.
+
+1. Qualify the full schedule and simulation family. Cover future and
+   regular Game scheduling, non-Season simulation, any remaining persisted
+   drip plans and cross-page writers in Game, Schedule, Matchups and Audit.
+   Home's live drip display uses the existing in-memory calculator.
+2. Qualify Season rollover and bracket advancement across rounds, plus
+   their champion and other linked payouts. Corrections that would
+   reopen a decided series, change downstream slots or revise archived
+   payouts require independent evidence before they may write.
+3. Verify native backups, JSON and ZIP restore, Reset All, and signed
+   readmission for the remaining Season and schedule mutations. Keep
+   unsupported detached roster changes under a hold.
+
+M07 may begin synthetic work on independent Gold ledger operations. The
+shared Game–Gold receipt can be reused for supported corrections. Season
+and bracket payouts with incomplete evidence remain held. The physical
+iPhone handoff, retirement of earlier clients and full-app qualification
+are separate production requirements.

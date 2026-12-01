@@ -5510,6 +5510,23 @@ function maybeAutoSimToday(){
 // the splash visible and making a long task look like an app hang.
 // The same simulation, rules and protected save still run automatically.
 let homeMorningSimulationScheduled = false;
+let verifiedHomeSeasonRun = null;
+function runHomeSeasonMaintenance(day) {
+  if (!verifiedHomeSeasonRun) verifiedHomeSeasonRun=TaskPointsStateRuntimeV2.runIsolatedSeasonMaintenance('slate',day)
+    .then(result=>{
+      if (result.confirmedDurable) {
+        storageCache.raw=null;
+        storageCache.parsed=null;
+        state=normalizeState(load());
+        markCompletionsDirty();
+        scheduleRender(renderAll);
+        refreshHomeMatchupAfterSimulation();
+        markHomeLifecycleBaseline();
+      }
+      return result;
+    }).finally(()=>{verifiedHomeSeasonRun=null;});
+  return verifiedHomeSeasonRun;
+}
 function scheduleHomeDailySimulationAfterReveal() {
   const now = new Date();
   const dayKey = getGameDayKey(now);
@@ -5565,6 +5582,11 @@ function scheduleHomeDailySimulationAfterReveal() {
             storageCache.parsed = null;
             state = normalizeState(load());
             markCompletionsDirty();
+          }
+          if (window.TaskPointsCore?.usesIsolatedSeasonWriters?.()
+            && ['locked','active'].includes(String(state.currentSeason?.status || ''))) {
+            await runHomeSeasonMaintenance(dayKey);
+            return;
           }
           const runSimulation = () => {
             const generated = maybeAutoSimToday();
@@ -7141,6 +7163,12 @@ function scheduleHomeSeasonMaterializationAfterFirstPaint(todayKeyStr = getGameD
   homeSeasonMaterializationScheduled = true;
 
   const run = () => {
+    if (window.TaskPointsCore?.usesIsolatedSeasonWriters?.()) {
+      runHomeSeasonMaintenance(safeDateKey).then(()=>{
+        rememberHomeSeasonMaterializationFingerprint(getHomeSeasonMaterializationFingerprint(safeDateKey));
+      }).catch(error=>console.warn('Verified Season slate remains pending.',error));
+      return;
+    }
     let shouldRemember = false;
     try {
       const beforeRevision = typeof readHomeStateRevision === 'function'

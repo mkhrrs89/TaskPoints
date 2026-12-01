@@ -35,7 +35,7 @@ before(async()=>{
       const resolved=path.resolve(root,file);
       const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png','.svg':'image/svg+xml','.json':'application/json'}[path.extname(file)];
       if(!mime||!resolved.startsWith(root+path.sep)||file.startsWith('experiments/'))throw Error('Outside experiment');
-      const homeBundle=file==='scoring_core.js'&&['index.html','inbox.html','today.html','game.html','matchups.html','week.html','trash.html','archive.html','log.html','settings.html','projects.html','notes.html','audit.html','achievements.html'].some(page=>new URL(req.headers.referer||'http://localhost').pathname===prefix+page);
+      const homeBundle=file==='scoring_core.js'&&['index.html','inbox.html','today.html','game.html','matchups.html','week.html','trash.html','archive.html','log.html','settings.html','projects.html','notes.html','audit.html','achievements.html','schedule.html','season.html','tournament.html'].some(page=>new URL(req.headers.referer||'http://localhost').pathname===prefix+page);
       const content=homeBundle?bundle:fs.readFileSync(resolved);
       res.writeHead(200,{'Content-Type':mime,'Cache-Control':'no-store'});
       res.end(content);
@@ -7567,9 +7567,9 @@ test('V2 standalone concurrent legacy admissions keep one independent calorie en
 
 const collectionFixtureKey='taskpoints_isolated_task_fixture_v1';
 const collectionJournalKey='taskpoints_pending_task_mutations_v1';
-async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos=false,gameRoster=false}={}) {
+async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos=false,gameRoster=false,gameSeasonWriters=false}={}) {
   const result=await fixture(t,context);
-  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos,gameRoster})=>{
+  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos,gameRoster,gameSeasonWriters})=>{
     const core=TaskPointsCore,snapshot=core.readTaskPointsStoredState();
     const reward=(id,taskId,title,points,completedAtISO='2026-11-16T17:00:00.000Z')=>
       ({id,taskId,title,points,completedAtISO,unknownReward:{keep:id}});
@@ -7635,6 +7635,7 @@ async function stageTaskCollection(t,context,{large=false,withMatchups=false,res
     if (automaticNativeBackups) fixture.automaticNativeBackups=true;
     if (settlementSeed) fixture.matchupSettlementCorrection=true;
     if (gamePhotos) fixture.gamePhotoChanges=true;
+    if (gameSeasonWriters) fixture.gameSeasonWriters=true;
     if (gameRoster) {
       fixture.gameRosterCollection=true;
       localStorage.setItem('taskpoints_pending_player_edits_v1',JSON.stringify({version:1,edits:[
@@ -7665,7 +7666,7 @@ async function stageTaskCollection(t,context,{large=false,withMatchups=false,res
     localStorage.setItem('taskpoints_isolated_task_scoring_read_v1',fixture.id);
     localStorage.setItem(marker,JSON.stringify(fixture));
     return {fixture,journal};
-  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos,gameRoster});
+  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos,gameRoster,gameSeasonWriters});
   return {...result,...seed};
 }
 const admitCollection=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.initializeIsolatedTaskCollection());
@@ -11207,4 +11208,294 @@ test('M06 settlement holds unreceipted adjustments and tournament results with t
     assert.deepEqual(await savedSettlement(game),before);
     assert.equal(await game.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery('matchups')),null);
   }
+});
+
+test('M06 detached Game deletion records the attachment and resumes readmission after a lost acknowledgment',async t=>{
+  const seed=settlementFixture();
+  seed.players[0].imageId='synthetic-image';
+  seed.players[0].pid='P007';
+  seed.reservedPlayerPids=['P007'];
+  const {page,context}=await stageTaskCollection(t,undefined,{resettable:true,gameRoster:true,settlementSeed:seed});
+  await admitCollection(page);
+  const source=await openScoringPage(context,'settings.html');
+  await settleRollbackSourceMirror(source);
+  const frozen=await source.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));
+  const profile=await completionProfile(t);
+  await configureContext(profile.context);
+  const target=await rollbackLoader(profile.context);
+  await restoreCompletionCheckpoint(target,frozen);
+  const legacy=await rosterGamePage(profile.context);
+  const postDeleteGold=(await canonicalSnapshot(legacy)).goldLedger;
+  const alerts=[];
+  legacy.removeAllListeners('dialog');
+  legacy.on('dialog',async dialog=>{
+    if (dialog.type()==='confirm') await dialog.accept();
+    else {alerts.push(dialog.message());await dialog.dismiss();}
+  });
+  await legacy.evaluate(()=>{
+    const put=IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put=function(row) {
+      if (row?.id==='isolated-detached-roster-deletions' && !row.pending)
+        throw new DOMException('Synthetic lost Game deletion acknowledgment','QuotaExceededError');
+      return put.apply(this,arguments);
+    };
+    window.failDetachedRosterSnapshot=true;
+    const commit=TaskPointsCore.commitDetachedPlayerDeletion;
+    TaskPointsCore.commitDetachedPlayerDeletion=function(...args) {
+      if (window.failDetachedRosterSnapshot)
+        throw new DOMException('Synthetic roster snapshot quota','QuotaExceededError');
+      return commit(...args);
+    };
+  });
+  await legacy.locator('#viewCardBtn').click();
+  await legacy.locator('[data-act="edit"][data-id="GP-A"]').click();
+  const remove=legacy.locator('#playerEditorContent [data-act="delete"]');
+  await Promise.all([legacy.waitForEvent('dialog',{predicate:dialog=>dialog.type()==='alert'}),remove.click()]);
+  assert.match(alerts.at(-1),/Synthetic roster snapshot quota/);
+  assert.ok((await canonicalSnapshot(legacy)).players.some(row=>row.id==='GP-A'));
+  assert.deepEqual(await photoBytes(legacy,'synthetic-image'),[0,17,254,255]);
+  await legacy.evaluate(()=>{window.failDetachedRosterSnapshot=false;});
+  await remove.click();
+  await legacy.waitForFunction(()=>!TaskPointsCore.parseTaskPointsStorageJson(localStorage.getItem('taskpoints_v1'))
+    .players.some(player=>player.id==='GP-A'));
+  const reopened=await rollbackLoader(await profile.restart());
+  const removed=await canonicalSnapshot(reopened);
+  assert.ok(removed.isolatedRetiredPlayerIds.includes('GP-A'));
+  assert.ok(removed.reservedPlayerPids.includes('P007'));
+  assert.equal(removed.matchups.find(row=>row.id===settledGameId).playerAName,'Synthetic Gold Alpha');
+  assert.deepEqual(removed.goldLedger,postDeleteGold);
+  assert.deepEqual(await photoBytes(reopened,'synthetic-image'),[0,17,254,255]);
+  const code=await reopened.evaluate(checkpoint=>TaskPointsStateRuntimeV2.getIsolatedCollectionDestination(checkpoint),frozen);
+  const grant=await source.evaluate(code=>TaskPointsStateRuntimeV2.authorizeIsolatedCollectionDestination(code),code);
+  const readmit=await reopened.evaluate(([checkpoint,grant])=>TaskPointsStateRuntimeV2.readmitIsolatedDetachedCollection(checkpoint,grant),[frozen,grant]);
+  assert.equal(readmit.confirmedDurable,true);
+  assert.deepEqual(readmit.receipt.intent.handoff.rosterDeletions.map(event=>event.player.id),['GP-A']);
+  const game=await rosterGamePage(await profile.restart());
+  const roster=(await verifiedRoster(game)).payload;
+  assert.ok(!roster.players.some(player=>player.id==='GP-A'));
+  assert.ok(roster.isolatedRetiredPlayerIds.includes('GP-A'));
+});
+
+function seasonWriterFixture() {
+  const seasonId='season_m06_synthetic_november', seriesId='synthetic-qf-1';
+  const series={[seriesId]:{
+    id:seriesId,seasonId,roundId:'quarterfinals',roundIndex:4,seriesIndex:1,bestOf:5,winsNeeded:3,
+    status:'active',playerAId:'YOU',playerAName:'You',playerBId:'M06-NPC',playerBName:'Synthetic season opponent',
+    winsA:0,winsB:0,winnerId:'',loserId:'',gameResults:[]
+  }};
+  return {
+    currentSeason:{id:seasonId,monthKey:'2026-11',startDate:'2026-11-01',endDate:'2026-11-30',status:'active',series,
+      dateWindows:[{id:'quarterfinals',startDate:'2026-11-14',endDate:quietDate,displayName:'Quarterfinals',bestOf:5}],
+      meta:{seasonMatchupControlEnabled:true,roundStartDateKeys:{quarterfinals:'2026-11-14'}}},
+    players:[{id:'M06-NPC',name:'Synthetic season opponent',active:true,baseline:40,variance:5,pid:'',streaky:50}],
+    completions:[{id:'m06-you-today',title:'Synthetic daily score',points:17,completedAtISO:quietDate+'T14:00:00.000Z'}],
+    matchups:[],schedule:[],gameHistory:[],opponentDripSchedules:[],seasonHistory:[],goldLedger:[],goldEconomy:null
+  };
+}
+const seasonOperations=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedTaskScoring(()=>new Promise((resolve,reject)=>{
+  const request=indexedDB.open(TaskPointsStateRuntimeV2.DB_NAME);
+  request.onerror=()=>reject(request.error);
+  request.onsuccess=()=>{
+    const db=request.result,get=db.transaction('mutations').objectStore('mutations').getAll();
+    get.onerror=()=>{db.close();reject(get.error);};
+    get.onsuccess=()=>{db.close();resolve(get.result.filter(row=>row.intent?.operation==='maintain-game-season'));};
+  };
+})));
+
+test('M06 Home automatic Season slate verifies YOU and NPC scores and is idempotent across restart',async t=>{
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,gameSeasonWriters:true,settlementSeed:seasonWriterFixture()});
+  await admitCollection(page);
+  const home=await openScoringPage(context,'index.html');
+  const lifecycle=[];
+  home.on('console',event=>{if (['error','warning'].includes(event.type())) lifecycle.push(event.text());});
+  home.on('pageerror',error=>lifecycle.push(error.message));
+  try {
+    await home.waitForFunction(()=>TaskPointsCore.parseTaskPointsStorageJson(localStorage.getItem('taskpoints_v1'))
+      .matchups?.some(row=>row.seriesId==='synthetic-qf-1' && Number.isFinite(row.scoreB)));
+    await home.waitForFunction(()=>localStorage.getItem('taskpoints_recovery_write_lock_v1')===null);
+  } catch (error) {
+    const diagnosis=await home.evaluate(async()=>{
+      const state=TaskPointsCore.readTaskPointsStoredState();
+      const day=TaskPointsCore.todayKey();
+      const id=await TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery('season');
+      const evidence=id && await new Promise((resolve,reject)=>{
+        const request=indexedDB.open(TaskPointsStateRuntimeV2.DB_NAME);
+        request.onerror=()=>reject(request.error);
+        request.onsuccess=()=>{
+          const db=request.result,get=db.transaction('meta').objectStore('meta').getAll();
+          get.onerror=()=>{db.close();reject(get.error);};
+          get.onsuccess=()=>{db.close();resolve(get.result.find(row=>row.intent?.actionId===id)?.evidence);};
+        };
+      });
+      return {day,enabled:TaskPointsCore.usesIsolatedSeasonWriters(),hold:localStorage.getItem('taskpoints_recovery_write_lock_v1'),
+        status:state.currentSeason?.status,existing:state.matchups?.length,
+        different:evidence?.after.entries.filter(([key,value])=>localStorage.getItem(key)!==value).map(([key])=>key),
+        diagnostics:legacyWrites.filter(row=>row.key==='taskpoints_storage_data_loss_guard_v1').slice(-4).map(row=>row.stack.slice(0,5)),
+        extra:Object.keys(localStorage).filter(key=>evidence && !evidence.after.entries.some(([saved])=>saved===key))};
+    });
+    throw new Error(JSON.stringify({diagnosis,lifecycle:lifecycle.slice(0,7).map(message=>message.split('\n').slice(0,4).join('\n'))}),{cause:error});
+  }
+  const receipts=await seasonOperations(home);
+  assert.equal(receipts.length,1);
+  assert.equal(receipts[0].intent.profile.season.kind,'slate');
+  const first=await canonicalSnapshot(home);
+  const matchup=first.matchups.find(row=>row.seriesId==='synthetic-qf-1');
+  assert.equal(matchup.scoreA,17);
+  assert.equal(first.gameHistory.filter(row=>row.playerId==='M06-NPC' && row.date===quietDate).length,1);
+  assert.equal(first.schedule.find(row=>row.date===quietDate).matchups.some(row=>row.id===matchup.id),true);
+  assert.deepEqual(first.goldLedger,[]);
+  const schedule=await openScoringPage(context,'schedule.html');
+  await schedule.getByText('Synthetic season opponent',{exact:false}).first().waitFor();
+  const reopened=await openScoringPage(await profile.restart(),'index.html');
+  const retried=await reopened.evaluate(day=>TaskPointsStateRuntimeV2.runIsolatedSeasonMaintenance('slate',day),quietDate);
+  const next=await canonicalSnapshot(reopened);
+  assert.equal(retried.unchanged,true,JSON.stringify(Object.fromEntries(['matchups','schedule','gameHistory','currentSeason']
+    .filter(key=>JSON.stringify(first[key])!==JSON.stringify(next[key])).map(key=>[key,[first[key],next[key]]]))));
+  assert.deepEqual(await seasonOperations(reopened),receipts);
+  assert.deepEqual((await canonicalSnapshot(reopened)).matchups,first.matchups);
+});
+
+test('M06 Tournament rebuilds the recorded series through the shared verified transition',async t=>{
+  const seed=seasonWriterFixture(), day='2026-11-17',id=day+'_synthetic-qf-1_g1';
+  const matchup={id,matchupId:id,date:day,dateKey:day,playerAId:'YOU',playerAName:'You',
+    playerBId:'M06-NPC',playerBName:'Synthetic season opponent',scoreA:23,scoreB:16,
+    playerAScore:23,playerBScore:16,winnerId:'YOU',loserId:'M06-NPC',matchupType:'tournament',
+    seasonId:seed.currentSeason.id,seriesId:'synthetic-qf-1',roundId:'quarterfinals',seriesGameNumber:1};
+  seed.matchups=[matchup];
+  seed.schedule=[{date:day,dateKey:day,matchups:[matchup]}];
+  seed.gameHistory=[{id:'m06-recorded-npc',playerId:'M06-NPC',date:day,score:16}];
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,gameSeasonWriters:true,settlementSeed:seed});
+  await admitCollection(page);
+  const tournament=await openScoringPage(context,'tournament.html');
+  await tournament.waitForFunction(()=>{
+    const state=TaskPointsCore.readTaskPointsStoredState();
+    return state.currentSeason?.series['synthetic-qf-1']?.winsA===1
+      && localStorage.getItem('taskpoints_recovery_write_lock_v1')===null;
+  });
+  const receipts=await seasonOperations(tournament);
+  assert.equal(receipts.length,1);
+  assert.equal(receipts[0].intent.profile.season.kind,'series');
+  const state=await canonicalSnapshot(tournament), series=state.currentSeason.series['synthetic-qf-1'];
+  assert.deepEqual(series.gameResults.map(row=>[row.matchupId,row.winnerId]),[[id,'YOU']]);
+  assert.deepEqual(state.gameHistory,seed.gameHistory);
+  assert.deepEqual(state.goldLedger,[]);
+  const reopened=await openScoringPage(await profile.restart(),'tournament.html');
+  assert.equal((await reopened.evaluate(day=>TaskPointsStateRuntimeV2.runIsolatedSeasonMaintenance('series',day),quietDate)).unchanged,true);
+  assert.deepEqual(await seasonOperations(reopened),receipts);
+});
+
+test('M06 Season regeneration resumes after quota and Chromium restart without simulating or rerolling scores',async t=>{
+  const seed=seasonWriterFixture();
+  seed.currentSeason.meta.adminMode=true;
+  const profile=await completionProfile(t);
+  const {page,context}=await stageTaskCollection(t,profile.context,{resettable:true,gameSeasonWriters:true,settlementSeed:seed});
+  await admitCollection(page);
+  await page.close();
+  const season=await openScoringPage(context,'season.html');
+  await settleRollbackSourceMirror(season);
+  const button=tab=>tab.locator('[data-season-action="admin-regenerate-slate"]');
+  const alerts = tab=>{
+    const messages=[];
+    tab.removeAllListeners('dialog');
+    tab.on('dialog',async dialog=>{
+      if (dialog.type()==='confirm') await dialog.accept();
+      else {messages.push(dialog.message());await dialog.dismiss();}
+    });
+    return messages;
+  };
+  const failed=alerts(season);
+  const warnings=[];
+  season.on('console',event=>{if (event.type()==='warning') warnings.push(event.text().split('\n')[0]);});
+  await season.evaluate(()=>{
+    const add=IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add=function(row) {
+      if (this.name==='mutations' && row?.intent?.operation==='maintain-game-season')
+        throw new DOMException('Synthetic Season receipt quota','QuotaExceededError');
+      return add.apply(this,arguments);
+    };
+  });
+  await button(season).click();
+  await season.waitForFunction(()=>!document.querySelector('[data-season-action="admin-regenerate-slate"]').disabled);
+  assert.ok(await season.evaluate(()=>localStorage.getItem('taskpoints_recovery_write_lock_v1')),JSON.stringify({failed,warnings}));
+  assert.deepEqual(failed,['Season regeneration could not be verified. The saved results remain protected.']);
+  const saved=await canonicalSnapshot(season);
+  assert.equal(saved.matchups.length,1);
+  assert.equal(saved.matchups[0].scoreB,undefined);
+  const next=await openScoringPage(await profile.restart(),'season.html');
+  const messages=alerts(next);
+  await button(next).click();
+  await next.waitForFunction(()=>localStorage.getItem('taskpoints_recovery_write_lock_v1')===null);
+  await next.getByText('Synthetic season opponent',{exact:false}).first().waitFor();
+  assert.deepEqual(messages,['Today’s Season slate was regenerated and verified.']);
+  assert.equal((await seasonOperations(next)).length,1);
+  assert.deepEqual((await canonicalSnapshot(next)).matchups,saved.matchups);
+  assert.deepEqual((await canonicalSnapshot(next)).goldLedger,[]);
+});
+
+test('M06 corrects a settled active tournament game and its series tally through the real editor',async t=>{
+  const seed=settlementFixture(), active=seasonWriterFixture().currentSeason;
+  const series=active.series['synthetic-qf-1'];
+  Object.assign(series,{playerAId:'GP-A',playerAName:'Synthetic Gold Alpha',playerBId:'GP-B',playerBName:'Synthetic Gold Beta'});
+  const row={...seed.matchups[0],seasonId:active.id,seriesId:series.id,seasonSeriesId:series.id,
+    roundId:series.roundId,gameNumber:1,seriesGameNumber:1,matchupType:'tournament'};
+  seed.currentSeason=active;
+  seed.matchups=[row];
+  seed.schedule[0].matchups=[row];
+  const {page,context}=await stageTaskCollection(t,undefined,{resettable:true,gameSeasonWriters:true,settlementSeed:seed});
+  await admitCollection(page);
+  await page.close();
+  const tournament=await openScoringPage(context,'tournament.html');
+  await tournament.waitForFunction(()=>TaskPointsCore.readTaskPointsStoredState().currentSeason?.series['synthetic-qf-1']?.winsA===1
+    && localStorage.getItem('taskpoints_recovery_write_lock_v1')===null);
+  await tournament.close();
+  const matchups=await openScoringPage(context,'matchups.html');
+  await settleRollbackSourceMirror(matchups);
+  const before=await savedSettlement(matchups);
+  const beforeSeries=(await canonicalSnapshot(matchups)).currentSeason.series[series.id];
+  matchups.removeAllListeners('dialog');
+  let side=0;
+  matchups.on('dialog',dialog=>dialog.type()==='prompt' ? dialog.accept(['50','55'][side++]) : dialog.dismiss());
+  await matchups.locator('#matchupsChronological > section').filter({hasText:'Synthetic Gold Beta'})
+    .locator('.matchup-collapsible-header').click();
+  await matchups.locator('#matchupsChronological .matchup-item').filter({hasText:'Synthetic Gold Beta'})
+    .getByRole('button',{name:'Edit scores'}).press('Enter');
+  await matchups.waitForURL(/rollback\.html\?profile=/).catch(async error=>{
+    throw new Error(JSON.stringify({status:await matchups.locator('#matchupCorrectionStatus').innerText(),
+      url:matchups.url().split('/').at(-1),prompts:side,
+      current:(await savedSettlement(matchups)).row.goldOutcome.adjustmentRevision,
+      before:before.row,result:beforeSeries.gameResults}),{cause:error});
+  });
+  await settlementStatus(matchups).waitFor();
+  const after=await savedSettlement(matchups), state=await canonicalSnapshot(matchups);
+  const corrected=state.currentSeason.series[series.id];
+  assert.equal(after.row.goldOutcome.winnerId,'GP-B');
+  assert.deepEqual([corrected.winsA,corrected.winsB,corrected.status],[0,1,'active']);
+  assert.deepEqual(corrected.gameResults.map(item=>[item.matchupId,item.winnerId]),[[settledGameId,'GP-B']]);
+  assert.deepEqual(after.ledger.slice(0,before.ledger.length),before.ledger);
+  assert.deepEqual(after.ledger.slice(before.ledger.length).map(item=>[item.type,item.playerId,item.amount]).sort(),
+    [['matchup_adjustment','GP-A',-3.5],['matchup_adjustment','GP-B',3]]);
+
+  const reopened=await openScoringPage(context,'matchups.html');
+  await settleRollbackSourceMirror(reopened);
+  const id=await startSettlement(reopened,after.row,[60,55]);
+  const loader=await rollbackLoader(context);
+  const saved=await fullProfileResume(loader,id);
+  assert.equal(saved.receipt.intent.profile.settlement.season.result.winnerId,'GP-A');
+  assert.equal((await fullProfileResume(loader,id)).replayed,true);
+  const final=await savedSettlement(loader);
+  assert.deepEqual(final.ledger.slice(0,after.ledger.length),after.ledger);
+  assert.deepEqual(final.ledger.slice(after.ledger.length).map(item=>[item.playerId,item.amount]).sort(),[['GP-A',3],['GP-B',-3]]);
+
+  const settings=await openScoringPage(context,'settings.html');
+  await settleRollbackSourceMirror(settings);
+  const checkpoint=await settings.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));
+  const target=await completionProfile(t);
+  await configureContext(target.context);
+  const destination=await rollbackLoader(target.context);
+  assert.deepEqual(await restoreCompletionCheckpoint(destination,checkpoint),{verified:true,checksum:checkpoint.checksum});
+  const restored=await canonicalSnapshot(destination);
+  assert.deepEqual(restored.goldLedger,final.ledger);
+  assert.deepEqual(restored.currentSeason,(await canonicalSnapshot(loader)).currentSeason);
 });

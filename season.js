@@ -628,6 +628,7 @@ const draftOptions = {
   }
 
 function persistSeasonState(state, savePath = 'season-preview', saveOptions = {}) {
+  if (core.usesIsolatedSeasonWriters?.()) return null;
   if (typeof core.saveStateSnapshot === 'function') {
     try {
       const saved = core.saveStateSnapshot(state, { savePath, ...saveOptions });
@@ -1674,6 +1675,7 @@ function getRoundForToday(season, dateKey = getEffectiveDateKey()) {
   }
 
   function loadSeasonState(options = {}) {
+    if (core.usesIsolatedSeasonWriters?.()) return normalizeSeasonViewState(loadRawSeasonState());
     const prepared = prepareSeasonStateForPreview(loadRawSeasonState(), options);
     let nextState = prepared.state;
     let changed = Boolean(prepared.changed);
@@ -1728,11 +1730,6 @@ function saveAndRenderSeason(nextState, savePath = 'season-preview-action', save
     const season = applyManualSeasonSeedReorderWithoutBracket(state.currentSeason, fromIndex, toIndex);
     if (season === state.currentSeason) return;
     saveAndRenderSeason({ ...state, currentSeason: season }, 'season-admin-seed-reorder');
-  }
-
-  function replaceTodaySeasonMatchups(state, dateKey, slate) {
-    const existing = Array.isArray(state.matchups) ? state.matchups : [];
-    return existing.filter((matchup) => !(matchup?.dateKey === dateKey && matchup?.seasonId === state.currentSeason?.id)).concat(slate.allMatchups || []);
   }
 
   function matchupHasCompletedScore(matchup) {
@@ -1892,9 +1889,23 @@ function saveAndRenderSeason(nextState, savePath = 'season-preview-action', save
         const hasScores = existing.some(matchupHasCompletedScore);
         const message = hasScores ? 'This date has completed/synced scores. Regenerate anyway? This may replace unsaved/unplayed matchups for this date.' : 'This may replace unsaved/unplayed matchups for this date.';
         if (typeof global.confirm === 'function' && !global.confirm(message)) return;
+        if (core.usesIsolatedSeasonWriters?.()) {
+          button.disabled = true;
+          global.TaskPointsStateRuntimeV2.runIsolatedSeasonMaintenance('regenerate',dateKey).then(result => {
+            if (result.unchanged) alert('The saved Season slate is already current.');
+            else if (result.confirmedDurable) {
+              mountSeasonView();
+              alert('Today’s Season slate was regenerated and verified.');
+            }
+          }).catch(error => {
+            console.warn('Verified Season regeneration stopped.', error);
+            alert('Season regeneration could not be verified. The saved results remain protected.');
+          }).finally(() => { button.disabled = false; });
+          return;
+        }
         const slate = typeof core.buildSeasonDailySlate === 'function' ? core.buildSeasonDailySlate(state, dateKey, { nowISO: nowIso() }) : { ok: false, errors: ['helper unavailable'] };
         if (!slate.ok) { alert(`Slate regeneration failed: ${(slate.errors || []).join('; ') || 'unknown error'}`); return; }
-        const nextState = { ...state, currentSeason: slate.updatedSeason || state.currentSeason, matchups: replaceTodaySeasonMatchups(state, dateKey, slate) };
+        const nextState = { ...state, currentSeason: slate.updatedSeason || state.currentSeason, matchups: core.replaceTodaySeasonMatchups(state, dateKey, slate) };
         saveAndRenderSeason(nextState, 'season-admin-regenerate-slate');
         alert(`Regenerated ${slate.allMatchups.length} Season matchups. ${(slate.warnings || []).join(' ')}`);
         return;

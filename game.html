@@ -3941,6 +3941,23 @@ function wirePlayerColorEditors(root = document) {
           await changeVerifiedRoster({mode:"delete",playerId:id});
           return;
         }
+        if (window.TaskPointsCore?.usesDetachedGameRoster?.()) {
+          try {
+            await TaskPointsStateRuntimeV2.runDetachedPlayerDeletion(id,candidate=>{
+              ensureUpcomingSchedule(7,tomorrowDateKey(),true,candidate);
+              return candidate.schedule;
+            });
+            invalidatePageStateCache();
+            state=loadState();
+            if (playerProfiles?.activeId()===id) playerProfiles.close({immediate:true});
+            editingPlayerId=null;
+            closePlayerEditor();
+            renderPlayers();
+          } catch (error) {
+            alert("The player deletion is paused. "+error.message);
+          }
+          return;
+        }
         const idx = state.players.findIndex(p => p.id === id);
         if (idx !== -1){
           const lastKnownName = player && player.name ? player.name : "Unnamed";

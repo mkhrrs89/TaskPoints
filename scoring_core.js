@@ -32,6 +32,7 @@
   let isolatedMatchupCorrectionSelected = false;
   let isolatedGamePhotoSelected = false;
   let isolatedRosterSelected = false;
+  let isolatedSeasonSelected = false;
   let isolatedCollectionDeletedRewards = new Set();
 
   function rememberIsolatedCollection(raw) {
@@ -172,6 +173,40 @@
     } catch (_) { return false; }
   }
 
+  const ISOLATED_SEASON_FIELDS=['currentSeason','latestSeasonId','seasonHistory'];
+  function usesIsolatedSeasonWriters() {
+    if (!isolatedCompletionOrigin) return false;
+    try {
+      const marker=JSON.parse(global.localStorage.getItem(ISOLATED_TASK_FIXTURE_KEY));
+      isolatedSeasonSelected ||= marker?.syntheticOnly===true && marker.taskCollection===true && marker.gameSeasonWriters===true;
+    } catch (_) { /* Keep protecting an admitted Season if the marker is unreadable. */ }
+    return isolatedSeasonSelected;
+  }
+
+  function allowsIsolatedSeasonMaintenancePage() {
+    return isolatedCompletionPage && usesIsolatedSeasonWriters()
+      && /\/(index|season|tournament)\.html$/.test(global.location.pathname);
+  }
+
+  function adoptVerifiedSeasonGeneration(previous,next) {
+    if (!allowsIsolatedSeasonMaintenancePage() || (profileGenerationAtOpen!==previous && profileGenerationAtOpen!==next)
+      || localStorage.getItem(ISOLATED_RECOVERY_LOCK_KEY)!==null || localStorage.getItem(ISOLATED_PROFILE_GENERATION_KEY)!==next)
+      throw Error('Verified Season changes require a fresh page.');
+    profileGenerationAtOpen=next;
+  }
+
+  let verifiedDetachedPlayerDeletion = null;
+  function commitDetachedPlayerDeletion(beforeRaw, afterRaw, playerId) {
+    if (!global.TaskPointsCore?.allowsIsolatedDetachedEvidence() || !usesDetachedGameRoster() || isolatedProfileWriteBlocked()
+      || !global.location.pathname.endsWith('/game.html') || localStorage.getItem(STORAGE_KEY)!==beforeRaw)
+      throw Error('Detached player deletion source changed.');
+    verifiedDetachedPlayerDeletion=playerId;
+    try {
+      replaceCheckedTaskPointsStorage(STORAGE_KEY,afterRaw);
+      if (localStorage.getItem(STORAGE_KEY)!==afterRaw) throw Error('Detached player deletion could not be verified.');
+    } finally {verifiedDetachedPlayerDeletion=null;}
+  }
+
   function isolatedGamePreferenceWriteBlocked(key) {
     return !checkedProfileWrite && GAME_PREFERENCE_KEYS.includes(String(key)) && usesIsolatedGamePreferences();
   }
@@ -193,6 +228,11 @@
   // writer admits a snapshot synchronously after its scoring and shadow checks.
   let checkedCollectionWrite = 0;
   let checkedProfileWrite = 0;
+  let checkedSeasonRecoveryLease = null;
+  function holdsVerifiedSeasonRecoveryLease(token=checkedSeasonRecoveryLease?.token) {
+    return checkedSeasonRecoveryLease?.token===token && typeof token==='string'
+      && global.localStorage.getItem(ISOLATED_RECOVERY_LOCK_KEY)===checkedSeasonRecoveryLease.raw;
+  }
   let checkedDetachedProjectsWrite = false;
   function withDetachedProjectsWrite(edit) {
     if (!usesDetachedProjectsCollection() || isolatedProfileWriteBlocked()) throw new Error('Detached Projects are unavailable.');
@@ -214,12 +254,17 @@
   }
 
   function withIsolatedProfileRecoveryWrite(expectedHold,write,retireTombstoneLatch=false) {
+    let hold;
+    try {hold=JSON.parse(expectedHold);} catch (_) {}
     if (!isolatedCompletionPage || global.__TASKPOINTS_OWNED_TASK_SYNTHETIC__!==true
-      || global.location.pathname!=='/experiments/v2-home-plus-one-day/full/rollback.html'
+      || (global.location.pathname!=='/experiments/v2-home-plus-one-day/full/rollback.html'
+        && !(hold?.seasonMaintenance===true && allowsIsolatedSeasonMaintenancePage()))
       || global.localStorage.getItem(ISOLATED_RECOVERY_LOCK_KEY)!==expectedHold
-      || JSON.parse(expectedHold)?.isolatedFullProfile!==true)
+      || hold?.isolatedFullProfile!==true)
       throw new Error('profile_recovery_write_unverified');
     checkedProfileWrite++;
+    const priorLease=checkedSeasonRecoveryLease;
+    if (hold.seasonMaintenance===true) checkedSeasonRecoveryLease={raw:expectedHold,token:hold.token};
     try {
       const result=write();
       // A checked profile replacement may retire detached V1 protection.
@@ -228,7 +273,7 @@
         observedRollbackTombstones=null;
       return result;
     }
-    finally {checkedProfileWrite--;}
+    finally {checkedProfileWrite--;checkedSeasonRecoveryLease=priorLease;}
   }
 
   function installIsolatedCollectionStorageBoundary() {
@@ -247,7 +292,7 @@
       if (this===storage && isolatedGamePreferenceWriteBlocked(key)) throw refused();
       if (this===storage && String(key)==='taskpoints_pending_player_edits_v1' && !checkedProfileWrite && usesIsolatedRoster()) throw refused();
       if (this===storage && String(key)===TODAY_LIST_KEY && !checkedProfileWrite && usesIsolatedTodayCollection()) throw refused();
-      if (this===storage && String(key)===STORAGE_KEY && isDetachedCollectionRecoveryPending()) throw refused();
+      if (this===storage && String(key)===STORAGE_KEY && !checkedProfileWrite && isDetachedCollectionRecoveryPending()) throw refused();
       if (this===storage && String(key)===STORAGE_KEY && !checkedProfileWrite && !checkedCollectionWrite && isIsolatedTaskCollectionSelected(true)) {
         const previous=parseTaskPointsStorageJson(storage.getItem(STORAGE_KEY),null);
         const candidate=parseTaskPointsStorageJson(String(value),null);
@@ -1749,8 +1794,12 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
         const before=parseTaskPointsStorageJson(localStorage.getItem(STORAGE_KEY),null);
         const after=parseTaskPointsStorageJson(serializedCandidate,null);
         const retired=before?.isolatedRetiredPlayerIds ?? [];
-        if (!after || !deepEqual(retired,after.isolatedRetiredPlayerIds ?? [])
-          || after.players?.some(player=>retired.includes(player.id)))
+        const id=verifiedDetachedPlayerDeletion;
+        const expected=id ? [...retired,id] : retired;
+        const present=new Set((after?.players || []).map(player=>player.id));
+        if (!after || !deepEqual(expected,after.isolatedRetiredPlayerIds ?? [])
+          || expected.some(playerId=>present.has(playerId))
+          || before?.players?.some(player=>player.id!==id && !present.has(player.id)))
           throw Error('Detached recovery cannot revive a retired player.');
       }
       if (usesIsolatedRoster()) {
@@ -1758,6 +1807,12 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
         const after=parseTaskPointsStorageJson(serializedCandidate,null);
         if (!before || !after || !deepEqual(gameRosterProjection(before),gameRosterProjection(after)))
           throw Error('Use a verified roster change before replacing player records.');
+      }
+      if (usesIsolatedSeasonWriters()) {
+        const before=parseTaskPointsStorageJson(localStorage.getItem(STORAGE_KEY),null);
+        const after=parseTaskPointsStorageJson(serializedCandidate,null);
+        if (!before || !after || ISOLATED_SEASON_FIELDS.some(key=>!deepEqual(before[key],after[key])))
+          throw Error('Use a verified Season change before replacing Season records.');
       }
       if (usesIsolatedGamePhoto()) {
         const links=raw=>{
@@ -6454,6 +6509,26 @@ if (Number.isFinite(Number(simulated))) {
     return syncCurrentSeasonSeriesFromRecordedResults(state, { ...options, dateKey: dateKeyStr || options.dateKey || '' });
   }
 
+  function projectTournamentSeason(state, day, nowISO, options = {}) {
+    const synced = global.TaskPointsCore.syncCurrentSeasonSeriesFromRecordedResults(state, { nowISO, includeCurrentDayResults: false });
+    const aligned = repairCurrentRoundSeriesGameAlignment(synced.state, {
+      ...options, nowISO, dateKey: day, requireRecordedResultForAlignment: true
+    });
+    const repaired = repairSeasonChampionshipData(aligned.state || synced.state, { nowISO });
+    return {
+      state: repaired.state || aligned.state || synced.state,
+      changed: Boolean(synced.changed || aligned.changed || repaired.changed),
+      errors: (synced.errors || []).concat(aligned.errors || []),
+      warnings: (synced.warnings || []).concat(aligned.warnings || [])
+    };
+  }
+
+  function replaceTodaySeasonMatchups(state, day, slate) {
+    const existing = Array.isArray(state.matchups) ? state.matchups : [];
+    return existing.filter(row => !(row?.dateKey === day && row?.seasonId === state.currentSeason?.id))
+      .concat(slate.allMatchups || []);
+  }
+
   function getActiveSeasonPlayerPool(state) {
     try {
       return rankablePlayers(state || {}).map((player) => ({ ...player }));
@@ -8901,6 +8976,14 @@ return { state: merged, storageKey };
     }
     if (storageKey===STORAGE_KEY && latest && usesDetachedGameRoster()
       && Object.hasOwn(latest,'isolatedRetiredPlayerIds')) next.isolatedRetiredPlayerIds=latest.isolatedRetiredPlayerIds;
+    if (storageKey===STORAGE_KEY && latest && usesIsolatedSeasonWriters()) {
+      if (/^(season-|tournament-season-)/.test(options.savePath || ''))
+        throw Error('Use a verified Season change before replacing Season records.');
+      for (const key of ISOLATED_SEASON_FIELDS) {
+        if (Object.hasOwn(latest,key)) next[key]=latest[key];
+        else delete next[key];
+      }
+    }
     return preserveAuthoritativeNotesBeforeSave(next, storageKey, options);
   }
 
@@ -12228,6 +12311,8 @@ return Number(cappedScore.toFixed(1));
     hasJunePairingOccurred,
     generateRandomNonRepeatPairs,
     syncSeasonResultsFromDailyMatchups,
+    projectTournamentSeason,
+    replaceTodaySeasonMatchups,
     syncCurrentSeasonSeriesFromRecordedResults,
     getSeasonSeriesRecordedResultSummary,
     cleanupOpponentDripSchedules,
@@ -12300,6 +12385,12 @@ return Number(cappedScore.toFixed(1));
     usesIsolatedRoster,
     gameRosterProjection,
     preserveOwnedRoster,
+    usesDetachedGameRoster,
+    commitDetachedPlayerDeletion,
+    usesIsolatedSeasonWriters,
+    allowsIsolatedSeasonMaintenancePage,
+    holdsVerifiedSeasonRecoveryLease,
+    adoptVerifiedSeasonGeneration,
     assertRecordedNpcHistoryPreserved,
     usesDetachedNotesCollection,
     withDetachedNotesWrite,

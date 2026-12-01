@@ -136,6 +136,17 @@
       }
 
       try {
+        if (window.TaskPointsCore?.usesIsolatedSeasonWriters?.()) {
+          window.TaskPointsStateRuntimeV2.runIsolatedSeasonMaintenance('series',TaskPointsCore.todayKey())
+            .then(result=>{
+              if (result.confirmedDurable) {
+                clearTournamentStateCache();
+                renderTournamentPage();
+              }
+            })
+            .catch(error=>console.warn('Verified tournament results remain pending.',error));
+          return;
+        }
         const saved = TaskPointsCore.saveStateSnapshot(nextState, {
           savePath: 'tournament-season-result-resync'
         });
@@ -431,11 +442,12 @@
     let nextState = baseState;
 
     if (allowSync) {
-      const synced = syncTournamentSeasonState(baseState);
-      nextState = synced.state || baseState;
-
-      if (synced.changed && allowPersist) {
-        queueTournamentStateSave(nextState);
+      if (window.TaskPointsCore?.usesIsolatedSeasonWriters?.()) {
+        if (allowPersist && baseState.currentSeason) queueTournamentStateSave(baseState);
+      } else {
+        const synced = syncTournamentSeasonState(baseState);
+        nextState = synced.state || baseState;
+        if (synced.changed && allowPersist) queueTournamentStateSave(nextState);
       }
     }
 
