@@ -326,6 +326,8 @@
           <div class="grid-counts mt-3">
             ${countKeys.map((key) => `<div class="count-row"><span class="muted">${key}</span><strong>${candidate.counts[key].toLocaleString()}</strong></div>`).join('')}
           </div>
+          ${candidate.kind === 'gold-repair-backup'
+            ? `<p class="text-xs muted mt-3">${Array.isArray(candidate.state.goldLedger) ? candidate.state.goldLedger.length.toLocaleString() : 'Unknown'} Gold ledger transactions in the original pre-correction snapshot.${window.isTaskPointsCollectionRecoveryHeld?.() ? ' Download for review. This legacy snapshot is not a sealed V2 profile checkpoint and cannot replace the verified collection.' : ''}</p>` : ''}
           <div class="candidate-actions">
             <button type="button" class="btn btn-ghost btn-toolbar" data-download="${escapeHtml(candidate.id)}">Download copy</button>
             ${candidate.id !== 'current-mirror' && candidate.counts.majorTotal > 0

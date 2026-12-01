@@ -16,7 +16,7 @@ jobs:
         with:
           node-version: 20
       - name: Run verified Gold display refusal contracts
-        run: node --test experiments/v2-home-plus-one-day/gold-display-refusal.test.cjs experiments/v2-home-plus-one-day/gold-ranking-projection.test.cjs tests/power_rankings_weighted_gold.test.js tests/home_scoreboard_power_rank_sync.test.js tests/standings_gold_sort.test.js
+        run: node --test experiments/v2-home-plus-one-day/gold-display-refusal.test.cjs experiments/v2-home-plus-one-day/gold-ranking-projection.test.cjs tests/power_rankings_weighted_gold.test.js tests/home_scoreboard_power_rank_sync.test.js tests/standings_gold_sort.test.js experiments/v2-home-plus-one-day/gold-emergency-review.test.cjs tests/emergency_recovery_contract.test.js tests/emergency_recovery_lock_authorization_contract.test.js tests/recovery_lock_finalization_contract.test.js
       - name: Install isolated browser test dependency
         run: |
           npm ci

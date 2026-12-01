@@ -3,6 +3,13 @@
 
   const storage = global.localStorage;
   if (!storage || global.__taskPointsEmergencyRecoveryAuthorizationInstalled) return;
+  // A synthetic V2 owner has its own generation-aware recovery transition.
+  // The pre-core page guard reads the real lock before any legacy getItem
+  // hooks are installed. Keep that lock visible and do not grant a legacy
+  // restore capability to this read-only review page.
+  try {
+    if (global.isTaskPointsCollectionRecoveryHeld?.()) return;
+  } catch (_) { return; }
   global.__taskPointsEmergencyRecoveryAuthorizationInstalled = true;
   global.__taskPointsEmergencyRecoveryAuthorized = true;
 
