@@ -3177,8 +3177,13 @@ async function applyImportedStateFallback(rootOrPayload) {
   if (typeof migrate === 'function') {
     const migrated = await migrate(root);
     if (migrated?.migrated) {
+      const paySettings = {};
+      for (const key of ['hourlyWage', 'takeHomeTaxPercent']) {
+        if (Object.prototype.hasOwnProperty.call(normalized, key)) paySettings[key] = normalized[key];
+      }
       normalized = stripLegacyImageFields(normalizeStateGlobal({
         ...migrated.state,
+        ...paySettings,
         reminders: Array.isArray(migrated.state?.reminders) ? migrated.state.reminders : normalized.reminders,
         projects: normalized.projects
       }));
