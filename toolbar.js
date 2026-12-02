@@ -1903,7 +1903,12 @@ function loadFreshExportStateFallback() {
   window.TaskPointsCore?.flushPendingSaves?.();
   try {
     if (window.TaskPointsCore?.loadAppState) {
-      return TaskPointsCore.loadAppState({ syncDerived: false, persistSync: false }).state || {};
+      const snapshot = TaskPointsCore.loadAppState({ syncDerived: false, persistSync: false }).state || {};
+      const persisted = TaskPointsCore.readTaskPointsStoredState?.(STORAGE_KEY_FALLBACK, null);
+      for (const key of ['hourlyWage', 'takeHomeTaxPercent']) {
+        if (Object.prototype.hasOwnProperty.call(persisted || {}, key)) snapshot[key] = persisted[key];
+      }
+      return snapshot;
     }
   } catch (error) {
     console.warn('toolbar export failed to read state through TaskPointsCore; falling back to raw storage', error);
