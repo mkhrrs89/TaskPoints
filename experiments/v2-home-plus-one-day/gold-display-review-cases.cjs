@@ -266,4 +266,53 @@ module.exports = function registerGoldDisplayReview(h) {
     assert.deepEqual((await goldProof(verified)).payload,{goldLedger:after.goldLedger,goldEconomy:after.goldEconomy});
   });
 
+  test('M07 review detached manual Gold preserves a declined save and resumes a lost acknowledgment during signed readmission',async t=>{
+    const {context,ledger}=await ownedGoldPage(t);
+    const original=(await goldProof(ledger)).payload;
+    const source=await openScoringPage(context,'settings.html');
+    await settleRollbackSourceMirror(source);
+    const frozen=await source.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));
+    const target=await completionProfile(t);
+    await configureContext(target.context);
+    const destination=await rollbackLoader(target.context);
+    assert.equal((await restoreCompletionCheckpoint(destination,frozen)).verified,true);
+    const legacy=await openScoringPage(target.context,'gold_ledger.html');
+    const request={playerId:'GP-A',mode:'add',amount:'1.2',note:'Interrupted detached credit'};
+    const confirmed=await legacy.evaluate(request=>TaskPointsManualGoldAdjustment.preview(request),request);
+    // Fail the real protected save after its durable detached intent exists.
+    await legacy.evaluate(()=>{
+      window.reviewOriginalGoldSave=TaskPointsCore.saveValidatedSnapshot;
+      TaskPointsCore.saveValidatedSnapshot=()=>{throw new DOMException('Synthetic detached Gold snapshot quota','QuotaExceededError');};
+    });
+    const commit=(request,confirmed)=>legacy.evaluate(([request,confirmed])=>TaskPointsManualGoldAdjustment.commit(request,confirmed),[request,confirmed]);
+    await assert.rejects(commit(request,confirmed),/Synthetic detached Gold snapshot quota/);
+    assert.deepEqual((await canonicalSnapshot(legacy)).goldLedger,original.goldLedger);
+    await legacy.evaluate(()=>{
+      TaskPointsCore.saveValidatedSnapshot=window.reviewOriginalGoldSave;
+      const put=IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put=function(row){
+        if(row?.id==='isolated-detached-gold-manual-edits' && !row.pending)
+          throw new DOMException('Synthetic detached Gold acknowledgment quota','QuotaExceededError');
+        return put.apply(this,arguments);
+      };
+    });
+    await assert.rejects(commit(request,confirmed),/Synthetic detached Gold acknowledgment quota/);
+    const after=await canonicalSnapshot(legacy);
+    assert.deepEqual(after.goldLedger.slice(0,original.goldLedger.length),original.goldLedger);
+    assert.equal(after.goldLedger.length,original.goldLedger.length+1);
+    assert.deepEqual([after.goldLedger.at(-1).amount,after.goldLedger.at(-1).balanceAfter],[1.2,14.2]);
+    await assert.rejects(commit({...request,note:'Different action'},confirmed),/needs verified recovery/);
+    const reopened=await rollbackLoader(await target.restart());
+    const code=await reopened.evaluate(checkpoint=>TaskPointsStateRuntimeV2.getIsolatedCollectionDestination(checkpoint),frozen);
+    const grant=await source.evaluate(code=>TaskPointsStateRuntimeV2.authorizeIsolatedCollectionDestination(code),code);
+    const readmit=()=>reopened.evaluate(([checkpoint,grant])=>TaskPointsStateRuntimeV2.readmitIsolatedDetachedCollection(checkpoint,grant),[frozen,grant]);
+    const result=await readmit();
+    assert.equal(result.confirmedDurable,true);
+    assert.deepEqual(result.receipt.intent.handoff.goldEdits.map(event=>event.entry),after.goldLedger.slice(original.goldLedger.length));
+    assert.deepEqual(await readmit(),result);
+    const verified=await openScoringPage(await target.restart(),'gold_ledger.html');
+    assert.equal(await verified.evaluate(()=>window.taskPointsGoldLedgerReady),true);
+    assert.deepEqual((await goldProof(verified)).payload,{goldLedger:after.goldLedger,goldEconomy:after.goldEconomy});
+  });
+
 };
