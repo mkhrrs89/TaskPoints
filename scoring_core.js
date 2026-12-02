@@ -813,6 +813,9 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
   function writeTaskPointsStoredState(nextState, options = {}) {
     const storageKey = options.storageKey || STORAGE_KEY;
     const protectedState = preserveAuthoritativeNotesBeforeSave(nextState, storageKey, options);
+    if (storageKey === STORAGE_KEY && protectedState && typeof protectedState === 'object') {
+      preserveSavedPaySettings(protectedState, readStoredStateRaw(storageKey), options);
+    }
     const raw = serializeTaskPointsStoredState(protectedState, options);
     safeReplaceTaskPointsStorage(storageKey, raw);
     return raw;
@@ -6155,6 +6158,7 @@ workHistory: Array.isArray(src.workHistory) ? src.workHistory : [],
     if (Array.isArray(src.opponentDripSchedules)) {
       normalized.opponentDripSchedules = src.opponentDripSchedules;
     }
+    preserveSavedPaySettings(normalized, current, { source: 'settings-import' });
     return normalized;
   }
 
@@ -7648,6 +7652,26 @@ return { state: merged, storageKey };
     }
   }
 
+  // Pay settings have dedicated editors. Ordinary page snapshots (including
+  // stale nonempty values) must never undo those edits or an intentional clear.
+  // A full backup can replace fields it actually contains; legacy backups
+  // without those fields retain the current settings.
+  function preserveSavedPaySettings(next, latest, options = {}) {
+    const source = String(options.source || options.savePath || '');
+    const fullRestore = source === 'settings-import' || source === 'toolbar-import'
+      || source === 'index-full-import' || source.startsWith('backup-restore:');
+    for (const [key, editor] of [
+      ['hourlyWage', 'settings-hourly-wage'],
+      ['takeHomeTaxPercent', 'settings-take-home-tax-percent']
+    ]) {
+      if (!Object.prototype.hasOwnProperty.call(latest || {}, key)) continue;
+      const explicitChange = (source === editor || fullRestore)
+        && Object.prototype.hasOwnProperty.call(next, key) && next[key] !== undefined;
+      if (!explicitChange) next[key] = latest[key];
+    }
+    return next;
+  }
+
   function preserveStickyFieldsBeforeSave(candidateState, storageKey = STORAGE_KEY, options = {}, verifiedSource = null) {
     const next = candidateState && typeof candidateState === 'object' ? { ...candidateState } : {};
     let latest = null;
@@ -7665,6 +7689,7 @@ return { state: merged, storageKey };
     } catch (_) {
       latest = null;
     }
+    if (storageKey === STORAGE_KEY) preserveSavedPaySettings(next, latest, options);
     const allowGeneratedCacheClear = Boolean(options.allowGeneratedCacheClear || options.storageEmergencyCompaction);
     const stickyArrayFields = [
       'tasks', 'completions', 'habits', 'players', 'flexActions',
