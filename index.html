@@ -5518,7 +5518,14 @@ async function runHomeGoldMaintenance() {
   const runtime=window.TaskPointsStateRuntimeV2;
   const result=await runtime.resumePendingIsolatedGold() || await runtime.commitIsolatedGold({kind:'settle'});
   if (result.confirmedDurable) {
-    Object.assign(state,TaskPointsCore.gameGoldProjection(result.state));
+    if (TaskPointsCore.usesIsolatedSeasonWriters?.()) {
+      storageCache.raw=null;
+      storageCache.parsed=null;
+      state=normalizeState(load());
+      markCompletionsDirty();
+    } else {
+      Object.assign(state,TaskPointsCore.gameGoldProjection(result.state));
+    }
     refreshHomeMatchupAfterSimulation();
   }
 }
@@ -5644,6 +5651,11 @@ function scheduleHomeDailySimulationAfterReveal() {
           if (ownsGold) await runHomeGoldMaintenance();
         } catch (error) {
           markHomeMorningStartupPhase('simulation-error');
+          if (linkedSeason) {
+            const status=$('homeSeasonRecoveryStatus');
+            status.textContent='Season simulation paused. '+error.message;
+            status.hidden=false;
+          }
           console.error('TaskPoints first-of-day simulation failed; saved data was preserved.', error);
         } finally {
           homeMorningSimulationScheduled = false;

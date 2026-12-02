@@ -1911,8 +1911,23 @@ function saveAndRenderSeason(nextState, savePath = 'season-preview-action', save
         return;
       }
       if (action === 'admin-resync-results') {
-        const state = currentMountedState();
         const dateKey = getDateKey(new Date());
+        if (core.usesIsolatedSeasonWriters?.()) {
+          button.disabled=true;
+          global.TaskPointsStateRuntimeV2.runIsolatedSeasonMaintenance('series',dateKey).then(result=>{
+            if (result.unchanged) {
+              alert('Re-sync checked the saved results. No changes were made.');
+              return;
+            }
+            if (!result.confirmedDurable || result.receipt?.intent?.profile?.season?.kind!=='series')
+              throw Error('Retry after the previous Season operation finishes.');
+            mountSeasonView();
+            alert('Re-sync complete. Recorded results and applicable Gold were verified.');
+          }).catch(error=>alert('Season re-sync paused. '+error.message))
+            .finally(()=>{button.disabled=false;});
+          return;
+        }
+        const state = currentMountedState();
         const now = nowIso();
         const syncResult = typeof core.syncCurrentSeasonSeriesFromRecordedResults === 'function'
           ? core.syncCurrentSeasonSeriesFromRecordedResults(state, { nowISO: now })

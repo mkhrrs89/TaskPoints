@@ -1682,17 +1682,71 @@ rollover quota case hit one earlier source-change hold and passed the
 final run. Both Node revisions passed **3,166** tests, with the same
 **19 failures** by name and **one TODO**.
 
-Remaining synthetic qualification covers projecting and persisting future
-fixtures through contested roster and bracket changes, skipped dates with
-no recorded results, special Season 2 Play-In repair and manual bracket
-administration, ambiguous or settled-bracket corrections, and restoration
-when newer Game or Gold activity depends on the repaired balances.
-An admitted slate also needs a verified writer for changes to the
-provisional YOU score when Task points change later that day. Legacy
-snapshots leave the saved matchup intact, and settlement refuses a
-saved score that disagrees with the verified daily total. A
-skipped saved fixture with no recorded result stays intact and puts new
-slates on review hold. Reconstructing its result would require verified
-historical scoring inputs and the original Gold settlement order. M06 and
-M07 remain Working. M08 begins after the remaining synthetic acceptance
-requirements are satisfied.
+### Skipped recorded fixtures and final YOU score
+
+- [x] Home and Gold Ledger can recover older NPC fixtures with stored
+  scores, matching player history, captured Greed ratings, and a verified
+  place in the original settlement order. The delayed Home case recovers
+  three consecutive dates across a month and Season boundary, including
+  a partly recorded matchup. It preserves existing history, settles in
+  order, and reopens with the same ledger. A later ledger event holds the
+  complete recovery request. A fixture with missing score evidence also
+  stays intact for review.
+- [x] A new linked slate identifies its provisional YOU matchup in the
+  receipt. Settlement reads the verified Task collection, honors the 5 AM
+  local cutoff, and finalizes the score and original payout together.
+  The browser case starts with a pending Task-journal reward, then uses
+  Home Done and Log's date correction to change the score from 19 to 89.
+  Quota failure, restart, native rolling restore, detached V1 restore,
+  and signed readmission retain exactly one payout. A later Log correction
+  preserves that paid result and ledger for review. An older receipt can
+  prove the provisional result when its sealed local plan is available.
+- [x] Fresh detached profile verification accepts admitted collection Task
+  IDs based on the checkpoint's verified owner set. The caller's live
+  profile still governs mutation admission. This fixes restart verification
+  for the actual Done and corrected completion used in the Gold test.
+- [x] Season's actual Re-sync control uses the verified recorded-series
+  route. The Play-In case advances and pays recorded results before the
+  next round, and Tournament startup leaves that payout intact.
+- [x] Gold Ledger balance restoration retains later manual adjustments on
+  independent wallets when their typed receipts match. Transactions on an
+  affected wallet, settlements, interest changes, and changed Game
+  evidence continue to require review. Existing supported Matchups
+  corrections still preserve original payouts and append only their
+  verified net adjustments.
+
+Automatic Season and Gold admission replans once from fresh state when a
+concurrent write changes the source before an intent exists. A durable
+intent and its hold still require exact restart recovery. Earlier broad
+browser runs exposed an intermittent Finals startup hold and rollover
+source-change refusal. The Finals case passed on both focused revisions.
+A later broad run saw a hold during the rollover's opening payout and
+a refused Finals backup while another Tournament startup was active. Focused
+qualification verified rollover after its source mirror settled and
+verified the Finals checkpoint on the restarted profile before opening
+another automatic writer.
+
+The final Chromium run passed **45/45**, against **43/43** on the exact
+`2936629b` baseline. Node passed **3,166** tests, including the 11
+separate maintenance and display checks. The baseline and candidate had
+the same **19 failures** by test name and **one TODO**.
+
+#### Remaining synthetic implementation
+
+1. Add verified future schedule projection when roster or bracket inputs
+   change. Home's speculative legacy projection is held, and Schedule
+   displays saved fixtures.
+2. Establish evidence for missed fixtures with no recorded score, including
+   the special Season 2 Play-In repair. Verify historical scoring inputs
+   and Gold order before allowing that scope.
+3. Qualify manual seeds, bracket rebuild, slot assignment, series clear,
+   and the remaining Audit repairs. Add an explicit verified adjustment
+   route for a Task correction after Gold settles, especially when the
+   result has advanced a bracket.
+4. Establish restoration semantics after dependent Game or Gold activity
+   before allowing a pre-repair balance reversal in those cases.
+
+Physical iPhone capture and handoff, old-client retirement, cross-domain
+qualification, and production activation remain separate gates. Detached
+manual Gold recovery and Gold display qualification are tracked separately.
+M06 and M07 remain Working.
