@@ -5539,8 +5539,9 @@ function runHomeSeasonMaintenance(day) {
 function scheduleHomeDailySimulationAfterReveal() {
   const now = new Date();
   const dayKey = getGameDayKey(now);
-  if (homeMorningSimulationScheduled || now.getHours() < 5) return false;
   const ownsGold=window.TaskPointsCore?.usesIsolatedGoldCollection?.();
+  const linkedSeason=ownsGold && TaskPointsCore.usesIsolatedSeasonWriters?.();
+  if (homeMorningSimulationScheduled || (now.getHours() < 5 && !linkedSeason)) return false;
   if (!ownsGold && (!Array.isArray(state.players) || state.players.length === 0 || homeDailyMatchupsReady(dayKey))) return false;
 
   homeMorningSimulationScheduled = true;
@@ -5566,6 +5567,12 @@ function scheduleHomeDailySimulationAfterReveal() {
       setTimeout(async () => {
         if (document.hidden) { setTimeout(waitForReveal, 250); return; }
         try {
+          // A previous linked slate may have stopped after the compatibility
+          // write. Resume its exact receipt before interest or any new payout.
+          if (linkedSeason && await TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery('season')) {
+            await runHomeSeasonMaintenance(dayKey);
+          }
+          if (now.getHours() < 5) return;
           // Season interest is explicitly approved or skipped BEFORE any
           // opening-day game scores, Greed boosts, or Gold thefts are settled.
           // The Home screen has already painted before showing the dialog.

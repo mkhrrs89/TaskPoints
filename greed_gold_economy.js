@@ -908,6 +908,12 @@
   const originalMergeAndSaveState = typeof core.mergeAndSaveState === 'function' ? core.mergeAndSaveState.bind(core) : null;
   const originalSaveAppState = typeof core.saveAppState === 'function' ? core.saveAppState.bind(core) : null;
   const originalLoadAppState = typeof core.loadAppState === 'function' ? core.loadAppState.bind(core) : null;
+  let projectingLinkedSeason = false;
+  function projectLinkedSeason(state, day, options) {
+    projectingLinkedSeason = true;
+    try {return core.materializeSeasonSlateMatchupsForDate(state, day, options);}
+    finally {projectingLinkedSeason = false;}
+  }
 
   if (originalSimulator) {
     core.simulateAiScoreForPlayerCore = function greedAwareAiScore(player, dateKey, options = {}) {
@@ -915,7 +921,8 @@
       // During Home's single-day NPC scoring pass, the Gold snapshot was
       // already reconciled once before the loop. Other paths stay unchanged.
       if (state && activeGoldNpcScoringBatch?.state !== state) {
-        if (!core.usesIsolatedGoldCollection?.()) reconcileGoldEconomy(state, { dateKey: localDateKey(), nowISO: new Date().toISOString() });
+        if (projectingLinkedSeason || !core.usesIsolatedGoldCollection?.())
+          reconcileGoldEconomy(state, { dateKey: localDateKey(), nowISO: new Date().toISOString() });
       }
       const context = options?.context || {};
       const originalCapture = typeof context.captureEffects === 'function' ? context.captureEffects : null;
@@ -956,7 +963,9 @@
     core.materializeSeasonSlateMatchupsForDate = function greedAwareSeasonMaterialization(state, dateKey, options = {}) {
       const working = state && typeof state === 'object' ? state : {};
       const today = localDateKey();
-      const ownedGold=core.usesIsolatedGoldCollection?.();
+      // A linked recovery plan runs the original in-memory order, including
+      // the payout before the next game's Greed calculation.
+      const ownedGold=core.usesIsolatedGoldCollection?.() && !projectingLinkedSeason;
       if (!ownedGold) reconcileGoldEconomy(working, { dateKey: today, nowISO: options.nowISO || new Date().toISOString() });
       const targetDate = String(dateKey || '').slice(0, 10);
       const before = completeIdentitySet(working, targetDate);
@@ -1296,6 +1305,7 @@
     legacyGoldForPlayer,
     ensureGoldEconomy,
     reconcileGoldEconomy,
+    projectLinkedSeason,
     withGoldNpcScoringBatch,
     reconcileChampionBonuses,
     settleOneMatchup,

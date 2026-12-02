@@ -11506,7 +11506,8 @@ async function ownedGoldPage(t,{profile,seed=settlementFixture()}={}) {
   await admitCollection(fixture.page);
   await fixture.page.close();
   const ledger=await openScoringPage(fixture.context,'gold_ledger.html');
-  assert.equal(await ledger.evaluate(()=>window.taskPointsGoldLedgerReady),true);
+  const ready=await ledger.evaluate(()=>window.taskPointsGoldLedgerReady);
+  assert.equal(ready,true,await ledger.locator('#ledgerLaunchMeta').innerText());
   return {...fixture,ledger};
 }
 
@@ -11835,21 +11836,166 @@ test('M07 Home startup settles a newly recorded NPC matchup through the same Gol
   assert.deepEqual((await goldProof(ledger)).payload,verified);
 });
 
-test('M07 holds simultaneous Season simulation and Gold ownership before either result can change',async t=>{
-  const seed=seasonWriterFixture();
-  const established=settlementFixture();
-  seed.goldEconomy=established.goldEconomy;
-  seed.goldLedger=established.goldLedger;
+function linkedSeasonFixture() {
+  const seed=seasonWriterFixture(), round=seed.currentSeason;
+  const original=round.series['synthetic-qf-1'];
+  const player=(id,baseline,greed)=>({id,name:id,active:true,baseline,variance:0,greed,streaky:50});
+  seed.players=[player('A',88,100),player('B',12,0),player('C',71,100),player('D',30,0),...seed.players];
+  for (const [i,a,b] of [[1,'A','B'],[2,'C','D']]) {
+    const id='m07-npc-series-'+i;
+    round.series[id]={...original,id,seriesIndex:i+1,playerAId:a,playerAName:a,playerBId:b,playerBName:b};
+  }
+  seed.goldEconomy={...settlementFixture().goldEconomy,settledMatchupKeys:[]};
+  seed.goldLedger=[['A',10],['B',200],['C',20],['D',140]].map(([id,amount])=>
+    goldEntry('opening-'+id,'opening_balance',id,amount,amount,{dateKey:'2026-11-13',createdAtISO:'2026-11-13T12:00:00Z'}));
+  return seed;
+}
+
+test('M07 Home links Season scores and sequential Greed payouts through quota and restart',async t=>{
+  const profile=await completionProfile(t),seed=linkedSeasonFixture();
+  const {context,page}=await stageTaskCollection(t,profile.context,{goldCollection:true,gameSeasonWriters:true,settlementSeed:seed});
+  await admitCollection(page);
+  await page.close();
+  await context.addInitScript(()=>{
+    const add=IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add=function(row) {
+      if(this.name==='mutations' && row?.intent?.profile?.season?.gold)
+        throw new DOMException('Synthetic linked Season receipt quota','QuotaExceededError');
+      return add.apply(this,arguments);
+    };
+  });
+  const home=await openScoringPage(context,'index.html');
+  const errors=[];
+  home.on('console',message=>{if(['error','warning'].includes(message.type()))errors.push(message.text().split('\n')[0]);});
+  await home.waitForFunction(()=>TaskPointsCore.parseTaskPointsStorageJson(localStorage.getItem('taskpoints_v1')).goldLedger.some(row=>row.type==='matchup_margin')
+    && Boolean(localStorage.getItem('taskpoints_recovery_write_lock_v1'))).catch(async error=>{
+    const state=await canonicalSnapshot(home);
+    throw Error(JSON.stringify({errors:errors.filter(text=>/simulation failed|Season slate/.test(text)).slice(-7),
+      matchups:state.matchups.map(row=>[row.seriesId,row.playerAId,row.playerBId,row.scoreA,row.scoreB,row.goldOutcome]),
+      payouts:state.goldLedger.map(row=>[row.type,row.playerId,row.amount])}),{cause:error});
+  });
+  await assert.rejects(goldProof(home),/recovery_evidence_blocks_task_write/);
+  const nextContext=await profile.restart();
+  const reopened=await nextContext.newPage();
+  await reopened.clock.setFixedTime(new Date(quietDate+'T06:00:00Z'));
+  await reopened.goto(origin+prefix+'index.html');
+  await reopened.waitForFunction(()=>localStorage.getItem('taskpoints_recovery_write_lock_v1')===null);
+  const receipts=await seasonOperations(reopened);
+  const receipt=receipts.find(row=>row.intent.profile.season.gold?.settledKeys.length);
+  assert.ok(receipt);
+  assert.equal(receipts.length,1);
+  const proof=await goldProof(reopened),state=await canonicalSnapshot(reopened);
+  const first=state.matchups.find(row=>row.seriesId==='m07-npc-series-1');
+  const second=state.matchups.find(row=>row.seriesId==='m07-npc-series-2');
+  const you=state.matchups.find(row=>row.playerAId==='YOU' || row.playerBId==='YOU');
+  assert.deepEqual(receipt.intent.profile.season.gold.settledKeys,['id:'+first.id,'id:'+second.id]);
+  const firstDebit=proof.payload.goldLedger.find(row=>row.matchupId===first.id && row.playerId==='B');
+  assert.ok(firstDebit.amount<0);
+  assert.equal(second.playerAEffects.richestActiveNpcGold,200+firstDebit.amount);
+  assert.equal(you.playerAId==='YOU' ? you.scoreA : you.scoreB,17);
+  assert.equal(you.goldOutcome?.settled,undefined);
+  assert.deepEqual(proof.payload.goldLedger.slice(0,seed.goldLedger.length),seed.goldLedger);
+  assert.deepEqual(proof.payload.goldLedger.slice(seed.goldLedger.length).map(row=>row.id),receipt.intent.profile.season.gold.transactionIds);
+  const replay=await reopened.evaluate(day=>TaskPointsStateRuntimeV2.runIsolatedSeasonMaintenance('slate',day),quietDate);
+  const afterReplay=await canonicalSnapshot(reopened);
+  const changed=(previous,next,path='')=>{
+    if (JSON.stringify(previous)===JSON.stringify(next)) return [];
+    if (!previous || !next || typeof previous!=='object' || typeof next!=='object') return [path];
+    return [...new Set([...Object.keys(previous),...Object.keys(next)])].flatMap(key=>changed(previous[key],next[key],path+'.'+key));
+  };
+  assert.equal(replay.unchanged,true,JSON.stringify(changed(state,afterReplay).slice(0,18)));
+  assert.deepEqual(await goldProof(reopened),proof);
+  const settings=await openScoringPage(nextContext,'settings.html');
+  await settleRollbackSourceMirror(settings);
+  const checkpoint=await settings.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));
+  const target=await completionProfile(t);
+  await configureContext(target.context);
+  const loader=await rollbackLoader(target.context);
+  assert.equal((await restoreCompletionCheckpoint(loader,checkpoint)).verified,true);
+  assert.deepEqual((await canonicalSnapshot(loader)).goldLedger,proof.payload.goldLedger);
+  assert.deepEqual((await canonicalSnapshot(loader)).matchups,state.matchups);
+  const code=await loader.evaluate(data=>TaskPointsStateRuntimeV2.getIsolatedCollectionDestination(data),checkpoint);
+  const grant=await settings.evaluate(value=>TaskPointsStateRuntimeV2.authorizeIsolatedCollectionDestination(value),code);
+  const session=await loader.evaluate(([data,grant])=>TaskPointsStateRuntimeV2.readmitIsolatedDetachedCollection(data,grant),[checkpoint,grant]);
+  assert.equal(session.confirmedDurable,true);
+  const readmitted=await openScoringPage(target.context,'settings.html');
+  assert.deepEqual((await goldProof(readmitted)).payload,proof.payload);
+});
+
+test('M07 linked Season refuses an unsettled earlier game without changing scores or Gold',async t=>{
+  const seed=linkedSeasonFixture(), day='2026-11-17';
+  seed.matchups=[{id:'unsettled-previous-game',dateKey:day,date:day,playerAId:'A',playerBId:'B',scoreA:72,scoreB:29}];
   const {context,page}=await stageTaskCollection(t,undefined,{goldCollection:true,gameSeasonWriters:true,settlementSeed:seed});
   await admitCollection(page);
   await page.close();
   const home=await context.newPage();
   await home.clock.setFixedTime(new Date(quietDate+'T06:00:00Z'));
   await home.goto(origin+prefix+'index.html');
+  const before=await canonicalSnapshot(home);
   await assert.rejects(home.evaluate(day=>TaskPointsStateRuntimeV2.runIsolatedSeasonMaintenance('slate',day),quietDate),
-    /Season simulation with V2 Gold needs verified linked settlement/);
-  const raw=await canonicalSnapshot(home);
-  assert.deepEqual(raw.goldLedger,seed.goldLedger);
-  assert.deepEqual(raw.matchups,[]);
+    /owned_season_gold_settlement_unverified|owned_season_unrelated_history_changed/);
+  const after=await canonicalSnapshot(home);
+  assert.deepEqual(after.goldLedger,before.goldLedger);
+  assert.deepEqual(after.matchups,before.matchups);
+  assert.deepEqual(after.gameHistory,before.gameHistory);
   assert.equal(await home.evaluate(()=>localStorage.getItem('taskpoints_recovery_write_lock_v1')),null);
+});
+
+function finalYouSettlementSeed(recordedScore) {
+  const seed=settlementFixture();
+  // The shared collection fixture journals an unrelated 1.25-point reward on Nov 17.
+  // Use Nov 16 for the independent known 50-point score witness.
+  const id='review-final-you-result',day='2026-11-16';
+  // Use the same completion shape as the qualified YOU correction case.
+  seed.completions=[{id:'review-final-you-completion',title:'Synthetic final YOU score',points:50,
+    completedAtISO:day+'T18:00:00.000Z'}];
+  const match={id,matchupId:id,date:day,dateKey:day,playerAId:'YOU',playerBId:'GP-A',
+    scoreA:recordedScore,playerAScore:recordedScore,scoreB:30,playerBScore:30,
+    winnerId:'YOU',loserId:'GP-A',playerAEffects:{greedRating:0},playerBEffects:{greedRating:100}};
+  seed.matchups=[...seed.matchups,match];
+  seed.schedule=[...seed.schedule,{date:day,dateKey:day,matchups:[match]}];
+  seed.gameHistory=[...seed.gameHistory,{id:'review-final-you-opponent-score',date:day,dateKey:day,playerId:'GP-A',score:30}];
+  return {seed,id,day};
+}
+
+test('M07 real Gold Ledger settles a new final YOU result once and retains the verified payout after restart',async t=>{
+  const profile=await completionProfile(t);
+  const {seed,id,day}=finalYouSettlementSeed(50);
+  const {ledger}=await ownedGoldPage(t,{profile,seed});
+  const verifiedScore=await ledger.evaluate(day=>TaskPointsCore.runWithVerifiedTaskScoring(()=>
+    TaskPointsCore.youDailyTotalsWithInertia(TaskPointsCore.readTaskPointsStoredState()))
+    .then(scores=>scores[day]),day);
+  assert.equal(verifiedScore,50,'independent verified Task score witness');
+  const current=(await goldProof(ledger)).payload;
+  assert.deepEqual(current.goldLedger.slice(0,seed.goldLedger.length),seed.goldLedger);
+  const rows=current.goldLedger.filter(row=>row.matchupId===id);
+  const margin=rows.filter(row=>row.type==='matchup_margin');
+  assert.equal(margin.length,1,await ledger.locator('#ledgerLaunchMeta').innerText());
+  assert.equal(margin[0].playerId,'YOU');
+  assert.equal(margin[0].amount,2);
+  const saved=(await canonicalSnapshot(ledger)).matchups.find(row=>row.id===id);
+  assert.equal(saved.goldOutcome?.settled,true);
+  assert.equal(saved.goldOutcome?.winnerId,'YOU');
+  assert.equal(saved.scoreA,50);
+  assert.equal(new Set(current.goldLedger.map(row=>row.id)).size,current.goldLedger.length);
+  assert.deepEqual((await canonicalSnapshot(ledger)).goldLedger,current.goldLedger);
+  const reopened=await openScoringPage(await profile.restart(),'gold_ledger.html');
+  assert.equal(await reopened.evaluate(()=>window.taskPointsGoldLedgerReady),true);
+  assert.deepEqual((await goldProof(reopened)).payload,current);
+  assert.deepEqual((await canonicalSnapshot(reopened)).matchups.find(row=>row.id===id),saved);
+});
+
+test('M07 final YOU mismatch refuses payout rather than trusting unverified recorded score',async t=>{
+  const {seed,id,day}=finalYouSettlementSeed(49);
+  const {ledger}=await ownedGoldPage(t,{seed});
+  const verifiedScore=await ledger.evaluate(day=>TaskPointsCore.runWithVerifiedTaskScoring(()=>
+    TaskPointsCore.youDailyTotalsWithInertia(TaskPointsCore.readTaskPointsStoredState()))
+    .then(scores=>scores[day]),day);
+  assert.equal(verifiedScore,50,'mismatch fixture has a verified 50-point score');
+  const proof=(await goldProof(ledger)).payload;
+  assert.deepEqual(proof.goldLedger,seed.goldLedger);
+  assert.ok(!proof.goldEconomy.settledMatchupKeys.includes('id:'+id));
+  assert.ok(!(await canonicalSnapshot(ledger)).matchups.find(row=>row.id===id)?.goldOutcome?.settled);
+  assert.match(await ledger.locator('#ledgerLaunchMeta').innerText(),/verified final YOU score/);
+  assert.equal(await ledger.evaluate(()=>localStorage.getItem('taskpoints_recovery_write_lock_v1')),null);
 });

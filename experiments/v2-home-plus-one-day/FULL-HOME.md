@@ -1540,10 +1540,10 @@ M07 is **Working**. Remaining synthetic requirements are finite.
 
 1. Qualify the rest of the automatic Game writer family, including the
    standalone Players simulation, season rollover and bracket progression.
-   Keep simultaneous Season slate simulation and Gold settlement held until
-   their interleaved Greed inputs have shared receipts.
-   Qualify a new final YOU settlement through the real writer. Reversing a
-   decided championship or revising ambiguous historical payouts stays held.
+   Extend the linked receipt to future scheduling and bracket-changing
+   payouts only when their original inputs and resulting history can be
+   verified. Reversing a decided championship or revising ambiguous
+   historical payouts stays held.
 2. Verify the remaining wallet and historically scoped displays with real
    page tests. Home and Gold Ledger are covered. Standings and ranking
    scores retain their existing scope and historical margin rules.
@@ -1562,3 +1562,42 @@ cases and ten new M07 cases. The candidate passed all 32 cases, and the
 baseline passed the 22 existing cases.
 Both Node revisions recorded 3,163 passes, the same 19 failures and one
 TODO across 3,183 tests, including the maintenance file run separately.
+
+### December 2 Work checkpoint
+
+- [x] Home's supported current Season slate runs the existing Greed planner
+  in its original order. A shared receipt binds the new NPC scores and
+  appended Gold rows. A second NPC game used the wallet changed by the
+  first game's payout. The current-day YOU result stayed unsettled. An
+  earlier unsettled game requires its supported payout route before the
+  linked slate can commit.
+- [x] Injected a receipt quota failure after the compatibility snapshot
+  write. Reader holds stayed active until Home finished the same verified
+  plan after Chromium restart before the usual 5 AM simulation cutoff. A
+  repeat produced no additional payout. The checked export restored Game
+  and Gold into fresh V1, and signed readmission verified the same ledger.
+- [x] Qualified the real Gold Ledger's final YOU payout and refusal for a
+  conflicting recorded score. Based on the two browser cases from review
+  commit `024e759f`. Adopted the ledger filter refusal fix and three
+  focused contracts from `42744afd`. Recovery holds now also invalidate
+  the mounted ledger as soon as another tab sets the hold.
+
+The review branch shares Work's Gold owner, scoring, snapshot and recovery
+paths. Its separate Power Rankings and emergency backup display changes
+remain available for review. The detached manual Gold writer adds a cursor
+and extends signed replay across the shared runtime, Gold editor and
+rollback loader. Its latest combined run failed. Work held that writer
+and left the independent branch untouched.
+
+The baseline `43d2c1d8` passed 32 scoped Chromium cases. The candidate
+passed all 35 cases on the final run. One Finals startup failure on an
+earlier candidate run passed in isolation and in the final run. The
+candidate had 3,166 Node passes, the same 19 baseline failures and one
+TODO. That includes eight maintenance and three adopted display checks.
+The official score stays at 8 of 23 checkpoints and 67/100 cutover readiness.
+
+Next Work priority is to qualify the actual standalone Players simulation
+using the linked Game–Gold boundary. Future scheduling, rollover and
+bracket payouts follow the original Game ordering rules. Deliberate Gold
+repair backup restoration needs verified provenance and protection against
+replaying a newer payout. Production qualification remains separate.
