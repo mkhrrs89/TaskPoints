@@ -177,7 +177,9 @@ module.exports = function registerGoldDisplayReview(h) {
 
   function finalYouSettlementSeed(recordedScore) {
     const seed=settlementFixture();
-    const id='review-final-you-result',day='2026-11-17';
+    // The shared collection fixture journals an unrelated 1.25-point reward on Nov 17.
+    // Use Nov 16 for the independent known 50-point score witness.
+    const id='review-final-you-result',day='2026-11-16';
     // Use the same completion shape as the qualified YOU correction case.
     seed.completions=[{id:'review-final-you-completion',title:'Synthetic final YOU score',points:50,
       completedAtISO:day+'T18:00:00.000Z'}];
@@ -192,8 +194,12 @@ module.exports = function registerGoldDisplayReview(h) {
 
   test('M07 review real Gold Ledger settles a new final YOU result once and retains the verified payout after restart',async t=>{
     const profile=await completionProfile(t);
-    const {seed,id}=finalYouSettlementSeed(50);
+    const {seed,id,day}=finalYouSettlementSeed(50);
     const {ledger}=await ownedGoldPage(t,{profile,seed});
+    const verifiedScore=await ledger.evaluate(day=>TaskPointsCore.runWithVerifiedTaskScoring(()=>
+      TaskPointsCore.youDailyTotalsWithInertia(TaskPointsCore.readTaskPointsStoredState()))
+      .then(scores=>scores[day]),day);
+    assert.equal(verifiedScore,50,'independent verified Task score witness');
     const current=(await goldProof(ledger)).payload;
     assert.deepEqual(current.goldLedger.slice(0,seed.goldLedger.length),seed.goldLedger);
     const rows=current.goldLedger.filter(row=>row.matchupId===id);
@@ -214,8 +220,12 @@ module.exports = function registerGoldDisplayReview(h) {
   });
 
   test('M07 review final YOU mismatch refuses payout rather than trusting unverified recorded score',async t=>{
-    const {seed,id}=finalYouSettlementSeed(49);
+    const {seed,id,day}=finalYouSettlementSeed(49);
     const {ledger}=await ownedGoldPage(t,{seed});
+    const verifiedScore=await ledger.evaluate(day=>TaskPointsCore.runWithVerifiedTaskScoring(()=>
+      TaskPointsCore.youDailyTotalsWithInertia(TaskPointsCore.readTaskPointsStoredState()))
+      .then(scores=>scores[day]),day);
+    assert.equal(verifiedScore,50,'mismatch fixture has a verified 50-point score');
     const proof=(await goldProof(ledger)).payload;
     assert.deepEqual(proof.goldLedger,seed.goldLedger);
     assert.ok(!proof.goldEconomy.settledMatchupKeys.includes('id:'+id));

@@ -35,3 +35,5 @@ The pre-core ownership guard already distinguishes V2 collection recovery from o
 ## Final YOU settlement qualification
 
 Two added real Gold Ledger browser cases exercise the existing typed settlement writer, a verified 50–30 YOU result with one 2-Gold margin award, unchanged original ledger rows and exact restart parity, and a conflicting 49-point recorded score with verified 50-point Task evidence. The mismatch must not acquire a settlement key or alter the ledger. No settlement algorithm or Task scoring implementation is changed. Pending CI; qualification requires the actual cases to pass.
+
+The first final-YOU test run (46785484235) passed five browser cases, including the mismatched-score refusal, and failed the intended successful payout because the planner refused the recorded score. Inspection shows the common fixture also supplies a 1.25-point pending reward on November 17. The revised tests move the game to November 16, independently assert the verified 50-point Task total, and retain the original exact payout and refusal assertions. This is a fixture correction, not a relaxation of the runtime guard. New CI must establish the actual result.
