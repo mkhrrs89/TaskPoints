@@ -11705,6 +11705,7 @@ const flexDayLabel = isViewingFlexYesterday() ? 'yesterday' : 'today';
   <button class="btn btn-ghost" style="padding:2px 6px;font-size:11px"
           data-act="flex-down" data-id="${f.id}">▼</button>
   <button class="btn btn-ghost btn-task" data-act="flex-edit" data-id="${f.id}">Edit</button>
+  <button class="btn btn-delete btn-task btn-check" data-act="flex-undo" data-id="${f.id}" aria-label="Remove one logged use ${flexDayLabel}" title="Remove one logged use ${flexDayLabel}" ${usageCount ? '' : 'disabled'}>−</button>
   <button class="btn btn-success btn-task btn-check" data-act="flex-do" data-id="${f.id}" aria-label="Done">✓</button>
 </div>
       `;
@@ -11725,6 +11726,9 @@ list.querySelectorAll('[data-act="flex-down"]').forEach(btn => {
 });
   list.querySelectorAll('[data-act="flex-do"]').forEach(btn => {
     btn.onclick = () => logFlexCompletion(btn.getAttribute('data-id'));
+  });
+  list.querySelectorAll('[data-act="flex-undo"]').forEach(btn => {
+    btn.onclick = () => undoFlexCompletion(btn.getAttribute('data-id'));
   });
   list.querySelectorAll('[data-act="flex-edit"]').forEach(btn => {
     btn.onclick = () => {
@@ -11852,6 +11856,45 @@ function logFlexCompletion(id){
   save();
   renderFlexActions();
   scheduleRender(renderAll);
+}
+
+function undoFlexCompletion(id) {
+  const day = flexViewDateKey();
+  const findIndex = () => (state.completions || []).findIndex(entry =>
+    entry?.flexId === id && entry.id && dateKey(entry.completedAtISO) === day);
+  if (findIndex() < 0) return;
+  const core = window.TaskPointsCore;
+  try {
+    // Flush pending additions first, so an older Flex journal cannot resurrect
+    // the deleted entry after the task mutation journal has been compacted.
+    const fast = window.TaskPointsFlexActionFastPath;
+    const pending = fast?.readJournalRecord?.();
+    if (pending?.malformed) throw new Error('Pending Flex data needs recovery.');
+    if (pending?.entries?.length) {
+      core?.flushPendingFlexCompletions?.();
+      const remaining = fast.readJournalRecord();
+      if (remaining.malformed || remaining.entries.length) {
+        throw new Error('Pending Flex actions could not be saved. Please retry.');
+      }
+    }
+    const index = findIndex();
+    if (index < 0) { renderFlexActions(); return; }
+    const entry = state.completions[index];
+    if (typeof core?.journalTaskMutation !== 'function') {
+      throw new Error('Safe completion deletion is unavailable. Please reload.');
+    }
+    core.assertTaskMutationJournalWritable?.();
+    core.journalTaskMutation({ completionDeleteId: entry.id });
+    state.completions.splice(index, 1);
+    markCompletionsDirty();
+    lastFlexCompletion = null;
+    __tpQueueTodayScoreDeltaToast();
+    renderFlexActions();
+    scheduleRender(renderAll);
+  } catch (error) {
+    console.warn('Flex undo failed', error);
+    alert(error?.message || 'Could not remove the Flex action.');
+  }
 }
 
 function saveFlexEdit(id, row){
