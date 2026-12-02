@@ -7659,7 +7659,7 @@ return { state: merged, storageKey };
   function preserveSavedPaySettings(next, latest, options = {}) {
     const source = String(options.source || options.savePath || '');
     const fullRestore = source === 'settings-import' || source === 'toolbar-import'
-      || source === 'index-full-import' || source.startsWith('backup-restore:');
+      || source === 'index-full-import' || source === 'startup-recovery' || source.startsWith('backup-restore:');
     for (const [key, editor] of [
       ['hourlyWage', 'settings-hourly-wage'],
       ['takeHomeTaxPercent', 'settings-take-home-tax-percent']
