@@ -31,3 +31,7 @@ Power Rankings now reads the V2 Gold owner before rendering an owned profile, pa
 ## Isolated emergency Gold evidence review
 
 The pre-core ownership guard already distinguishes V2 collection recovery from ordinary V1 emergency restore. The legacy authorization helper now respects that guard before hiding lock keys or installing its restore wrapper. The existing legacy restoration route remains unchanged for V1; the V2 restore refusal and sealed-checkpoint links remain intact. The Gold repair snapshot card shows its ledger row count and explains that the legacy copy can be downloaded but is not a sealed V2 checkpoint. Three focused Node contracts cover the held, unreadable and ordinary V1 guards; a real Chromium case runs Gold recalculation, downloads the original repair snapshot, verifies its rows, refuses a legacy restore and checks restart. This does NOT implement deliberate Gold restoration or certify access during every interrupted transition. Qualification is pending CI. No shared branch changes.
+
+## Final YOU settlement qualification
+
+Two added real Gold Ledger browser cases exercise the existing typed settlement writer, a verified 50–30 YOU result with one 2-Gold margin award, unchanged original ledger rows and exact restart parity, and a conflicting 49-point recorded score with verified 50-point Task evidence. The mismatch must not acquire a settlement key or alter the ledger. No settlement algorithm or Task scoring implementation is changed. Pending CI; qualification requires the actual cases to pass.

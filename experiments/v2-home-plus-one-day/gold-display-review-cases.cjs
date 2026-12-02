@@ -175,4 +175,53 @@ module.exports = function registerGoldDisplayReview(h) {
     assert.notEqual(await review.evaluate(()=>window.__taskPointsEmergencyRecoveryAuthorized),true);
   });
 
+  function finalYouSettlementSeed(recordedScore) {
+    const seed=settlementFixture();
+    const id='review-final-you-result',day='2026-11-17';
+    // Use the same completion shape as the qualified YOU correction case.
+    seed.completions=[{id:'review-final-you-completion',title:'Synthetic final YOU score',points:50,
+      completedAtISO:day+'T18:00:00.000Z'}];
+    const match={id,matchupId:id,date:day,dateKey:day,playerAId:'YOU',playerBId:'GP-A',
+      scoreA:recordedScore,playerAScore:recordedScore,scoreB:30,playerBScore:30,
+      winnerId:'YOU',loserId:'GP-A',playerAEffects:{greedRating:0},playerBEffects:{greedRating:100}};
+    seed.matchups=[...seed.matchups,match];
+    seed.schedule=[...seed.schedule,{date:day,dateKey:day,matchups:[match]}];
+    seed.gameHistory=[...seed.gameHistory,{id:'review-final-you-opponent-score',date:day,dateKey:day,playerId:'GP-A',score:30}];
+    return {seed,id,day};
+  }
+
+  test('M07 review real Gold Ledger settles a new final YOU result once and retains the verified payout after restart',async t=>{
+    const profile=await completionProfile(t);
+    const {seed,id}=finalYouSettlementSeed(50);
+    const {ledger}=await ownedGoldPage(t,{profile,seed});
+    const current=(await goldProof(ledger)).payload;
+    assert.deepEqual(current.goldLedger.slice(0,seed.goldLedger.length),seed.goldLedger);
+    const rows=current.goldLedger.filter(row=>row.matchupId===id);
+    const margin=rows.filter(row=>row.type==='matchup_margin');
+    assert.equal(margin.length,1,await ledger.locator('#ledgerLaunchMeta').innerText());
+    assert.equal(margin[0].playerId,'YOU');
+    assert.equal(margin[0].amount,2);
+    const saved=(await canonicalSnapshot(ledger)).matchups.find(row=>row.id===id);
+    assert.equal(saved.goldOutcome?.settled,true);
+    assert.equal(saved.goldOutcome?.winnerId,'YOU');
+    assert.equal(saved.scoreA,50);
+    assert.equal(new Set(current.goldLedger.map(row=>row.id)).size,current.goldLedger.length);
+    assert.deepEqual((await canonicalSnapshot(ledger)).goldLedger,current.goldLedger);
+    const reopened=await openScoringPage(await profile.restart(),'gold_ledger.html');
+    assert.equal(await reopened.evaluate(()=>window.taskPointsGoldLedgerReady),true);
+    assert.deepEqual((await goldProof(reopened)).payload,current);
+    assert.deepEqual((await canonicalSnapshot(reopened)).matchups.find(row=>row.id===id),saved);
+  });
+
+  test('M07 review final YOU mismatch refuses payout rather than trusting unverified recorded score',async t=>{
+    const {seed,id}=finalYouSettlementSeed(49);
+    const {ledger}=await ownedGoldPage(t,{seed});
+    const proof=(await goldProof(ledger)).payload;
+    assert.deepEqual(proof.goldLedger,seed.goldLedger);
+    assert.ok(!proof.goldEconomy.settledMatchupKeys.includes('id:'+id));
+    assert.ok(!(await canonicalSnapshot(ledger)).matchups.find(row=>row.id===id)?.goldOutcome?.settled);
+    assert.match(await ledger.locator('#ledgerLaunchMeta').innerText(),/verified final YOU score/);
+    assert.equal(await ledger.evaluate(()=>localStorage.getItem('taskpoints_recovery_write_lock_v1')),null);
+  });
+
 };
