@@ -1334,6 +1334,12 @@ ${b}`;
         }
       }
 
+      for (const key of ["hourlyWage", "takeHomeTaxPercent"]) {
+        if (Object.prototype.hasOwnProperty.call(normalized, key) && !Object.is(persistedImport[key], normalized[key])) {
+          throw new Error(`Import verification failed: saved ${key} does not match the selected backup.`);
+        }
+      }
+
       alert("Import verified! Reload any open TaskPoints tabs to see the changes.");
     }
 
