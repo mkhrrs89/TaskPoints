@@ -11690,10 +11690,10 @@ const flexDayLabel = isViewingFlexYesterday() ? 'yesterday' : 'today';
         : '';
       row.innerHTML = `
         <div class="min-w-0 flex-action-main">
-          <div class="font-medium truncate"
-               title="${escapeHtml(f.name || '')}">
+          <button type="button" class="font-medium truncate block max-w-full text-left" style="background:transparent;border:0;padding:0;color:inherit;cursor:pointer" data-act="flex-edit" data-id="${f.id}"
+                  aria-label="Edit ${escapeHtml(f.name || '')}" title="${escapeHtml(f.name || '')}">
             ${escapeHtml(f.name || '')}
-          </div>
+          </button>
           <div class="text-xs text-zinc-400 flex-action-usage">
             <span>${f.points || 0} pts/use</span>
             ${usageDots}
@@ -11704,7 +11704,6 @@ const flexDayLabel = isViewingFlexYesterday() ? 'yesterday' : 'today';
           data-act="flex-up" data-id="${f.id}">▲</button>
   <button class="btn btn-ghost" style="padding:2px 6px;font-size:11px"
           data-act="flex-down" data-id="${f.id}">▼</button>
-  <button class="btn btn-ghost btn-task" data-act="flex-edit" data-id="${f.id}">Edit</button>
   <button class="btn btn-delete btn-task btn-check" data-act="flex-undo" data-id="${f.id}" aria-label="Remove one logged use ${flexDayLabel}" title="Remove one logged use ${flexDayLabel}" ${usageCount ? '' : 'disabled'}>−</button>
   <button class="btn btn-success btn-task btn-check" data-act="flex-do" data-id="${f.id}" aria-label="Done">✓</button>
 </div>
