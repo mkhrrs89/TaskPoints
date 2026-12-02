@@ -202,7 +202,8 @@
 
       const archived = core.finalizeCurrentSeason(workingState, {
         dateKey: dayKey,
-        force: true
+        force: true,
+        ...(options.archiveNowISO ? { nowISO: options.archiveNowISO } : {})
       });
       if (!archived?.ok || !archived?.state) {
         return {
@@ -314,6 +315,9 @@
   }
 
   function persistAutomaticRollover(options = {}) {
+    if (core.usesIsolatedSeasonWriters?.()) {
+      return { ok: true, changed: false, reason: 'season_rollover_requires_verified_home' };
+    }
     if (typeof core.loadAppState !== 'function' || typeof core.saveStateSnapshot !== 'function') {
       return { ok: false, changed: false, reason: 'storage_api_unavailable' };
     }

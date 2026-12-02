@@ -175,6 +175,8 @@
   }
 
   const ISOLATED_SEASON_FIELDS=['currentSeason','latestSeasonId','seasonHistory'];
+  const ISOLATED_LINKED_SEASON_FIELDS=[...ISOLATED_SEASON_FIELDS,'schedule','matchups','gameHistory','opponentDripSchedules'];
+  const isolatedSeasonFields=()=>usesIsolatedGoldCollection() ? ISOLATED_LINKED_SEASON_FIELDS : ISOLATED_SEASON_FIELDS;
   function usesIsolatedSeasonWriters() {
     if (!isolatedCompletionOrigin) return false;
     try {
@@ -1848,7 +1850,7 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
       if (usesIsolatedSeasonWriters()) {
         const before=parseTaskPointsStorageJson(localStorage.getItem(STORAGE_KEY),null);
         const after=parseTaskPointsStorageJson(serializedCandidate,null);
-        if (!before || !after || ISOLATED_SEASON_FIELDS.some(key=>!deepEqual(before[key],after[key])))
+        if (!before || !after || isolatedSeasonFields().some(key=>!deepEqual(before[key],after[key])))
           throw Error('Use a verified Season change before replacing Season records.');
       }
       if (usesIsolatedGoldCollection()) {
@@ -6555,9 +6557,10 @@ if (Number.isFinite(Number(simulated))) {
 
   function projectTournamentSeason(state, day, nowISO, options = {}) {
     const synced = global.TaskPointsCore.syncCurrentSeasonSeriesFromRecordedResults(state, { nowISO, includeCurrentDayResults: false });
-    const aligned = repairCurrentRoundSeriesGameAlignment(synced.state, {
-      ...options, nowISO, dateKey: day, requireRecordedResultForAlignment: true
-    });
+    const aligned = options.catchUpRecordedOnly ? {state:synced.state}
+      : repairCurrentRoundSeriesGameAlignment(synced.state, {
+        ...options, nowISO, dateKey: day, requireRecordedResultForAlignment: true
+      });
     const repaired = repairSeasonChampionshipData(aligned.state || synced.state, { nowISO });
     return {
       state: repaired.state || aligned.state || synced.state,
@@ -8731,7 +8734,7 @@ return { state: merged, storageKey };
     if (!db) return null;
     try {
       const verified = await readGoldRepairBackupRecord(db);
-      return verified ? { timestamp: verified.record.timestamp, state: verified.state } : null;
+      return verified ? { timestamp: verified.record.timestamp, state: verified.state, rawHash: verified.record.rawHash } : null;
     } finally { db.close(); }
   }
 
@@ -9023,7 +9026,7 @@ return { state: merged, storageKey };
     if (storageKey===STORAGE_KEY && latest && usesIsolatedSeasonWriters()) {
       if (/^(season-|tournament-season-)/.test(options.savePath || ''))
         throw Error('Use a verified Season change before replacing Season records.');
-      for (const key of ISOLATED_SEASON_FIELDS) {
+      for (const key of isolatedSeasonFields()) {
         if (Object.hasOwn(latest,key)) next[key]=latest[key];
         else delete next[key];
       }

@@ -24317,11 +24317,11 @@
     return core.allowsIsolatedGoldRecoveryPage() && (
       kind==='interest-rate' ? page==='settings.html' : kind==='interest-decision' ? page==='index.html'
         : kind==='settle' ? ['index.html','gold_ledger.html'].includes(page)
-        : ['manual','recalculate'].includes(kind) && page==='gold_ledger.html');
+        : ['manual','recalculate','restore-recalculation'].includes(kind) && page==='gold_ledger.html');
   }
 
   function validGoldTransition(proof) {
-    return ['manual','recalculate','interest-rate','interest-decision','settle'].includes(proof?.kind)
+    return ['manual','recalculate','restore-recalculation','interest-rate','interest-decision','settle'].includes(proof?.kind)
       && Array.isArray(proof.transactionIds) && proof.transactionIds.every(id=>typeof id==='string' && id)
       && new Set(proof.transactionIds).size===proof.transactionIds.length && proof.result && typeof proof.result==='object';
   }
@@ -24378,7 +24378,33 @@
     return after;
   }
 
-  async function planGoldTransition(before,work,raw,journal) {
+  function planGoldRepairRestore(before,backup,backupHash,journal,actionId,now) {
+    const blocked=()=>Error('The verified Gold backup does not match an undisturbed recalculation. Export the backup for review.');
+    if (!backup || !/^[0-9a-f]{64}$/.test(backupHash) || backup.rawHash!==backupHash) throw blocked();
+    const actions=journal.map(row=>row.intent).filter(intent=>intent?.operation===GOLD_TRANSITION);
+    const repair=actions.findLast(intent=>intent.profile.gold.kind==='recalculate' && intent.profile.gold.result.backupHash===backupHash);
+    if (!repair) throw blocked();
+    const priorRestore=actions.find(intent=>intent.profile.gold.kind==='restore-recalculation'
+      && intent.profile.gold.result.recalculationId===repair.actionId);
+    if (priorRestore) return {unchanged:true,result:{alreadyRestored:true}};
+    const source=backup.state, adjustments=repair.profile.gold.result.adjustments;
+    if (!Array.isArray(source.goldLedger) || !Array.isArray(adjustments) || !adjustments.length
+      || stableJson(before.goldLedger)!==stableJson([...source.goldLedger,...adjustments])
+      || ['goldEconomy','matchups','gameHistory','currentSeason','seasonHistory','scoringSettings']
+        .some(key=>stableJson(source[key])!==stableJson(before[key]))) throw blocked();
+    const changes=adjustments.map(row=>({playerId:row.playerId,before:row.balanceAfter,after:row.meta.oldBalance,delta:-row.amount}));
+    const meta=adjustments[0].meta;
+    const inverse=global.TaskPointsGoldRecalculation.buildAdjustments(before,{
+      launch:meta.launchDateKey,until:meta.throughDateKey,changes,
+      stats:{games:meta.gamesReplayed,replacedDays:meta.replacedDays,orphanTransactions:meta.orphanTransactions}
+    },actionId,now).map((row,index)=>({...row,meta:{...row.meta,reason:'restore_verified_gold_repair',
+      reversedTransactionId:adjustments[index].id,backupHash}}));
+    if (inverse.some((row,index)=>row.balanceAfter!==changes[index].after)) throw blocked();
+    return {after:{...before,goldLedger:[...before.goldLedger,...inverse]},
+      result:{adjustments:inverse,backupHash,recalculationId:repair.actionId}};
+  }
+
+  async function planGoldTransition(before,work,raw,journal,repairBackup) {
     const {kind,confirmed,actionId,at}=work, now=new Date(completionInstant(at));
     if (kind!=='settle' && confirmed?.raw!==raw)
       throw Error('Saved data changed since confirmation. Review Gold again.');
@@ -24394,12 +24420,18 @@
       result={transaction,balance:planned.after};
     } else if (kind==='recalculate') {
       const api=global.TaskPointsGoldRecalculation;
+      if (!repairBackup || stableJson(repairBackup.state)!==stableJson(before))
+        throw Error('Verified Gold recovery snapshot does not match the correction source.');
       const planned=api.plan(before,{now});
       if (!planned.changes.length || stableJson(planned)!==stableJson(confirmed.result))
         throw Error('The projected correction changed. Run a fresh preview.');
       const adjustments=api.buildAdjustments(before,planned,actionId,now);
       after={...before,goldLedger:[...before.goldLedger,...adjustments]};
-      result={adjustments,stats:planned.stats};
+      result={adjustments,stats:planned.stats,backupHash:repairBackup.rawHash};
+    } else if (kind==='restore-recalculation') {
+      const recovery=planGoldRepairRestore(before,repairBackup,work.backupHash,journal,actionId,now);
+      if (recovery.unchanged) return recovery;
+      ({after,result}=recovery);
     } else if (kind==='interest-rate') {
       const ratePercent=global.TaskPointsGoldSeasonInterest.readRate(work.rate);
       if (Number(before.goldEconomy?.interestRatePercent ?? 0)===ratePercent) return {unchanged:true,result:{ratePercent,unchanged:true}};
@@ -24429,19 +24461,31 @@
 
   function validSeasonMaintenance(work) {
     const uniqueIds=list=>Array.isArray(list) && list.every(id=>typeof id==='string' && id.length>0) && new Set(list).size===list.length;
-    return ['slate','series','regenerate','players','finalize'].includes(work?.kind) && Number.isFinite(taskDueDateMillis(work.day))
+    return ['slate','series','regenerate','players','finalize','rollover'].includes(work?.kind) && Number.isFinite(taskDueDateMillis(work.day))
       && (work.kind!=='players' || Boolean(work.gold))
       && (work.kind==='finalize' ? typeof work.finalization?.seasonId==='string' && Boolean(work.finalization.seasonId)
         && typeof work.finalization.payoutId==='string' && Boolean(work.finalization.payoutId)
         && typeof work.finalization.at==='string' && Number.isFinite(Date.parse(work.finalization.at)) : work.finalization===undefined)
-      && (work.gold===undefined || (['slate','players'].includes(work.kind) && uniqueIds(work.gold?.settledKeys) && uniqueIds(work.gold.transactionIds)));
+      && (work.kind==='rollover' ? typeof work.rollover?.at==='string' && Number.isFinite(Date.parse(work.rollover.at))
+        && typeof work.rollover.seasonId==='string' && Boolean(work.rollover.seasonId)
+        && (work.rollover.payoutId===null || typeof work.rollover.payoutId==='string') : work.rollover===undefined)
+      && (work.gold===undefined || (['slate','players','series'].includes(work.kind) && uniqueIds(work.gold?.settledKeys) && uniqueIds(work.gold.transactionIds)));
   }
 
-  function verifySeasonGold(before,after,day) {
+  function verifySeasonGold(before,after,day,kind) {
     const unverified=()=>Error('owned_season_gold_settlement_unverified');
     const previous=before.goldLedger, next=after.goldLedger;
     const {settledMatchupKeys:oldKeys,...oldEconomy}=before.goldEconomy || {};
     const {settledMatchupKeys:newKeys,...newEconomy}=after.goldEconomy || {};
+    let championships=[];
+    if (kind==='series') {
+      const old=oldEconomy.settledChampionKeys || [], current=newEconomy.settledChampionKeys || [];
+      if (!Array.isArray(old) || !Array.isArray(current) || new Set(current).size!==current.length
+        || stableJson(current.slice(0,old.length))!==stableJson(old)) throw unverified();
+      championships=current.slice(old.length);
+      delete oldEconomy.settledChampionKeys;
+      delete newEconomy.settledChampionKeys;
+    }
     if (!Array.isArray(previous) || !Array.isArray(next) || !Array.isArray(oldKeys) || !Array.isArray(newKeys)
       || stableJson(oldEconomy)!==stableJson(newEconomy) || stableJson(next.slice(0,previous.length))!==stableJson(previous)
       || stableJson(newKeys.slice(0,oldKeys.length))!==stableJson(oldKeys)) throw unverified();
@@ -24457,8 +24501,9 @@
       if (!key.startsWith('id:') || ids.has(key)) throw unverified();
       const id=key.slice(3), games=after.matchups.filter(row=>row.id===id);
       const game=games[0], outcome=game?.goldOutcome;
-      if (games.length!==1 || (game.dateKey || game.date)!==day || outcome?.settled!==true
-        || [game.playerAId,game.playerBId].includes('YOU') || !Number.isFinite(game.scoreA) || !Number.isFinite(game.scoreB)
+      const date=gameRowDay(game), you=[game?.playerAId,game?.playerBId].includes('YOU');
+      if (games.length!==1 || !date || (kind==='series' ? date>day || (you && date===day) : date!==day || you)
+        || outcome?.settled!==true || !Number.isFinite(game.scoreA) || !Number.isFinite(game.scoreB)
         || previous.some(row=>row.matchupId===id || row.matchupId===key)) throw unverified();
       const payout=appended.filter(row=>row.matchupId===id);
       const winner=game.scoreA===game.scoreB ? '' : game.scoreA>game.scoreB ? game.playerAId : game.playerBId;
@@ -24470,8 +24515,15 @@
       const amounts=expected.filter(([, ,amount])=>amount!==0);
       if ((!winner && amounts.length) || payout.length!==amounts.length
         || amounts.some(([type,player,amount])=>payout.filter(row=>row.type===type && row.playerId===player
-          && row.amount===amount && row.dateKey===day).length!==1)) throw unverified();
+          && row.amount===amount && row.dateKey===date).length!==1)) throw unverified();
       for (const row of payout) visited.add(row.id);
+    }
+    for (const seasonId of championships) {
+      const seasons=[after.currentSeason,...(after.seasonHistory || [])].filter(row=>row?.id===seasonId);
+      if (seasons.length!==1 || previous.some(row=>row.type==='champion_bonus' && row.seasonId===seasonId)) throw unverified();
+      const id=verifyChampionshipPayout(after,seasons[0]);
+      if (!appended.some(row=>row.id===id)) throw unverified();
+      visited.add(id);
     }
     if (visited.size!==appended.length) throw unverified();
     return {settledKeys,transactionIds:appended.map(row=>row.id)};
@@ -24481,6 +24533,7 @@
     const page=global.location.pathname.split('/').at(-1);
     if (kind==='players') return core.allowsIsolatedPlayersSimulationPage()
       || (resume && page==='index.html' && core.allowsIsolatedSeasonMaintenancePage() && core.usesIsolatedGoldCollection());
+    if (kind==='rollover') return page==='index.html' && core.allowsIsolatedSeasonMaintenancePage() && core.usesIsolatedGoldCollection();
     return core.allowsIsolatedSeasonMaintenancePage() && (kind==='slate' ? page==='index.html'
       : kind==='series' ? page==='tournament.html' : page==='season.html'
         && (kind==='regenerate' || kind==='finalize' && core.usesIsolatedGoldCollection()));
@@ -24541,7 +24594,72 @@
     return {after,season:{kind:'finalize',day,finalization:{seasonId,payoutId,at}}};
   }
 
+  function verifySeasonRollover(before,after,day,proof) {
+    const api=global.TaskPointsSeasonThreeTournamentRollover;
+    const original=before.currentSeason, installed=after.currentSeason;
+    const archived=original && !api.isSeasonThree(original);
+    const fields=['currentSeason','latestSeasonId','seasonHistory'];
+    const unchanged=state=>Object.fromEntries(Object.entries(state).filter(([key])=>!fields.includes(key)));
+    if (stableJson(unchanged(before))!==stableJson(unchanged(after)) || installed?.id!==api.SEASON_ID
+      || proof.seasonId!==installed.id || after.latestSeasonId!==installed.id || installed.status!=='locked'
+      || installed.meta?.season3AutoRolloverDateKey!==day || installed.seeds?.length!==api.ENTRANT_COUNT
+      || new Set(installed.seeds.map(row=>row.playerId)).size!==api.ENTRANT_COUNT
+      || (before.seasonHistory || []).some(row=>api.isSeasonThree(row)))
+      throw Error('Season rollover record needs review.');
+    const history=after.seasonHistory || [], oldHistory=before.seasonHistory || [];
+    const archive=history.at(-1);
+    if (archived ? history.length!==oldHistory.length+1 || oldHistory.some(row=>row.id===original.id)
+      || archive?.id!==original.id || archive.status!=='finalized' || archive.archivedAtISO!==proof.at
+      || verifyChampionshipPayout(before,original)!==proof.payoutId || verifyChampionshipPayout(after,archive)!==proof.payoutId
+      || stableJson(history.slice(0,-1))!==stableJson(oldHistory)
+      : proof.payoutId!==null || stableJson(history)!==stableJson(oldHistory))
+      throw Error('Season rollover archive needs review.');
+  }
+
+  async function planSeasonRollover(before,{day,at},journal) {
+    const api=global.TaskPointsSeasonThreeTournamentRollover;
+    if (!api || day!==core.todayKey()) throw Error('Season rollover source needs review.');
+    if (day<api.TOURNAMENT_START || day>api.TOURNAMENT_END) return {unchanged:true};
+    const result=await core.runWithVerifiedTaskScoring(()=>api.ensureSeasonThreeTournamentRollover(clone(before),{
+      effectiveDateKey:day,nowISO:at,archiveNowISO:at,materialize:false
+    }));
+    if (!result?.ok) throw Error('Season rollover paused. '+(result?.error || 'Verified qualifying standings are unavailable.'));
+    if (!result.changed) return {unchanged:true};
+    verifySavedSeasonSchedule(before,before,day,true);
+    const history=before.seasonHistory || [];
+    const archived=result.archivedPriorSeason;
+    const exactJson=value=>JSON.parse(JSON.stringify(value));
+    const rollover={seasonId:result.season.id,at,payoutId:archived ? verifyChampionshipPayout(before,before.currentSeason) : null};
+    const after={...before,currentSeason:exactJson(result.season),latestSeasonId:result.season.id,
+      seasonHistory:archived ? [...history,exactJson(archived)] : history};
+    verifySeasonRollover(before,after,day,rollover);
+    assertLinkedMatchupSettlements(after,journal);
+    return {after,season:{kind:'rollover',day,rollover}};
+  }
+
   const gameRowDay=row=>row?.dateKey || row?.date || (row?.dateISO ? core.dateKey(row.dateISO) : '');
+  function verifySavedSeasonSchedule(before,after,day,includeToday) {
+    const actual=after.matchups || [];
+    const checked=new Set();
+    for (const scheduled of before.schedule || []) {
+      const date=gameRowDay(scheduled);
+      if (!date || date>day || (date===day && !includeToday) || scheduled.seasonMatchupControl!==true) continue;
+      if (!Array.isArray(scheduled.matchups)) throw Error('Saved Season schedule needs review for '+date+'.');
+      for (const row of scheduled.matchups) {
+        const id=row?.id || row?.matchupId;
+        if (row?.seasonId!==before.currentSeason?.id) continue;
+        const games=actual.filter(game=>gameRowDay(game)===date && (game.id || game.matchupId)===id);
+        const game=games[0];
+        if (checked.has(id) || !id || games.length!==1 || game.playerAId!==row.playerAId || game.playerBId!==row.playerBId
+          || game.seasonId!==row.seasonId || game.seriesId!==row.seriesId
+          || !Number.isFinite(game.scoreA ?? game.playerAScore) || !Number.isFinite(game.scoreB ?? game.playerBScore))
+          throw Error('Saved Season fixtures for '+date+' need review before starting another slate. Fixture '+String(id || '(unidentified)')
+            +(games.length!==1 ? ' has '+games.length+' matching results.' : ' has conflicting players or unfinished scores.'));
+        checked.add(id);
+      }
+    }
+  }
+
   function verifyPlayersDailySlate(state,day) {
     const refuse=()=>{throw Error('Players schedule or recorded scores need review.');};
     if (![state?.schedule,state?.matchups,state?.gameHistory,state?.players,state?.goldEconomy?.settledMatchupKeys].every(Array.isArray)) refuse();
@@ -24610,19 +24728,26 @@
       || work.day!==core.todayKey()) throw Error('owned_season_source_unverified');
     const {kind,day}=work;
     const linkedGold=kind==='slate' && core.usesIsolatedGoldCollection();
+    if (linkedGold) {
+      if (new Date().getHours()<5) throw Error('The Season slate opens at 5 AM local time.');
+      verifySavedSeasonSchedule(before,before,day,false);
+    }
     const interest=global.TaskPointsGoldSeasonInterest;
     const interestKey=linkedGold && interest?.seasonStartOn(new Date());
     if (linkedGold && (before.goldEconomy?.version!==1
       || (interestKey && !interest.existingDecision(before.goldEconomy,interestKey))))
       throw Error('owned_season_gold_opening_balance_unverified');
     const roundId=core.getCurrentSeasonRoundIdForDate(day,before.currentSeason);
-    if (!roundId && kind!=='regenerate') return {unchanged:true};
+    if (!roundId && kind==='slate') {
+      if (linkedGold) verifySavedSeasonSchedule(before,before,day,true);
+      return {unchanged:true};
+    }
     const projection=await core.runWithVerifiedTaskScoring(()=>{
       const candidate=clone(before);
       const at=day+'T12:00:00.000Z';
       if (linkedGold) return global.TaskPointsGreedGoldEconomy.projectLinkedSeason(candidate,day,{nowISO:at,roundId});
       if (kind==='slate') return core.materializeSeasonSlateMatchupsForDate(candidate,day,{nowISO:at,roundId});
-      if (kind==='series') return core.projectTournamentSeason(candidate,day,at,{roundId});
+      if (kind==='series') return core.projectTournamentSeason(candidate,day,at,{roundId,catchUpRecordedOnly:!roundId});
       const slate=core.buildSeasonDailySlate(candidate,day,{nowISO:at,roundId});
       const matchups=core.replaceTodaySeasonMatchups(candidate,day,slate);
       // The administrative control may replace unplayed pairings. A confirmed
@@ -24631,13 +24756,17 @@
       if (recorded.some(row=>!matchups.some(next=>stableJson(row)===stableJson(next)))) throw Error('owned_season_recorded_result_conflict');
       return {...slate,changed:slate.ok,state:{...candidate,currentSeason:slate.updatedSeason || candidate.currentSeason,matchups}};
     });
-    if (!projection?.state || projection.errors?.length
-      || projection.warnings?.some(message=>/advancement repair pending|manual admin repair/i.test(message)))
-      throw Error('owned_season_projection_unverified');
+    const advancementWarning=projection?.warnings?.find(message=>/advancement repair pending|manual admin repair/i.test(message));
+    if (!projection?.state || projection.errors?.length || advancementWarning)
+      throw Error('owned_season_projection_unverified'+(projection?.errors?.[0] || advancementWarning
+        ? ': '+(projection?.errors?.[0] || advancementWarning) : ''));
     const keys=kind==='slate' ? ['currentSeason','latestSeasonId','matchups','schedule','gameHistory','opponentDripSchedules']
       : kind==='series' ? ['currentSeason','latestSeasonId','matchups','seasonHistory'] : ['currentSeason','matchups'];
-    const after=clone(before);
-    if (projection.changed) for (const key of keys) if (Object.hasOwn(projection.state,key)) after[key]=projection.state[key];
+    let after=clone(before);
+    if (projection.changed) for (const key of keys) if (Object.hasOwn(projection.state,key)) {
+      // Bracket repair adds optional display fields to reconstructed records.
+      after[key]=kind==='series' ? JSON.parse(JSON.stringify(projection.state[key])) : projection.state[key];
+    }
     core.assertRecordedNpcHistoryPreserved(before,after);
     assertLinkedMatchupSettlements(after,journal);
     if (kind==='slate') {
@@ -24672,8 +24801,17 @@
           throw Error('owned_season_unrelated_history_changed');
       }
     }
-    const gold=linkedGold ? verifySeasonGold(before,projection.state,day) : undefined;
-    if (gold) Object.assign(after,core.gameGoldProjection(projection.state));
+    const seriesGold=kind==='series' && core.usesIsolatedGoldCollection();
+    if (seriesGold && after.goldEconomy?.version===1) {
+      after=await planGoldSettlement(after,new Date());
+      if (after.currentSeason?.status==='champion_crowned'
+        && before.currentSeason?.status!=='champion_crowned') verifyChampionshipPayout(after,after.currentSeason);
+    }
+    const gold=linkedGold ? verifySeasonGold(before,projection.state,day)
+      : seriesGold && stableJson(core.gameGoldProjection(before))!==stableJson(core.gameGoldProjection(after))
+        ? verifySeasonGold(before,after,day,'series') : undefined;
+    if (linkedGold) Object.assign(after,core.gameGoldProjection(projection.state));
+    if (linkedGold) verifySavedSeasonSchedule(before,after,day,true);
     return {after,season:{kind,day,...(gold ? {gold} : {})},unchanged:stableJson(after)===stableJson(before)};
   }
 
@@ -25059,7 +25197,7 @@
         rollbackLegacyState();
         const sidecars=sidecarsFor(fixture);
         assertNotesDraftsSettled(fixture);
-        let verifiedSidecars;
+        let verifiedSidecars,repairBackup;
         if (gold?.kind==='recalculate') {
           // Keep the native repair slot unchanged if the current ledger has
           // lost its verified owner or its linked settlement evidence.
@@ -25068,6 +25206,9 @@
           if (!await core.createVerifiedGoldRepairBackup(gold.confirmed?.raw))
             throw Error('Verified Gold recovery snapshot could not be created.');
         }
+        if (gold && ['recalculate','restore-recalculation'].includes(gold.kind))
+          repairBackup=await core.readVerifiedGoldRepairBackup();
+        if (gold?.kind==='recalculate' && !repairBackup) throw Error('Verified Gold recovery snapshot is unreadable.');
         const before={entries:fullProfileEntries(),databases:await captureRollbackDatabases(), authority:{
           meta,rows:prior.rows,journal:prior.journal,completions:prior.completionRows}};
         Object.assign(before,verifiedSidecars ?? await inspectOwnedSidecars(db,fixture,prior));
@@ -25089,8 +25230,9 @@
             verifySidecarArchive(OWNED_ROSTER,before.gameRoster,fixture,prior,readSidecarRaw(OWNED_ROSTER,entries)),scheduleRoster)
             : season ? season.kind==='players' ? await planPlayersSimulation(original,season,prior.journal,scheduleRoster)
               : season.kind==='finalize' ? planSeasonFinalization(original,season,prior.journal)
+                : season.kind==='rollover' ? await planSeasonRollover(original,season,prior.journal)
                 : await planSeasonMaintenance(original,season,prior.journal)
-              : gold ? await planGoldTransition(original,gold,entries.get(core.STORAGE_KEY),prior.journal) : null;
+              : gold ? await planGoldTransition(original,gold,entries.get(core.STORAGE_KEY),prior.journal,repairBackup) : null;
         if (planned?.unchanged) return gold ? {unchanged:true,...planned.result} : null;
         if (planned) {
           if (correction && planned.settlement.day>=core.todayKey()) throw Error('matchup_settlement_requires_historical_date');
@@ -25211,7 +25353,7 @@
     const pending=await readIsolatedFullProfileRecovery('season');
     if (pending) return resumeIsolatedFullProfileRecovery(pending,true);
     const id=await stageIsolatedFullProfileRecovery(GAME_SEASON_MAINTENANCE,undefined,undefined,
-      {kind,day,actionId:global.crypto.randomUUID(),...(kind==='players' || kind==='finalize' ? {at:nowIso()} : {}),
+      {kind,day,actionId:global.crypto.randomUUID(),...(['players','finalize','rollover'].includes(kind) ? {at:nowIso()} : {}),
         ...(kind==='finalize' ? {seasonId:detail?.seasonId,expected:detail?.expected} : {})},kind==='players' ? detail : undefined);
     return id ? resumeIsolatedFullProfileRecovery(id,true) : {unchanged:true};
   }
@@ -25356,7 +25498,7 @@
         if (intent.profile.season?.gold) {
           const decode=entries=>core.parseTaskPointsStorageJson(new Map(entries).get(core.STORAGE_KEY),null);
           if (fixture.goldCollection!==true || fixture.gameSeasonWriters!==true
-            || stableJson(verifySeasonGold(decode(before.entries),decode(after.entries),intent.profile.season.day))!==stableJson(intent.profile.season.gold))
+            || stableJson(verifySeasonGold(decode(before.entries),decode(after.entries),intent.profile.season.day,intent.profile.season.kind))!==stableJson(intent.profile.season.gold))
             throw Error('owned_season_gold_receipt_unverified');
           if (intent.profile.season.kind==='players') verifyPlayersDailySlate(decode(after.entries),intent.profile.season.day);
         }
@@ -25368,6 +25510,13 @@
           if (fixture.goldCollection!==true || fixture.gameSeasonWriters!==true
             || stableJson(verified.season)!==stableJson(proof) || stableJson(verified.after)!==stableJson(decode(after.entries)))
             throw Error('owned_season_archive_receipt_unverified');
+        }
+        if (intent.profile.season?.rollover) {
+          const proof=intent.profile.season;
+          const decode=entries=>core.parseTaskPointsStorageJson(new Map(entries).get(core.STORAGE_KEY),null);
+          if (fixture.goldCollection!==true || fixture.gameSeasonWriters!==true)
+            throw Error('Season rollover ownership needs review.');
+          verifySeasonRollover(decode(before.entries),decode(after.entries),proof.day,proof.rollover);
         }
         if (intent.profile.gold) {
           const proof=intent.profile.gold;
@@ -25385,6 +25534,13 @@
             || (proof.kind==='interest-rate' && (appended.length || next.goldEconomy.interestRatePercent!==proof.result.ratePercent))
             || (proof.kind==='interest-decision' && stableJson(next.goldEconomy.seasonInterestDecisions?.at(-1))!==stableJson(proof.result)))
             throw Error('owned_gold_plan_unverified');
+          if (proof.kind==='restore-recalculation') {
+            const read=entries=>core.parseTaskPointsStorageJson(new Map(entries).get(core.STORAGE_KEY),null);
+            const recovery=planGoldRepairRestore(read(before.entries),await core.readVerifiedGoldRepairBackup(),
+              proof.result.backupHash,before.authority.journal,actionId,new Date(completionInstant(evidence.gameChange.at)));
+            if (stableJson(recovery.result)!==stableJson(proof.result) || stableJson(recovery.after)!==stableJson(read(after.entries)))
+              throw Error('Gold recovery readback did not match the verified restoration.');
+          }
         }
         const linked=intent.profile.settlement;
         if (linked) {

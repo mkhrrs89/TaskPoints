@@ -312,11 +312,36 @@
     const doc=global.document;
     const previewBtn=doc?.getElementById?.('goldRecalcPreviewButton');
     const saveBtn=doc?.getElementById?.('goldRecalcApplyButton');
+    const restoreBtn=doc?.getElementById?.('goldRecalcRestoreBackupButton');
     const results=doc?.getElementById?.('goldRecalcResults');
     const status=doc?.getElementById?.('goldRecalcStatus');
     if(!previewBtn||!saveBtn||!results||!status)return;
     let shown=null;
     const notice=(text,error=false)=>{status.textContent=text;status.classList.toggle('gold-manual-error',error);};
+    if (restoreBtn && global.TaskPointsCore?.allowsIsolatedGoldRecoveryPage?.()) {
+      restoreBtn.hidden=false;
+      restoreBtn.addEventListener('click',async()=>{
+        if (restoreBtn.disabled || preparing || saving) return;
+        restoreBtn.disabled=true;
+        try {
+          const core=global.TaskPointsCore, runtime=global.TaskPointsStateRuntimeV2;
+          const backup=await core.readVerifiedGoldRepairBackup();
+          if (!backup) throw Error('No verified pre-recalculation Gold backup is available.');
+          const raw=global.localStorage.getItem(core.STORAGE_KEY);
+          if (!global.confirm?.('Restore wallet balances from the verified pre-recalculation backup? All ledger entries will be kept.')) return;
+          const result=await runtime.commitIsolatedGold({kind:'restore-recalculation',backupHash:backup.rawHash,confirmed:{raw}});
+          if (result.alreadyRestored) {
+            notice('These Gold balances were already restored.');
+            return;
+          }
+          if (!result.confirmedDurable) throw Error('Gold restoration is still waiting for verification.');
+          shown=null;saveBtn.disabled=true;results.replaceChildren();
+          notice('Verified: Gold balances restored; original transactions preserved.');
+          global.dispatchEvent?.(new CustomEvent('taskpoints:gold-manual-adjusted',{detail:{state:result.state,source:'gold-recalculation-restore'}}));
+        } catch(e) {notice(e?.message||String(e),true);}
+        finally {restoreBtn.disabled=false;}
+      });
+    }
     previewBtn.addEventListener('click',()=>{
       shown=null;saveBtn.disabled=true;results.replaceChildren();
       try{

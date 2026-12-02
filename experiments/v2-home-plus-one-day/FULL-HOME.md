@@ -1627,7 +1627,7 @@ final run, and the next-day test also passed three focused runs. The
 timeout causes remain unconfirmed. Both Node revisions recorded **3,166
 passes**, the same **19 failures** by test name, and **one TODO**.
 
-#### Remaining M06/M07 work in dependency order
+#### Work deferred at that checkpoint
 
 1. Qualify persisted future **Season-controlled** schedules and their
    handoff into the playable slate. The regular Players schedule is covered.
@@ -1645,3 +1645,54 @@ passes**, the same **19 failures** by test name, and **one TODO**.
 Detached manual Gold edits and Gold display qualification are tracked
 separately. Production iPhone handoff, old-client retirement and cutover
 qualification remain open.
+
+### Saved Season fixtures, rollover and Gold recovery
+
+- [x] Schedule shows saved linked fixtures. Home admits them on their
+  local play date from 5 AM and verifies that the same fixture IDs and
+  players produced recorded scores. The December 1 case covers delayed
+  startup, quota failure, restart, and exact replay. Schedule withholds
+  results while recovery is pending. An ordinary snapshot save can still
+  save unrelated data, with the verified fixture list preserved.
+- [x] Home's automatic September-to-October Season 3 rollover retains
+  the existing 60-seed format and all 12 Play-In series. The linked
+  receipt binds the archived Finals to its original verified championship
+  payout. Previous archives, players, matchups, and wallet balances
+  survive a quota-interrupted rollover and Chromium restart.
+- [x] Tournament startup advances a recorded two-game Play-In winner
+  into the next round. Home plays that fixture on its round date and
+  settles it once. Tournament also catches up a recorded multi-game
+  Finals after the play window closes. The Finals receipt binds the
+  bracket result, both original matchup payouts, and championship award.
+  Restart, a sealed native rolling restore, detached V1 rollback, and
+  signed readmission preserve the same series and ledger.
+- [x] The Gold Ledger control verifies the native pre-repair snapshot's
+  hash against the original recalculation receipt. It restores eligible
+  wallet balances with linked compensating entries. Original Gold rows
+  and matchup history remain available. Quota interruption, restart,
+  repeated restore, and refusal after a later ledger transaction are
+  covered. Older snapshots without matching receipts remain review copies.
+
+The final Chromium run passed **43/43** scoped cases. The exact starting
+commit `06260ab8` passed **37/38** in the baseline rerun. Its final YOU
+settlement case hit a recovery hold in the broad run and passed the
+focused rerun. Two existing candidate tests initially invoked a new
+slate before 5 AM and passed after their clocks were corrected. The
+rollover quota case hit one earlier source-change hold and passed the
+final run. Both Node revisions passed **3,166** tests, with the same
+**19 failures** by name and **one TODO**.
+
+Remaining synthetic qualification covers projecting and persisting future
+fixtures through contested roster and bracket changes, skipped dates with
+no recorded results, special Season 2 Play-In repair and manual bracket
+administration, ambiguous or settled-bracket corrections, and restoration
+when newer Game or Gold activity depends on the repaired balances.
+An admitted slate also needs a verified writer for changes to the
+provisional YOU score when Task points change later that day. Legacy
+snapshots leave the saved matchup intact, and settlement refuses a
+saved score that disagrees with the verified daily total. A
+skipped saved fixture with no recorded result stays intact and puts new
+slates on review hold. Reconstructing its result would require verified
+historical scoring inputs and the original Gold settlement order. M06 and
+M07 remain Working. M08 begins after the remaining synthetic acceptance
+requirements are satisfied.

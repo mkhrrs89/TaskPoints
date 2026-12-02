@@ -1067,6 +1067,7 @@ Nothing visible on the page is built here. === -->
        <!-- MIDDLE: DIFF -->
           <div class="scoreboard-diff text-center">
             <div id="homeMatchupTypeLabel" class="home-matchup-type-label" hidden></div>
+            <p id="homeSeasonRecoveryStatus" role="status" hidden></p>
             <div class="muted text-[11px] uppercase tracking-wide">The Diff</div>
             <div id="matchupDiffValue" class="scoreboard-diff-value">—</div>
             <div id="matchupHeadToHeadRecord" class="matchupHeadToHeadRecord">H2H: —</div>
@@ -4676,6 +4677,7 @@ function hasRecordedMatchupScore(matchup) {
 }
 
 function ensureUpcomingSchedule(days = 7){
+  if (window.TaskPointsCore?.usesIsolatedSeasonWriters?.() && window.TaskPointsCore?.usesIsolatedGoldCollection?.()) return false;
   const today = new Date();
   today.setHours(0,0,0,0);
   const todayKey = dateKey(today);
@@ -5520,8 +5522,8 @@ async function runHomeGoldMaintenance() {
     refreshHomeMatchupAfterSimulation();
   }
 }
-function runHomeSeasonMaintenance(day) {
-  if (!verifiedHomeSeasonRun) verifiedHomeSeasonRun=TaskPointsStateRuntimeV2.runIsolatedSeasonMaintenance('slate',day)
+function runHomeSeasonMaintenance(day,kind='slate') {
+  if (!verifiedHomeSeasonRun) verifiedHomeSeasonRun=TaskPointsStateRuntimeV2.runIsolatedSeasonMaintenance(kind,day)
     .then(result=>{
       if (result.confirmedDurable) {
         storageCache.raw=null;
@@ -5532,7 +5534,13 @@ function runHomeSeasonMaintenance(day) {
         refreshHomeMatchupAfterSimulation();
         markHomeLifecycleBaseline();
       }
+      $('homeSeasonRecoveryStatus').hidden=true;
       return result;
+    }).catch(error=>{
+      const status=$('homeSeasonRecoveryStatus');
+      status.textContent='Season simulation paused. '+error.message;
+      status.hidden=false;
+      throw error;
     }).finally(()=>{verifiedHomeSeasonRun=null;});
   return verifiedHomeSeasonRun;
 }
@@ -5599,14 +5607,22 @@ function scheduleHomeDailySimulationAfterReveal() {
             state = normalizeState(load());
             markCompletionsDirty();
           }
-          if (ownsGold) {
-            await runHomeGoldMaintenance();
-            if (!state.players?.length || homeDailyMatchupsReady(dayKey)) return;
+          if (ownsGold) await runHomeGoldMaintenance();
+          const rollover=window.TaskPointsSeasonThreeTournamentRollover;
+          if (linkedSeason && rollover && dayKey>=rollover.TOURNAMENT_START && dayKey<=rollover.TOURNAMENT_END) {
+            await runHomeSeasonMaintenance(dayKey,'rollover');
           }
           if (window.TaskPointsCore?.usesIsolatedSeasonWriters?.()
             && ['locked','active'].includes(String(state.currentSeason?.status || ''))) {
             await runHomeSeasonMaintenance(dayKey);
             if (ownsGold) await runHomeGoldMaintenance();
+            return;
+          }
+          if (ownsGold && (!state.players?.length || homeDailyMatchupsReady(dayKey))) return;
+          if (linkedSeason) {
+            const status=$('homeSeasonRecoveryStatus');
+            status.textContent='Open Players to simulate the regular slate.';
+            status.hidden=false;
             return;
           }
           const runSimulation = () => {
@@ -7186,6 +7202,9 @@ function scheduleHomeSeasonMaterializationAfterFirstPaint(todayKeyStr = getGameD
 
   const run = () => {
     if (window.TaskPointsCore?.usesIsolatedSeasonWriters?.()) {
+      // The linked Home coordinator settles opening balances and resumes an
+      // earlier receipt before a new slate can be planned.
+      if (window.TaskPointsCore?.usesIsolatedGoldCollection?.()) return;
       runHomeSeasonMaintenance(safeDateKey).then(()=>{
         rememberHomeSeasonMaterializationFingerprint(getHomeSeasonMaterializationFingerprint(safeDateKey));
       }).catch(error=>console.warn('Verified Season slate remains pending.',error));

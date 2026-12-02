@@ -265,6 +265,9 @@
 
   function runAutomaticRecovery(options = {}) {
     if (!core?.loadAppState || !core?.saveStateSnapshot) return null;
+    if (core.usesIsolatedSeasonWriters?.()) {
+      return {ok:false,changed:false,reason:'historical_play_in_requires_verified_recovery'};
+    }
     const now = options.now instanceof Date ? options.now : new Date();
     const effectiveDateKey = options.effectiveDateKey
       || (typeof core.dateKey === 'function' ? core.dateKey(now) : now.toISOString().slice(0, 10));
