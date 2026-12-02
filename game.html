@@ -1027,6 +1027,12 @@ textarea{
 
 <div class="mb-6">
 
+<section id="ownedPlayersSimulation" class="card mb-6" hidden>
+  <button id="simulatePlayersToday" type="button" class="btn btn-teal btn-toolbar">Simulate today’s matchups</button>
+  <p id="playersSimulationStatus" role="status" aria-live="polite"></p>
+  <div id="simResults"></div>
+</section>
+
 <!-- Create player -->
 <section class="card mb-6">
   <button
@@ -1321,6 +1327,7 @@ textarea{
   </div>
 
 <script src="/scoring_core.js"></script>
+<script src="/gold_season_interest.js?v=20261111-season-interest-1"></script>
 <script src="player_profile.js?v=20261106-player-journal-1"></script>
 <script>
 const STORAGE_KEY = "taskpoints_v1";
@@ -2190,14 +2197,14 @@ cropZoomEl.max = String(Math.round(minScale * 150)); // caps at 150% of minScale
     }
 
 // Compatibility wrapper. Final NPC scoring is centralized in scoring_core.js.
-function simulateAiScoreForPlayer(player, todayKey, context = {}){
+function simulateAiScoreForPlayer(player, todayKey, context = {}, source = state){
   if (typeof TaskPointsCore?.simulateAiScoreForPlayerCore !== "function") {
     console.error("simulateAiScoreForPlayerCore is missing. Check scoring_core.js script order.");
     return 0;
   }
   return TaskPointsCore.simulateAiScoreForPlayerCore(player, todayKey, {
     context,
-    state
+    state: source
   });
 }
 
@@ -2283,10 +2290,10 @@ function generateOpponentDripSchedule(dateKeyStr, playerId, totalPoints){
   return TaskPointsCore.generateOpponentDripScheduleCore(totalPoints, dateKeyStr, { playerId });
 }
 
-function ensureOpponentDripSchedule(dateKeyStr, playerId, totalPoints){
+function ensureOpponentDripSchedule(dateKeyStr, playerId, totalPoints, source = state){
   if (!dateKeyStr || !playerId) return null;
 
-  const list = Array.isArray(state.opponentDripSchedules) ? state.opponentDripSchedules : [];
+  const list = Array.isArray(source.opponentDripSchedules) ? source.opponentDripSchedules : [];
   const totalRounded = Math.max(0, Math.round((Number(totalPoints) || 0) * 10) / 10);
   const existingIdx = list.findIndex(s => s && s.date === dateKeyStr && s.playerId === playerId);
 
@@ -2301,35 +2308,35 @@ function ensureOpponentDripSchedule(dateKeyStr, playerId, totalPoints){
   const updated = list.filter(s => !(s && s.date === dateKeyStr && s.playerId === playerId));
   updated.push(next);
 
-  state.opponentDripSchedules = updated;
-  if (window.TaskPointsCore?.cleanupOpponentDripSchedules) {
-    state = TaskPointsCore.cleanupOpponentDripSchedules(state);
-  }
-  state = saveState(state);
+  source.opponentDripSchedules = updated;
+  const cleaned = window.TaskPointsCore?.cleanupOpponentDripSchedules?.(source) || source;
+  if (source === state) state = saveState(cleaned);
+  else source.opponentDripSchedules = cleaned.opponentDripSchedules;
   return next;
 }
 
 
 function simulateToday() {
+  if (window.TaskPointsCore?.allowsIsolatedPlayersSimulationPage?.()) return runPlayersSimulation();
   if (window.TaskPointsCore?.usesIsolatedTaskScoring?.())
     return TaskPointsCore.runWithVerifiedTaskScoring(simulateTodayVerified);
   return simulateTodayVerified();
 }
 
-function simulateTodayVerified() {
-  const todayKey = getGameDayKey(new Date());
+function projectPlayersSimulation(working, todayKey, legacy = false) {
 
-  state.gameHistory = state.gameHistory || [];
-  state.matchups    = state.matchups    || [];
-  state.schedule    = state.schedule    || [];
+  working.gameHistory = working.gameHistory || [];
+  working.matchups    = working.matchups    || [];
+  working.schedule    = working.schedule    || [];
 
-  ensureUpcomingSchedule();
+  ensureUpcomingSchedule(7,null,false,working);
+  if (legacy) working=state;
 
   // Remove any existing scores + matchups for today so re-running is clean
-  state.gameHistory = state.gameHistory.filter(g => g.date !== todayKey);
-  state.matchups    = state.matchups.filter(m => m.date !== todayKey);
+  working.gameHistory = working.gameHistory.filter(g => g.date !== todayKey);
+  working.matchups    = working.matchups.filter(m => m.date !== todayKey);
 
-  const todaysSchedule = state.schedule.find(d => d && d.date === todayKey);
+  const todaysSchedule = working.schedule.find(d => d && d.date === todayKey);
   const todaysPairs = todaysSchedule && Array.isArray(todaysSchedule.matchups)
     ? todaysSchedule.matchups
     : [];
@@ -2339,27 +2346,15 @@ function simulateTodayVerified() {
 
   const namesById = {};
   const playerMap = new Map();
-  (state.players || []).forEach(p => {
+  (working.players || []).forEach(p => {
     if (!p || !p.id) return;
     playerMap.set(p.id, p);
     namesById[p.id] = p.name || "Unnamed";
   });
-  const youName = getYouName();
+  const youName = getYouName(working);
   namesById["YOU"] = youName;
 
-  if (!todaysPairs.length) {
-    state = saveState(state);
-    const byeText = byeIds.length
-      ? byeIds.map(id => `${namesById[id] || 'Unknown'} has no matchup scheduled.`).join('<br>')
-      : 'No matchups scheduled for today.';
-
-    if ($('simResults')) $('simResults').innerHTML = `
-      <h3 class="font-semibold mb-1">Matchups for ${todayKey}</h3>
-      <div>${byeText}</div>
-    `;
-    renderPlayers();
-    return;
-  }
+  if (!todaysPairs.length) return {state:working,todaysMatchups:[],byeIds,namesById,youName};
 
   const participantIds = Array.from(new Set(
     todaysPairs.flatMap(m => [m.playerAId, m.playerBId])
@@ -2368,7 +2363,7 @@ function simulateTodayVerified() {
   const scoresById = {};
   const effectsById = {};
 
-  const youScore = computeTodayPoints();
+  const youScore = computeTodayPoints(working,todayKey);
   if (participantIds.includes('YOU') && !isNaN(youScore)) {
     scoresById['YOU'] = youScore;
   }
@@ -2392,11 +2387,12 @@ participantIds.forEach(id => {
     captureEffects(effects) {
       capturedEffects = effects || null;
     }
-  });
+  },working);
   scoresById[id] = score;
   effectsById[id] = capturedEffects;
-  ensureOpponentDripSchedule(todayKey, id, score);
-  state.gameHistory.push({
+  ensureOpponentDripSchedule(todayKey, id, score, working);
+  if (legacy) working=state;
+  working.gameHistory.push({
     id: makeId(),
     date: todayKey,
     playerId: id,
@@ -2423,11 +2419,18 @@ participantIds.forEach(id => {
       playerBEffects: effectsById[pair.playerBId] ?? null
     };
 
-    state.matchups.push(matchup);
+    working.matchups.push(matchup);
     todaysMatchups.push(matchup);
   });
 
-  if (window.TaskPointsCore?.syncSeasonResultsFromDailyMatchups) {
+  return {state:working,todaysMatchups,byeIds,namesById,youName};
+}
+
+function simulateTodayVerified() {
+  const todayKey = getGameDayKey(new Date());
+  const projected=projectPlayersSimulation(state,todayKey,true);
+  state=projected.state;
+  if (projected.todaysMatchups.length && window.TaskPointsCore?.syncSeasonResultsFromDailyMatchups) {
     const seasonSync = TaskPointsCore.syncSeasonResultsFromDailyMatchups(state, todayKey);
     if (seasonSync.changed) state = seasonSync.state;
     (seasonSync.warnings || []).forEach((warning) => console.warn('Season result sync warning:', warning));
@@ -2436,6 +2439,18 @@ participantIds.forEach(id => {
 
   state = saveState(state);
 
+  renderPlayersSimulation(todayKey,projected);
+}
+
+function renderPlayersSimulation(todayKey,{todaysMatchups,byeIds,namesById,youName}) {
+  const heading=`<h3 class="font-semibold mb-1">Matchups for ${escapeHtml(todayKey)}</h3>`;
+  const byeLines=byeIds.map(id=>`${namesById[id] || 'Unknown'} has no matchup scheduled.`);
+  if (!todaysMatchups.length) {
+    const byeText=byeLines.length ? byeLines.map(escapeHtml).join('<br>') : 'No matchups scheduled for today.';
+    if ($('simResults')) $('simResults').innerHTML = `${heading}<div>${byeText}</div>`;
+    renderPlayers();
+    return;
+  }
   const lines = todaysMatchups.map(m => {
     const aId = m.playerAId;
     const bId = m.playerBId;
@@ -2482,17 +2497,8 @@ participantIds.forEach(id => {
     }).filter(Boolean);
     return descriptions.length ? `${line} • ${descriptions.join(' · ')}` : line;
   });
-  const byeLines = byeIds.map(id => `${namesById[id] || 'Unknown'} has no matchup scheduled.`);
-  const combined = [...linesWithStreaks, ...byeLines];
-
-  const outHtml = combined.length
-    ? combined.map(l => `<div>• ${l}</div>`).join("")
-    : `<div>No matchups created.</div>`;
-
-  if ($('simResults')) $('simResults').innerHTML = `
-    <h3 class="font-semibold mb-1">Matchups for ${todayKey}</h3>
-    ${outHtml}
-  `;
+  const linesHtml=[...linesWithStreaks,...byeLines].map(line=>`<div>• ${escapeHtml(line)}</div>`).join('');
+  if ($('simResults')) $('simResults').innerHTML = `${heading}${linesHtml}`;
 
   renderPlayers();
 }
@@ -2782,18 +2788,15 @@ function refreshScheduleAfterRosterChange(){
   }
 }
 
-function computeTodayPoints() {
-  const today = new Date();
-  today.setHours(0,0,0,0);
-  const todayKey = dateKey(today);
+function computeTodayPoints(source = state, todayKey = getGameDayKey(new Date())) {
 
   if (window.TaskPointsCore && typeof TaskPointsCore.buildDaySnapshot === "function" && typeof TaskPointsCore.computeDayTotals === "function") {
-    const snapshot = TaskPointsCore.buildDaySnapshot(todayKey, state);
+    const snapshot = TaskPointsCore.buildDaySnapshot(todayKey, source);
     const totals = TaskPointsCore.computeDayTotals(snapshot);
     return Number((totals.total || 0).toFixed(1));
   }
 
-  const comps = Array.isArray(state.completions) ? state.completions : [];
+  const comps = Array.isArray(source.completions) ? source.completions : [];
   if (!comps.length) return 0;
 
   let total = 0;
@@ -2804,7 +2807,7 @@ function computeTodayPoints() {
     const dk = dateKey(c.completedAtISO);
     if (dk === todayKey) {
 const pts = window.TaskPointsCore?.pointsForCompletion
-  ? TaskPointsCore.pointsForCompletion(c, state)
+  ? TaskPointsCore.pointsForCompletion(c, source)
   : Number(c.points || 0);
 total += pts;
     }
@@ -4375,6 +4378,36 @@ if (playerSortSelect) {
 // Auto-sim once per day after 8am, then render
 renderPlayers(); // always render even if auto-sim dies
 window.TaskPointsCore?.watchIsolatedTaskDone?.(renderPlayers);
+
+async function runPlayersSimulation() {
+  const button=$('simulatePlayersToday'), status=$('playersSimulationStatus');
+  const runtime=window.TaskPointsStateRuntimeV2;
+  if (button.disabled) return;
+  button.disabled=true;
+  status.textContent='Verifying matchups and Gold…';
+  $('simResults').replaceChildren();
+  try {
+    const today=getGameDayKey(new Date());
+    const result=await runtime.runIsolatedSeasonMaintenance('players',today,projectPlayersSimulation);
+    invalidatePageStateCache();
+    state=loadState();
+    const day=result.receipt?.intent.profile.season.day || today;
+    const scheduled=state.schedule.find(row=>(row.dateKey || row.date)===day);
+    const namesById=Object.fromEntries(state.players.map(player=>[player.id,player.name]));
+    namesById.YOU=getYouName();
+    renderPlayersSimulation(day,{todaysMatchups:state.matchups.filter(row=>getMatchupDateKey(row)===day),
+      byeIds:scheduled?.byeIds || [],namesById,youName:namesById.YOU});
+    status.textContent=result.confirmedDurable ? 'Matchups and Gold verified.' : 'Today’s saved matchups are already verified.';
+  } catch (error) {
+    status.textContent='Simulation paused. '+error.message;
+  } finally {button.disabled=false;}
+}
+if (window.TaskPointsCore?.allowsIsolatedPlayersSimulationPage?.()) {
+  $('ownedPlayersSimulation').hidden=false;
+  $('simulatePlayersToday').addEventListener('click',simulateToday);
+  TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery('season').then(id=>{if(id) return runPlayersSimulation();})
+    .catch(error=>{$('playersSimulationStatus').textContent='Simulation recovery paused. '+error.message;});
+}
 
 
 // ----- View mode toggle (Card vs Gallery) -----

@@ -186,7 +186,12 @@
 
   function allowsIsolatedSeasonMaintenancePage() {
     return isolatedCompletionPage && usesIsolatedSeasonWriters()
-      && /\/(index|season|tournament)\.html$/.test(global.location.pathname);
+      && (/\/(index|season|tournament)\.html$/.test(global.location.pathname) || allowsIsolatedPlayersSimulationPage());
+  }
+
+  function allowsIsolatedPlayersSimulationPage() {
+    return isolatedCompletionPage && usesIsolatedSeasonWriters() && usesIsolatedGoldCollection()
+      && global.location.pathname.endsWith('/game.html');
   }
 
   const GOLD_FIELDS=['goldLedger','goldEconomy'];
@@ -3876,7 +3881,7 @@ const seasonGateOpen = directSeason
       .map((matchup) => ({ ...matchup }));
   }
 
-  function buildSeasonArchiveEntry(season, state = {}) {
+  function buildSeasonArchiveEntry(season, state = {}, options = {}) {
     const normalized = normalizeSeasonState(season);
     if (!normalized) return null;
     const summary = getChampionSummary(normalized, { ...(state || {}), currentSeason: normalized });
@@ -3884,7 +3889,7 @@ const seasonGateOpen = directSeason
     const placements = getSeasonFinalPlacements(normalized, { ...(state || {}), currentSeason: normalized });
     const seriesResults = getSeasonSeriesEntries(normalized).map(buildSeriesArchiveResult).filter(Boolean);
     const tournamentMatchupResults = collectTournamentMatchupResults(state || {}, normalized);
-    const nowISO = seasonNowISO({});
+    const nowISO = seasonNowISO(options);
     return normalizeSeasonState({
       ...normalized,
       status: 'finalized',
@@ -3914,7 +3919,7 @@ const seasonGateOpen = directSeason
     if (!options.force && !canFinalizeSeason(season, normalized, dateKeyStr)) {
       return { ok: false, error: 'finals_not_complete', state: normalized, archiveEntry: null };
     }
-    const archiveEntry = buildSeasonArchiveEntry(season, normalized);
+    const archiveEntry = buildSeasonArchiveEntry(season, normalized, options);
     if (!archiveEntry) return { ok: false, error: 'archive_failed', state: normalized, archiveEntry: null };
     const history = normalizeSeasonHistory(normalized.seasonHistory)
       .filter((entry) => entry.id !== archiveEntry.id)
@@ -12436,6 +12441,7 @@ return Number(cappedScore.toFixed(1));
     commitDetachedPlayerDeletion,
     usesIsolatedSeasonWriters,
     allowsIsolatedSeasonMaintenancePage,
+    allowsIsolatedPlayersSimulationPage,
     holdsVerifiedLiveRecoveryLease,
     adoptVerifiedLiveRecoveryGeneration,
     gameGoldProjection,

@@ -1538,12 +1538,11 @@ ledger reads paused until the effect and receipt have been verified.
 
 M07 is **Working**. Remaining synthetic requirements are finite.
 
-1. Qualify the rest of the automatic Game writer family, including the
-   standalone Players simulation, season rollover and bracket progression.
-   Extend the linked receipt to future scheduling and bracket-changing
-   payouts only when their original inputs and resulting history can be
-   verified. Reversing a decided championship or revising ambiguous
-   historical payouts stays held.
+1. Qualify future Season scheduling, automatic rollover and bracket
+   progression. Extend the linked receipt to bracket-changing payouts
+   only when their original inputs and resulting history can be verified.
+   Reversing a decided championship or revising ambiguous historical
+   payouts stays held.
 2. Verify the remaining wallet and historically scoped displays with real
    page tests. Home and Gold Ledger are covered. Standings and ranking
    scores retain their existing scope and historical margin rules.
@@ -1552,8 +1551,8 @@ M07 is **Working**. Remaining synthetic requirements are finite.
    verified Gold repair backup available through Emergency Recovery and
    qualify deliberate restoration separately.
 
-M02's outstanding recovery conditions and M06's future scheduling,
-simulation, rollover and bracket acceptance stay open. Physical iPhone
+M02's outstanding recovery conditions and M06's future Season scheduling,
+automatic rollover and bracket acceptance stay open. Physical iPhone
 handoff, old-client retirement and full-app production qualification are
 separate.
 
@@ -1596,8 +1595,53 @@ candidate had 3,166 Node passes, the same 19 baseline failures and one
 TODO. That includes eight maintenance and three adopted display checks.
 The official score stays at 8 of 23 checkpoints and 67/100 cutover readiness.
 
-Next Work priority is to qualify the actual standalone Players simulation
-using the linked Game–Gold boundary. Future scheduling, rollover and
-bracket payouts follow the original Game ordering rules. Deliberate Gold
-repair backup restoration needs verified provenance and protection against
-replaying a newer payout. Production qualification remains separate.
+### Players simulation and paid Season archives
+
+- [x] The disposable Players page runs its existing simulator through
+  the linked Game–Gold recovery transition. Ordinary Players startup
+  still has no simulation control. The Players algorithm calculates the
+  day's scores from opening wallets, then settles payouts in the existing
+  order. The next day's simulation uses the updated wallets. Home's
+  Season simulation retains its own per-game scoring and settlement order.
+  Current-day YOU games use verified Task scores and settle only when
+  the existing final-score rule permits.
+- [x] The Players run also persists the existing seven-day rolling
+  schedule and drip plans. It preserves out-of-window rows and refuses
+  to reroll recorded scores or start from unresolved earlier settlements.
+  Actual control tests exercise snapshot quota, receipt quota, competing
+  tabs, lost acknowledgment, Chromium restart and same-day replay.
+- [x] Detached V1 restore and signed readmission preserve the Players
+  games and exact ledger. A sealed native rolling checkpoint restores
+  the same games, transaction identities and wallet balances.
+- [x] Season's existing Finalize and archive control accepts a completed
+  Finals with a verified original championship payout. It records the
+  payout identity with the archive receipt, preserves the recorded result
+  and ledger, and resumes after receipt quota and Chromium restart.
+  Finalization refuses unpaid or contradictory evidence.
+
+The final Chromium run passed **38/38** scoped cases against **35/35** on
+the exact starting commit `9a46508a`. Earlier broad runs each recorded
+one timeout, first on the existing roster PID save and then on the new
+next-day Players simulation under parallel testing. Both passed on the
+final run, and the next-day test also passed three focused runs. The
+timeout causes remain unconfirmed. Both Node revisions recorded **3,166
+passes**, the same **19 failures** by test name, and **one TODO**.
+
+#### Remaining M06/M07 work in dependency order
+
+1. Qualify persisted future **Season-controlled** schedules and their
+   handoff into the playable slate. The regular Players schedule is covered.
+   Roster transitions still refuse to regenerate an active Season's future
+   schedule. The existing builder can update bracket state when projecting
+   a future day, so verify that boundary before allowing it to persist.
+2. Qualify automatic Season rollover and bracket advancement that changes
+   payouts. Manual archiving of a paid Finals is covered. Decided-bracket
+   reversals and ambiguous payouts remain held.
+3. Bind the pre-Gold-repair IndexedDB snapshot to the exact repair receipt
+   and owned generation before enabling deliberate restoration. Its
+   checksum verifies the backup bytes. Restoration also needs verified
+   lineage and must preserve intervening payouts and unrelated data.
+
+Detached manual Gold edits and Gold display qualification are tracked
+separately. Production iPhone handoff, old-client retirement and cutover
+qualification remain open.
