@@ -234,4 +234,36 @@ module.exports = function registerGoldDisplayReview(h) {
     assert.equal(await ledger.evaluate(()=>localStorage.getItem('taskpoints_recovery_write_lock_v1')),null);
   });
 
+  test('M07 review real detached manual Add Subtract Set retain exact Gold rows through signed readmission',async t=>{
+    const sourceProfile=await completionProfile(t);
+    const {context,ledger}=await ownedGoldPage(t,{profile:sourceProfile});
+    const original=(await goldProof(ledger)).payload;
+    const source=await openScoringPage(context,'settings.html');
+    await settleRollbackSourceMirror(source);
+    const frozen=await source.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));
+    const target=await completionProfile(t);
+    await configureContext(target.context);
+    const destination=await rollbackLoader(target.context);
+    assert.equal((await restoreCompletionCheckpoint(destination,frozen)).verified,true);
+    const legacy=await openScoringPage(target.context,'gold_ledger.html');
+    assert.equal(await legacy.evaluate(()=>TaskPointsStateRuntimeV2.usesDetachedManualGold()),true);
+    await useGoldAdjustment(legacy,'add','1.2','Detached credit');
+    await useGoldAdjustment(legacy,'subtract','0.7','Detached debit');
+    await useGoldAdjustment(legacy,'set','18.1','Detached set');
+    const after=await canonicalSnapshot(legacy);
+    assert.deepEqual(after.goldLedger.slice(0,original.goldLedger.length),original.goldLedger);
+    assert.deepEqual(after.goldLedger.slice(original.goldLedger.length).map(row=>[row.amount,row.balanceAfter]),[[1.2,14.2],[-0.7,13.5],[4.6,18.1]]);
+    assert.deepEqual(after.goldEconomy,original.goldEconomy);
+    await legacy.close();
+    const reopened=await rollbackLoader(await target.restart());
+    const code=await reopened.evaluate(checkpoint=>TaskPointsStateRuntimeV2.getIsolatedCollectionDestination(checkpoint),frozen);
+    const grant=await source.evaluate(code=>TaskPointsStateRuntimeV2.authorizeIsolatedCollectionDestination(code),code);
+    const result=await reopened.evaluate(([checkpoint,grant])=>TaskPointsStateRuntimeV2.readmitIsolatedDetachedCollection(checkpoint,grant),[frozen,grant]);
+    assert.equal(result.confirmedDurable,true);
+    assert.deepEqual(result.receipt.intent.handoff.goldEdits.map(event=>event.entry),after.goldLedger.slice(original.goldLedger.length));
+    const verified=await openScoringPage(await target.restart(),'gold_ledger.html');
+    assert.equal(await verified.evaluate(()=>window.taskPointsGoldLedgerReady),true);
+    assert.deepEqual((await goldProof(verified)).payload,{goldLedger:after.goldLedger,goldEconomy:after.goldEconomy});
+  });
+
 };

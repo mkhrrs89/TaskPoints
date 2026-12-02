@@ -22935,6 +22935,7 @@
   const OWNED_COLLECTION_DESTINATION = 'taskpoints_isolated_collection_readmission_destination_v1';
   const DETACHED_MUTATION_CURSOR = 'isolated-detached-mutation-cursor';
   const DETACHED_ROSTER_CURSOR = 'isolated-detached-roster-deletions';
+  const DETACHED_GOLD_CURSOR = 'isolated-detached-gold-manual-edits';
   const ROLLBACK_HOLD = 'taskpoints_recovery_write_lock_v1';
   const DETACHED_COLLECTION_READMISSION = 'readmit-detached-collection';
   const RESTORABLE_TASK_FIELDS = ['title','importance','tags','points'];
@@ -23006,6 +23007,120 @@
     tx.objectStore('meta').put(cursor);
     await done;
     if (stableJson(await readDetachedMutationCursor(db))!==stableJson(cursor)) throw new Error('collection_handoff_operation_unverified');
+  }
+
+  function usesDetachedManualGold() {
+    if (!core.allowsIsolatedDetachedEvidence?.() || global.localStorage.getItem(OWNED_TASK_FIXTURE)!==null
+      || !global.location.pathname.endsWith('/gold_ledger.html')) return false;
+    const receipt=JSON.parse(global.localStorage.getItem(OWNED_COLLECTION_RESTORE_RECEIPT) || 'null');
+    return receipt?.goldAuthority===1 && receipt.evidenceVersion===1;
+  }
+
+  function readDetachedGoldCursor(db) {
+    return requestPromise(db.transaction('meta','readonly').objectStore('meta').get(DETACHED_GOLD_CURSOR));
+  }
+  async function storeDetachedGoldCursor(db,cursor) {
+    const tx=db.transaction('meta','readwrite',{durability:'strict'});
+    const done=transactionPromise(tx);
+    tx.objectStore('meta').put(cursor);
+    await done;
+    if (stableJson(await readDetachedGoldCursor(db))!==stableJson(cursor))
+      throw Error('detached_gold_evidence_unverified');
+  }
+
+  async function verifyDetachedGoldEvent(event,before) {
+    const {digest,...body}=event || {};
+    const {entry,request,at}=body;
+    const api=global.TaskPointsManualGoldAdjustment;
+    if (!api || !entry || !request || !Number.isFinite(Date.parse(at))
+      || !/^gold:manual:[0-9a-f-]{36}$/.test(entry.id)
+      || before.goldLedger.some(row=>row.id===entry.id)
+      || await previewRecoveryFingerprint(body)!==digest)
+      throw Error('detached_gold_evidence_unverified');
+    // The real writer verified the roster at staging. The historical player
+    // can subsequently be retired; the accounting replay only needs its ID.
+    const basis={...before,players:[{id:entry.playerId}]};
+    const plan=api.plan(basis,request);
+    const expected=api.buildEntry(basis,plan,new Date(at),entry.id);
+    if (stableJson(expected)!==stableJson(entry))
+      throw Error('detached_gold_evidence_unverified');
+    const after={...before,goldLedger:[...before.goldLedger,entry]};
+    ownedGoldRows(after);
+    return after;
+  }
+
+  async function finishDetachedManualGold(db,cursor,request,confirmed) {
+    if (!cursor.pending) return cursor;
+    const {beforeRaw,before,event}=cursor.pending;
+    const storage=global.localStorage;
+    const after=await verifyDetachedGoldEvent(event,before);
+    const currentRaw=storage.getItem(core.STORAGE_KEY);
+    const current=core.parseTaskPointsStorageJson(currentRaw,null);
+    if (!current) throw Error('detached_gold_source_unverified');
+    const observed=core.gameGoldProjection(current);
+    if (stableJson(observed)!==stableJson(after)) {
+      if (!request || !confirmed || stableJson(request)!==stableJson(event.request)
+        || confirmed.raw!==beforeRaw || currentRaw!==beforeRaw
+        || stableJson(observed)!==stableJson(before) || !usesDetachedManualGold()
+        || core.isIsolatedProfileWriteBlocked() || storage.getItem(ROLLBACK_HOLD)!==null)
+        throw Error('Detached Gold adjustment needs verified recovery before another write.');
+      const saved=core.saveValidatedSnapshot({...current,goldLedger:after.goldLedger},{
+        storageKey:core.STORAGE_KEY,immediateWrite:true,savePath:'gold-manual-adjustment',source:'gold-manual-adjustment'});
+      if (!saved || saved.blocked || saved.skipped || saved.blockedByQuotaCircuit || saved.ok===false)
+        throw Error('The protected Gold save was declined.');
+    }
+    const persisted=core.parseTaskPointsStorageJson(storage.getItem(core.STORAGE_KEY),null);
+    if (!persisted || stableJson(core.gameGoldProjection(persisted))!==stableJson(after))
+      throw Error('detached_gold_save_unverified');
+    const complete={id:cursor.id,checkpoint:cursor.checkpoint,events:[...cursor.events,event]};
+    await storeDetachedGoldCursor(db,complete);
+    return complete;
+  }
+
+  function runDetachedManualGold(request,confirmed) {
+    requireIsolatedTaskExperiment();
+    const checkpoint=detachedEvidenceCheckpoint();
+    if (!checkpoint || !usesDetachedManualGold()) throw Error('detached_gold_writer_not_selected');
+    request=clone(request); confirmed=clone(confirmed);
+    return global.navigator.locks.request(OWNED_COMPLETION_ROLLBACK,async()=>{
+      const storage=global.localStorage,db=await openOwnedDatabase(true);
+      try {
+        if (detachedEvidenceCheckpoint()!==checkpoint || core.isIsolatedProfileWriteBlocked()
+          || storage.getItem(ROLLBACK_HOLD)!==null)
+          throw Error('detached_gold_source_changed');
+        let cursor=await readDetachedGoldCursor(db) ?? {id:DETACHED_GOLD_CURSOR,checkpoint,events:[]};
+        if (cursor.checkpoint!==checkpoint || !Array.isArray(cursor.events) || cursor.events.length>=128)
+          throw Error('detached_gold_evidence_unverified');
+        if (cursor.pending) {
+          // A lost acknowledgement is recovered, not treated as a new credit.
+          // A different request must be reviewed after the interrupted action.
+          if (stableJson(request)!==stableJson(cursor.pending.event.request)
+            || confirmed.raw!==cursor.pending.beforeRaw)
+            throw Error('Detached Gold adjustment needs verified recovery before another write.');
+          cursor=await finishDetachedManualGold(db,cursor,request,confirmed);
+        } else {
+          const api=global.TaskPointsManualGoldAdjustment,latest=api.readLatest();
+          const prepared=api.plan(latest.state,request);
+          if (latest.raw!==confirmed.raw || Object.keys(prepared).some(key=>prepared[key]!==confirmed[key]))
+            throw Error('Saved data changed since the confirmation. Review Gold again.');
+          const before=core.gameGoldProjection(latest.state);
+          ownedGoldRows(before);
+          const now=new Date(),entry=api.buildEntry(latest.state,prepared,now);
+          const body={request,entry,at:now.toISOString()};
+          const event={...body,digest:await previewRecoveryFingerprint(body)};
+          await verifyDetachedGoldEvent(event,before);
+          if (storage.getItem(core.STORAGE_KEY)!==latest.raw || detachedEvidenceCheckpoint()!==checkpoint
+            || storage.getItem(ROLLBACK_HOLD)!==null)
+            throw Error('detached_gold_source_changed');
+          const staged={...cursor,pending:{beforeRaw:latest.raw,before,event}};
+          await storeDetachedGoldCursor(db,staged);
+          cursor=await finishDetachedManualGold(db,staged,request,confirmed);
+        }
+        const transaction=cursor.events.at(-1).entry;
+        return {transaction,balance:transaction.balanceAfter,
+          state:core.parseTaskPointsStorageJson(storage.getItem(core.STORAGE_KEY),null),confirmedDurable:true};
+      } finally {db.close();}
+    });
   }
 
   function readDetachedRosterCursor(db) {
@@ -25459,6 +25574,24 @@
           }
         } finally {db.close();}
       }
+      let detachedGoldEvents=[];
+      if (fixture.goldCollection && (await global.indexedDB.databases()).some(entry=>entry.name===DB_NAME)) {
+        const db=await openOwnedDatabase(false);
+        try {
+          const cursor=await readDetachedGoldCursor(db);
+          if (cursor) {
+            if (cursor.checkpoint!==checksum || !Array.isArray(cursor.events) || cursor.events.length>128)
+              throw Error('detached_gold_evidence_unverified');
+            detachedGoldEvents=(await finishDetachedManualGold(db,cursor)).events;
+          }
+        } finally {db.close();}
+      }
+      if (fixture.goldCollection) {
+        let gold=sidecarSources.get(OWNED_GOLD).payload;
+        for (const event of detachedGoldEvents) gold=await verifyDetachedGoldEvent(event,gold);
+        if (stableJson(OWNED_GOLD.parse(readSidecarRaw(OWNED_GOLD)))!==stableJson(gold))
+          throw Error('Detached Gold edits need verified transaction lineage before readmission.');
+      }
       const nextSidecars=new Map(sidecars.map(sidecar=>{
         const raw=readSidecarRaw(sidecar), data=sidecar.parse(raw);
         const archived=sidecarSources.get(sidecar);
@@ -25472,8 +25605,6 @@
             || existing.some(id=>present.has(id)) || [...known].some(id=>!present.has(id) && !deleted.includes(id)))
             throw Error('owned_game_roster_retirement_unverified');
         }
-        if (sidecar===OWNED_GOLD && stableJson(data)!==stableJson(archived.payload))
-          throw Error('Detached Gold edits need verified transaction lineage before readmission.');
         const retired=new Set();
         if (sidecar.forbidIdReuse) {
           const frozenIds=new Set(archived.rows.map(row=>row.id)), ids=new Set(sidecar.rows(data).map(row=>row.id));
@@ -25527,7 +25658,7 @@
         legacyGeneration:new Map(payload.currentLegacySource).get(GENERATION_KEY) ?? null,shadow:observed,
         ...(authority.destinationOriginVersion===1 ? {destinationOrigin:global.location.origin} : {}),
         ...(handoffVersion ? {version:handoffVersion} : {}),...(handoffVersion===3 ? {events} : {}),
-        ...(rosterDeletions.length ? {rosterDeletions} : {})};
+        ...(rosterDeletions.length ? {rosterDeletions} : {}),...(detachedGoldEvents.length ? {goldEdits:detachedGoldEvents} : {})};
       const intent=collectionRecoveryIntent({operation:DETACHED_COLLECTION_READMISSION,actionId,generation:meta.generation,
         expectedRevision:meta.revision,handoff});
       const effect=collectionRecoveryEffect(intent,new Map(rows.map(row=>[row.id,row])),original.rewardLedger,undefined,{
@@ -25878,6 +26009,8 @@
     startIsolatedGamePhoto,
     startIsolatedGameRoster,
     runDetachedPlayerDeletion,
+    usesDetachedManualGold,
+    runDetachedManualGold,
     runIsolatedSeasonMaintenance,
     readIsolatedGameRoster:()=>readIsolatedSidecar(OWNED_ROSTER),
     readIsolatedGold:()=>readIsolatedSidecar(OWNED_GOLD),

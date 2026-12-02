@@ -189,6 +189,8 @@
   function commit(request, confirmed) {
     if (global.TaskPointsCore?.usesIsolatedGoldCollection?.())
       return global.TaskPointsStateRuntimeV2.commitIsolatedGold({kind:'manual',request,confirmed});
+    if (global.TaskPointsStateRuntimeV2?.usesDetachedManualGold?.())
+      return global.TaskPointsStateRuntimeV2.runDetachedManualGold(request,confirmed);
     if (saving) throw new Error('A Gold adjustment is already being saved.');
     saving = true;
     try {
@@ -348,8 +350,7 @@
           + 'Save this permanent manual Gold transaction?';
         if (!global.confirm(details)) return;
         if (global.TaskPointsCore?.usesIsolatedGoldCollection?.()) message('Verifying the Gold adjustment…');
-        const outcome = global.TaskPointsCore?.usesIsolatedGoldCollection?.()
-          ? await commit(request, confirmed) : commit(request, confirmed);
+        const outcome = await commit(request, confirmed);
         message('Saved: ' + name + ' now has ' + fmt(outcome.balance) + ' Gold.');
         amountInput.value = '';
         noteInput.value = '';
