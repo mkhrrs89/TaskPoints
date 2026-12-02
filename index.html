@@ -15169,6 +15169,16 @@ function applyImportedNotesPayload(notesPayload, options = {}) {
 }
 
 // Shared snapshot helper for brief export (uses same state as JSON export).
+// Backups must include the latest committed Settings values, even if Home
+// still has an older in-memory snapshot of these independent fields.
+function copyCurrentPaySettings(target) {
+  const persisted = window.TaskPointsCore?.readTaskPointsStoredState?.(STORAGE_KEY, null);
+  for (const key of ['hourlyWage', 'takeHomeTaxPercent']) {
+    if (Object.prototype.hasOwnProperty.call(persisted || {}, key)) target[key] = persisted[key];
+  }
+  return target;
+}
+
 function getTaskPointsExportSnapshot() {
   // Do this before reading taskpoints_v1: a habit tap may have updated only
   // the responsive in-memory UI when the export button is pressed.
@@ -15180,7 +15190,7 @@ function getTaskPointsExportSnapshot() {
 
   // The in-memory state already includes journaled taps. Never replace it with
   // the deliberately lagging taskpoints_v1 snapshot during an export.
-  let latestState = state || {};
+  let latestState = copyCurrentPaySettings({ ...(state || {}) });
 
   const normalizedState = stripLegacyImageFields({ ...latestState, projects: loadProjectsFromStorage() });
   if (!normalizedState.currentSeason && state?.currentSeason) normalizedState.currentSeason = state.currentSeason;
@@ -15205,7 +15215,7 @@ async function applyImportedState(rootOrPayload){
   const fullPayload = rootOrPayload?.exportType === "taskpoints_full_backup" && rootOrPayload?.state ? rootOrPayload : null;
   const root = fullPayload?.state || rootOrPayload;
   const importedNotesPayload = fullPayload ? readNotesPayloadFromBackupPayload(fullPayload) : readNotesPayloadFromBackupPayload(rootOrPayload);
-  const currentState = { ...(state || {}), projects: loadProjectsFromStorage() };
+  const currentState = copyCurrentPaySettings({ ...(state || {}), projects: loadProjectsFromStorage() });
   let normalized = window.TaskPointsCore?.normalizeImportedFullBackupState
     ? TaskPointsCore.normalizeImportedFullBackupState(root, currentState)
     : normalizeState({
@@ -15232,15 +15242,18 @@ async function applyImportedState(rootOrPayload){
   storageCache.raw = null;
   storageCache.parsed = null;
 
-  save();
+  save('index-full-import');
   window.TaskPointsCore?.flushPendingSaves?.();
 
   if (window.TaskPointsCore?.migrateLegacyImages) {
     const migrated = await TaskPointsCore.migrateLegacyImages(root);
     if (migrated?.migrated) {
       state = normalizeState(stripLegacyImageFields({ ...migrated.state, projects: normalized.projects }));
+      for (const key of ['hourlyWage', 'takeHomeTaxPercent']) {
+        if (Object.prototype.hasOwnProperty.call(normalized, key)) state[key] = normalized[key];
+      }
       if (importedNotesPayload != null) state.notes = normalizeNotesPayload(importedNotesPayload);
-      save();
+      save('index-full-import');
       window.TaskPointsCore?.flushPendingSaves?.();
     }
   }
