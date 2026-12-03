@@ -11911,18 +11911,10 @@ function undoFlexCompletion(id) {
   if (findIndex() < 0) return;
   const core = window.TaskPointsCore;
   try {
-    // Flush pending additions first, so an older Flex journal cannot resurrect
-    // the deleted entry after the task mutation journal has been compacted.
-    const fast = window.TaskPointsFlexActionFastPath;
-    const pending = fast?.readJournalRecord?.();
+    // A durable task-journal tombstone supersedes an unflushed Flex addition.
+    // Do not force a multi-megabyte synchronous save just to undo one use.
+    const pending = window.TaskPointsFlexActionFastPath?.readJournalRecord?.();
     if (pending?.malformed) throw new Error('Pending Flex data needs recovery.');
-    if (pending?.entries?.length) {
-      core?.flushPendingFlexCompletions?.();
-      const remaining = fast.readJournalRecord();
-      if (remaining.malformed || remaining.entries.length) {
-        throw new Error('Pending Flex actions could not be saved. Please retry.');
-      }
-    }
     const index = findIndex();
     if (index < 0) { renderFlexActions(); return; }
     const entry = state.completions[index];

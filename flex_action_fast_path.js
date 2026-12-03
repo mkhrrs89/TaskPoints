@@ -226,17 +226,28 @@
     return ids;
   }
 
+  // Task-journal deletes win over pending Flex additions. In particular, a
+  // newly logged action can be undone before its first canonical save.
+  function pendingCompletionDeleteIds() {
+    const pending = core.readPendingTaskMutations?.();
+    return new Set(pending && !pending.malformed
+      ? (pending.record?.completionDeletes || []).map(String) : []);
+  }
+
   function applyJournalToState(sourceState, entries = readJournal()) {
     const state = sourceState && typeof sourceState === 'object' && !Array.isArray(sourceState)
       ? sourceState
       : {};
-    const completions = Array.isArray(state.completions) ? state.completions : [];
-    const existingIds = new Set(completions.map((entry) => entry?.id).filter(Boolean));
+    const original = Array.isArray(state.completions) ? state.completions : [];
+    const deleted = pendingCompletionDeleteIds();
+    const canceled = new Set(entries.filter(entry => deleted.has(String(entry?.id))).map(entry => String(entry.id)));
+    const completions = canceled.size ? original.filter(entry => !canceled.has(String(entry?.id))) : original;
+    const existingIds = new Set(completions.map((entry) => String(entry?.id || '')).filter(Boolean));
     const additions = entries
       .map(normalizeEntry)
-      .filter((entry) => entry && !existingIds.has(entry.id))
+      .filter((entry) => entry && !canceled.has(entry.id) && !existingIds.has(entry.id))
       .sort((a, b) => String(b.completedAtISO).localeCompare(String(a.completedAtISO)));
-    if (!additions.length && Array.isArray(state.completions)) return state;
+    if (!additions.length && completions.length === original.length && Array.isArray(state.completions)) return state;
     return { ...state, completions: [...additions, ...completions] };
   }
 
@@ -271,14 +282,15 @@
 
   function storedCompletionIds(storageKey = STORAGE_KEY) {
     const raw = storage.getItem(storageKey);
-    if (!raw) return new Set();
+    if (!raw) return null;
     try {
       const saved = typeof core.parseTaskPointsStorageJson === 'function'
-        ? core.parseTaskPointsStorageJson(raw, {})
+        ? core.parseTaskPointsStorageJson(raw, null)
         : JSON.parse(raw);
-      return new Set((Array.isArray(saved?.completions) ? saved.completions : []).map((entry) => entry?.id).filter(Boolean));
+      if (!Array.isArray(saved?.completions)) return null;
+      return new Set(saved.completions.map((entry) => String(entry?.id || '')).filter(Boolean));
     } catch (_) {
-      return new Set();
+      return null;
     }
   }
 
@@ -307,7 +319,12 @@
     const record = readJournalRecord();
     if (record.malformed || !record.entries.length) return 0;
     const savedIds = storedCompletionIds(storageKey);
-    const remaining = record.entries.filter((entry) => !savedIds.has(entry.id));
+    if (!savedIds) return 0;
+    const deleted = pendingCompletionDeleteIds();
+    // An undone addition is verified only when absent from canonical storage.
+    // Keep both journals until that absence is proven.
+    const remaining = record.entries.filter((entry) => deleted.has(entry.id)
+      ? savedIds.has(entry.id) : !savedIds.has(entry.id));
     if (remaining.length === record.entries.length) return 0;
     try {
       writeJournal(remaining);
@@ -333,8 +350,15 @@
   function readAuthoritativeState(storageKey = STORAGE_KEY, fallbackState = null) {
     if (typeof originalLoadAppState !== 'function') return fallbackState;
     try {
-      const loaded = originalLoadAppState({ storageKey });
-      return loaded?.state || fallbackState;
+      const loaded = originalLoadAppState({ storageKey, syncDerived: false, persistSync: false,
+        persistConfirmedHistoricalRepairs: false });
+      let fresh = loaded?.state || fallbackState;
+      const pending = core.readPendingTaskMutations?.();
+      if (fresh && pending && !pending.malformed && typeof core.applyPendingTaskMutations === 'function'
+        && (pending.record?.tasks?.length || pending.record?.completionUpserts?.length || pending.record?.completionDeletes?.length)) {
+        fresh = core.applyPendingTaskMutations(fresh, pending.record);
+      }
+      return fresh;
     } catch (_) {
       return fallbackState;
     }
@@ -399,7 +423,7 @@
       if (orderPending) candidate = applyOrderJournalToState(candidate, orderRecord.record);
       const result = originalSaveStateSnapshot(candidate, options);
       if (options.savePath === SAVE_PATH) lastFastSaveResult = result;
-      if (!result?.skipped && !result?.blockedByQuotaCircuit && result?.state) {
+      if (!result?.skipped && !result?.blocked && !result?.blockedByQuotaCircuit && result?.state) {
         if (completionPending) clearVerifiedJournal(storageKey);
         if (orderPending) clearVerifiedOrderJournal(storageKey);
       }
@@ -652,6 +676,10 @@
       ? 'yesterday'
       : 'today';
     dots.setAttribute?.('aria-label', `${count} time${count === 1 ? '' : 's'} used ${flexDayLabel}`);
+    // A first use creates a dot without re-rendering the row. Enable its
+    // corresponding minus button in the same paint, not after compaction.
+    const undo = row.querySelector?.('[data-act="flex-undo"]');
+    if (undo) undo.disabled = false;
     return true;
   }
 

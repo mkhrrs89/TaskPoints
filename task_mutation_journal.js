@@ -289,7 +289,13 @@
       const saved = (savedState.completions || []).find((entry) => String(entry?.id || '') === id);
       if (!rowMatchesExpected(saved, patch)) return false;
     }
+    const pendingFlexIds = record.completionDeletes.length
+      ? new Set((core.readPendingFlexCompletions?.() || []).map(entry => String(entry?.id || '')))
+      : new Set();
     for (const id of record.completionDeletes) {
+      // Do not retire a deletion while an older Flex addition could replay it.
+      // The Flex saver retires the canceled addition after verifying absence.
+      if (pendingFlexIds.has(String(id))) return false;
       if ((savedState.completions || []).some((entry) => String(entry?.id || '') === String(id))) return false;
       if (normalizedExpectedState && (normalizedExpectedState.completions || []).some((entry) => String(entry?.id || '') === String(id))) return false;
     }

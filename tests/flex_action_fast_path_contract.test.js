@@ -29,6 +29,7 @@ class FakeElement {
   closest(selector) { return selector === '.flex-action-row' ? this.row || null : null; }
   querySelector(selector) {
     if (selector === '.flex-action-usage') return this.usage || null;
+    if (selector === '[data-act="flex-undo"]') return this.undo || null;
     if (selector === '.flex-action-dots') return this.children.find((child) => child.className === 'flex-action-dots') || null;
     return null;
   }
@@ -54,6 +55,8 @@ function makeHarness(options = {}) {
   const row = new FakeElement('flex-action-row');
   const usage = new FakeElement('flex-action-usage');
   row.usage = usage;
+  row.undo = new FakeElement('btn');
+  row.undo.disabled = true;
   row.appendChild(usage);
   const button = new FakeElement('btn');
   button.setAttribute('data-act', 'flex-do');
@@ -176,6 +179,7 @@ function makeHarness(options = {}) {
     timers,
     listeners,
     usage,
+    undo: row.undo,
     getState: () => context._state,
     getSaveCalls: () => context._saveCalls,
     getFullRenderCalls: () => context._fullRenderCalls,
@@ -318,4 +322,26 @@ test('oversized visible quiet compaction stays journaled without retrying, while
   assert.equal(h.getLastSaveOptions().deferIfCompressionRequired, false);
   assert.equal(h.storage.getItem(JOURNAL_KEY), null);
   assert.equal(h.context.TaskPointsFlexActionFastPath.getQuietCompactionStatus().oversizeAutoDeferred, false);
+});
+
+
+test('first fast-path Flex use enables minus immediately without saving', () => {
+  const h = makeHarness();
+  assert.equal(h.undo.disabled, true);
+  h.context.logFlexCompletion('flex1');
+  assert.equal(h.undo.disabled, false);
+  assert.equal(h.getSaveCalls(), 0);
+});
+
+test('pending task deletion cancels a journaled Flex addition and clears it only after verification', () => {
+  const h = makeHarness();
+  h.context.logFlexCompletion('flex1');
+  const id = h.getState().completions[0].id;
+  h.core.readPendingTaskMutations = () => ({malformed:false, record:{completionDeletes:[id]}});
+  const candidate = h.core.applyPendingFlexCompletions(h.getState());
+  assert.equal(candidate.completions.length, 0);
+  assert.equal(h.core.loadAppState().state.completions.length, 0);
+  h.core.saveStateSnapshot(h.getState(), {savePath:'flex-completion-fast-path'});
+  assert.equal(JSON.parse(h.storage.getItem(STORAGE_KEY)).completions.length, 0);
+  assert.equal(h.storage.getItem(JOURNAL_KEY), null);
 });
