@@ -52,6 +52,11 @@
     const form = doc?.getElementById?.('takeHomeTaxPercentForm');
     if (!input || !form || form.dataset.taxWithholdingBound === '1') return false;
     form.dataset.taxWithholdingBound = '1';
+    if (global.TaskPointsCore?.usesIsolatedPaySettings?.())
+      return global.TaskPointsStateRuntimeV2?.bindIsolatedPaySetting?.({field:'takeHomeTaxPercent',input,form,
+        parse:text=>{const {valid,percent}=parsePercent(text);return {valid,value:percent};},read:savedPercent,
+        status:(message,error)=>status(doc,message,error),invalid:'Enter a percentage between 0 and 100 with no more than two decimals.',
+        saved:value=>value===null ? 'Tax withholding cleared.' : 'Tax withholding saved: '+value.toFixed(2)+'%.'});
     try {
       const percent = savedPercent(readVerifiedState(global.TaskPointsCore));
       input.value = percent === null ? '' : percent.toFixed(2);

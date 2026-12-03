@@ -2504,9 +2504,16 @@ function addDaysToDate(date, days) {
   return next;
 }
 
-function parseTodayViewTaskIds(todayKey) {
+function parseTodayViewTaskIds(todayKey, verifiedToday) {
   const storageKey = window.TODAY_STORE_KEY || 'taskpoints_today_view_v1';
   try {
+    if (verifiedToday) {
+      const ids=verifiedToday.tasksByDay?.[todayKey] ?? (verifiedToday.dayKey===todayKey ? verifiedToday.taskIds : []) ?? [];
+      const order=verifiedToday.orderByDay?.[todayKey] ?? (verifiedToday.dayKey===todayKey ? verifiedToday.order : []) ?? [];
+      const present=new Set(ids);
+      return [...new Set([...order.filter(entry=>typeof entry==='string' && entry.startsWith('task:'))
+        .map(entry=>entry.slice(5)).filter(id=>present.has(id)),...ids])];
+    }
     const raw = localStorage.getItem(storageKey);
     if (!raw) return [];
     const parsed = parseTaskPointsRawFallback(raw, {});
@@ -2541,7 +2548,7 @@ function getCompletionPointsForBrief(entry) {
   return Number(entry?.points) || 0;
 }
 
-function buildDailyBriefMarkdown(snapshot) {
+function buildDailyBriefMarkdown(snapshot, verifiedToday) {
   const today = new Date();
   const todayKey = dateKeyFromDate(today);
   const tasks = Array.isArray(snapshot?.tasks) ? snapshot.tasks : [];
@@ -2568,7 +2575,7 @@ function buildDailyBriefMarkdown(snapshot) {
       .slice()
       .sort((a, b) => String(a.dueDateISO).localeCompare(String(b.dueDateISO)));
   } else {
-    const todayTaskIds = parseTodayViewTaskIds(todayKey);
+    const todayTaskIds = parseTodayViewTaskIds(todayKey,verifiedToday);
     const todayTaskMap = new Map(activeTasks.map((task) => [task.id, task]));
     topPriorityTasks = todayTaskIds.map((id) => todayTaskMap.get(id)).filter(Boolean);
     if (!topPriorityTasks.length) {
@@ -2856,7 +2863,9 @@ async function publishDailyBriefToGitHub({ alsoArchive = true, statusEl } = {}) 
 
   const todayKey = dateKeyFromDate(new Date());
   const snapshot = getExportSnapshotForBrief();
-  const markdown = buildDailyBriefMarkdown(snapshot);
+  let markdown;
+  try {markdown=buildDailyBriefMarkdown(snapshot,usesDailyBriefTodayOwner() ? await readDailyBriefToday() : undefined);}
+  catch (error) {updatePublishStatus(statusEl,`Today could not be verified. ${error.message}`,true);return;}
   const encoded = base64EncodeUtf8(markdown);
   const latestPath = 'briefs/latest.md';
   const archivePath = `briefs/${todayKey}.md`;
@@ -2914,9 +2923,19 @@ async function publishDailyBriefToGitHub({ alsoArchive = true, statusEl } = {}) 
   }
 }
 
-function exportDailyBriefMarkdown() {
+function usesDailyBriefTodayOwner() {
+  return window.TaskPointsCore?.usesIsolatedTodayCollection?.();
+}
+
+function readDailyBriefToday() {
+  return window.TaskPointsStateRuntimeV2.readIsolatedTodayCollection().then(result=>result.payload);
+}
+
+async function exportDailyBriefMarkdown() {
   const snapshot = getExportSnapshotForBrief();
-  const markdown = buildDailyBriefMarkdown(snapshot);
+  let markdown;
+  try {markdown=buildDailyBriefMarkdown(snapshot,usesDailyBriefTodayOwner() ? await readDailyBriefToday() : undefined);}
+  catch (error) {alert(`Today could not be verified. ${error.message}`);return;}
   const todayKey = dateKeyFromDate(new Date());
   const filename = `taskpoints-brief-${todayKey}.md`;
   const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
@@ -3092,7 +3111,7 @@ function mimeForImageExtension(ext) {
   return 'application/octet-stream';
 }
 
-function readZipEntriesFallback(arrayBuffer) {
+function readZipEntriesFallback(arrayBuffer, verifyContainer=false) {
   const bytes = new Uint8Array(arrayBuffer);
   const view = new DataView(arrayBuffer);
   const decoder = new TextDecoder();
@@ -3107,6 +3126,7 @@ function readZipEntriesFallback(arrayBuffer) {
     if (flags & 0x08) {
       throw new Error('Zip entries with data descriptors are not supported.');
     }
+    if (verifyContainer && (flags & 1)) throw new Error('Encrypted zip entries are not supported.');
     if (compression !== 0) {
       throw new Error('Only stored (uncompressed) zip entries are supported.');
     }
@@ -3126,14 +3146,27 @@ function readZipEntriesFallback(arrayBuffer) {
 
     const name = decoder.decode(bytes.slice(nameStart, nameEnd));
     const data = bytes.slice(dataStart, dataEnd);
+    if (verifyContainer && entries.has(name)) throw new Error('Zip entry is duplicated.');
     entries.set(name, { data });
     offset = dataEnd;
   }
 
+  // The app's stored ZIP exports have a single disk and an uncommented end
+  // record. Require that record before admitting a scoped recovery package.
+  if (verifyContainer) {
+    const end=view.byteLength-22;
+    if (end<offset || view.getUint32(end,true)!==0x06054b50 || view.getUint16(end+4,true)!==0
+      || view.getUint16(end+6,true)!==0 || view.getUint16(end+8,true)!==entries.size
+      || view.getUint16(end+10,true)!==entries.size || view.getUint32(end+16,true)!==offset
+      || offset+view.getUint32(end+12,true)!==end || view.getUint16(end+20,true)!==0)
+      throw new Error('Zip directory is incomplete or unsupported.');
+  }
   return entries;
 }
 
 async function importBackupZipFallback(file) {
+  if (window.TaskPointsCore?.isIsolatedCollectionRecoveryHeld?.())
+    throw new Error('Use a verified detached rollback before importing into this collection.');
   const entries = readZipEntriesFallback(await file.arrayBuffer());
   let manifestEntry = entries.get('manifest.json');
   if (!manifestEntry) {
@@ -3232,6 +3265,8 @@ async function exportBackupWithImagesFallback() {
 }
 
 async function applyImportedStateFallback(rootOrPayload) {
+  if (window.TaskPointsCore?.isIsolatedCollectionRecoveryHeld?.())
+    throw new Error('Use a verified detached rollback before importing into this collection.');
   const fullPayload = rootOrPayload?.exportType === 'taskpoints_full_backup' && rootOrPayload?.state ? rootOrPayload : null;
   const root = fullPayload?.state || rootOrPayload;
   const importedNotesPayload = fullPayload ? readNotesPayloadFromBackupPayloadFallback(fullPayload) : readNotesPayloadFromBackupPayloadFallback(rootOrPayload);
@@ -3290,7 +3325,19 @@ async function applyImportedStateFallback(rootOrPayload) {
   window.location.reload();
 }
 
+function readsOwnedSidecarOnThisPage() {
+  return (/\/projects\.html$/.test(location.pathname) && document.documentElement.dataset.tpProjectsOwner==='v2')
+    || (/\/notes\.html$/.test(location.pathname) && window.TaskPointsCore?.usesIsolatedNotesCollection?.());
+}
+
 async function importFileFallback(ev) {
+  if (readsOwnedSidecarOnThisPage() || (window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.() && /\/(index|settings)\.html$/.test(location.pathname))) {
+    return importCollectionRecoveryFile(ev);
+  }
+  if (window.TaskPointsCore?.isIsolatedCollectionRecoveryHeld?.()) {
+    ev.target.value='';
+    return alert('Use a verified detached rollback before importing into this collection.');
+  }
   const f = ev.target.files?.[0];
   if (!f) return;
 
@@ -3353,6 +3400,14 @@ async function importFileFallback(ev) {
 }
 
 function importPasteFallback() {
+  if (readsOwnedSidecarOnThisPage() || (window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.() && /\/(index|settings)\.html$/.test(location.pathname))) {
+    const text=prompt('Paste a verified TaskPoints collection package:');
+    if (text) Promise.resolve().then(()=>runCollectionRecovery('restore-task-fields',JSON.parse(text)))
+      .catch(error=>alert(`Collection recovery stopped. ${error.message}`));
+    return;
+  }
+  if (window.TaskPointsCore?.isIsolatedCollectionRecoveryHeld?.())
+    return alert('Use a verified detached rollback before importing into this collection.');
   const txt = prompt('Paste TaskPoints JSON:');
   if (!txt) return;
 
@@ -3392,6 +3447,7 @@ function getHandler(name, fallback) {
 }
 
 function exportOGDataOnly() {
+  if (window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.()) return downloadCollectionPackage(false);
   window.TaskPointsCore?.flushPendingSaves?.();
   if (typeof window.exportData === 'function' && window.exportData !== exportOGDataOnly) {
     return window.exportData();
@@ -3400,11 +3456,99 @@ function exportOGDataOnly() {
 }
 
 function exportBackupWithImages() {
+  if (window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.()) return downloadCollectionPackage(false);
   window.TaskPointsCore?.flushPendingSaves?.();
   if (typeof window.exportBackupWithImages === 'function' && window.exportBackupWithImages !== exportBackupWithImages) {
     return window.exportBackupWithImages();
   }
   return exportBackupWithImagesFallback();
+}
+
+async function downloadCollectionPackage(freeze, fullProfile = false) {
+  try {
+    if (!readsOwnedSidecarOnThisPage() && !/\/(index|settings)\.html$/.test(location.pathname)) throw new Error('Open Home or Settings to export the collection.');
+    if (freeze && !confirm('Freeze Task editing in this synthetic profile and download a checkpoint for a fresh V1 profile?')) return;
+    const runtime=window.TaskPointsStateRuntimeV2;
+    const checkpoint=await runtime.prepareIsolatedTaskCollectionPackage(freeze,fullProfile);
+    const proof=await runtime.verifyIsolatedCollectionPackage(checkpoint);
+    const url=URL.createObjectURL(new Blob([JSON.stringify(checkpoint)],{type:'application/json'}));
+    const anchor=document.createElement('a');
+    anchor.href=url;
+    anchor.download=fullProfile ? 'taskpoints-full-profile.json'
+      : proof.restorable ? 'taskpoints-collection-recovery.json' : 'taskpoints-collection-backup.json';
+    try { anchor.click(); }
+    finally { setTimeout(()=>URL.revokeObjectURL(url),0); }
+  } catch (error) { alert(`Collection export could not be verified. ${error.message}`); }
+}
+
+function isCollectionRecoveryPackage(value) {
+  return value?.taskCollectionVersion===1 && ['taskpoints-isolated-task-collection-backup-1',
+    'taskpoints-isolated-task-completion-rollback-1'].includes(value.format);
+}
+
+async function importCollectionRecoveryFile(ev) {
+  const file=ev.target.files?.[0];
+  if (!file) return;
+  try {
+    let data,files;
+    if (isZipFileFallback(file)) {
+      const entries=readZipEntriesFallback(await file.arrayBuffer(),true);
+      const name=entries.has('checkpoint.json') ? 'checkpoint.json' : 'manifest.json';
+      const checkpoint=entries.get(name);
+      if (!checkpoint) throw new Error('Use a verified collection package or a sealed legacy backup.');
+      data=JSON.parse(new TextDecoder().decode(checkpoint.data));
+      entries.delete(name);
+      if (isCollectionRecoveryPackage(data) && entries.size) throw new Error('Unexpected collection package entries.');
+      files=[...entries].map(([path,entry])=>{
+        const match=/^images\/([^/]+)\.(png|webp|gif|jpg)$/i.exec(path);
+        if (!match) throw new Error('Unverified legacy backup entry.');
+        return {id:match[1],type:mimeForImageExtension(match[2]),bytes:entry.data};
+      });
+    } else data=JSON.parse(await file.text());
+    const checkpoint=isCollectionRecoveryPackage(data) ? data
+      : await window.TaskPointsStateRuntimeV2.resolveIsolatedLegacyProfileBackup(data,files);
+    await runCollectionRecovery('restore-task-fields',checkpoint);
+  } catch (error) { alert(`Collection recovery stopped. ${error.message}`); }
+  finally { ev.target.value=''; }
+}
+
+async function runCollectionRecovery(operation, checkpoint) {
+  if (operation==='reset-full-profile' || (operation==='restore-task-fields' && checkpoint?.profileRecoveryVersion===1)) {
+    const reset=operation==='reset-full-profile';
+    const message=reset
+      ? 'Erase all active TaskPoints data in this synthetic profile, including Tasks, scores, settings and images? A verified pre-reset checkpoint is retained.'
+      : 'Restore the full synthetic profile, including scores, settings, images, journals and backups? Verified Task ownership is preserved and a pre-import checkpoint is retained.';
+    if (!confirm(message)) return;
+    const runtime=window.TaskPointsStateRuntimeV2;
+    let id;
+    try {id=await runtime.startIsolatedFullProfileRecovery(reset ? operation : 'restore-full-profile',checkpoint);}
+    catch (error) {
+      if (reset || error.message!=='profile_recovery_backup_lineage_unverified') throw error;
+      if (!confirm('Try historical recovery? This requires a locally registered ancestor and keeps the latest Task and reward records.')) throw error;
+      id=await runtime.startIsolatedFullProfileRecovery('restore-historical-profile',checkpoint);
+    }
+    window.location.assign('rollback.html?profile='+encodeURIComponent(id));
+    return;
+  }
+  const reset=operation==='reset-task-collection';
+  if (!reset && !isCollectionRecoveryPackage(checkpoint))
+    throw new Error('Use a verified detached rollback before importing this backup into the collection.');
+  const runtime=window.TaskPointsStateRuntimeV2;
+  const intent=await runtime.prepareIsolatedCollectionRecovery(operation,checkpoint);
+  let message='Restore titles, importance, tags and point settings from this collection revision? Dates, statuses, rewards and other app data stay as they are now.';
+  if (reset) message='Erase the admitted synthetic Tasks and their linked rewards? Other app data stays in this profile and recovery evidence is retained.';
+  if (operation==='restore-task-reward') {
+    const ids=new Set(intent.rewardIds ?? [intent.rewardId]);
+    const rewards=checkpoint.completions.filter(row=>ids.has(row.id));
+    const details=rewards.map(reward=>`“${reward.title}” (${reward.points} points, ${reward.completedAtISO.slice(0,10)})`);
+    message=`Intentionally restore ${rewards.length} deleted Task ${rewards.length===1?'reward':'rewards'}? Task statuses stay as they are now.\n\n${details.join('\n')}`;
+  }
+  if (!confirm(message)) return;
+  const result=await runtime.commitIsolatedCollectionRecovery(intent);
+  if (result.unchanged) return alert('The collection already matches this request.');
+  if (!result.confirmedDurable) throw new Error('The recovery receipt could not be verified.');
+  alert(result.replayed ? 'The previous recovery receipt was verified.' : 'Collection recovery saved and verified.');
+  window.location.reload();
 }
 
 if (typeof window.exportOGDataOnly !== 'function') {
@@ -3433,6 +3577,33 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   document.querySelectorAll('[data-export-images]').forEach((btn) => {
     btn.addEventListener('click', exportOGDataOnly);
+  });
+  document.querySelectorAll('[data-collection-recovery-export]').forEach(btn=>{
+    btn.hidden=!window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.();
+    btn.addEventListener('click',()=>downloadCollectionPackage(true));
+  });
+  document.querySelectorAll('[data-full-profile-export]').forEach(btn=>{
+    btn.hidden=!window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.();
+    btn.addEventListener('click',()=>downloadCollectionPackage(false,true));
+  });
+  document.querySelectorAll('[data-native-profile-backup]').forEach(link=>{
+    link.hidden=!window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.();
+  });
+  document.querySelectorAll('[data-collection-forward-key]').forEach(btn=>{
+    btn.hidden=!window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.();
+    btn.addEventListener('click',async()=>{
+      try {
+        const destination=prompt('Paste the code shown in the disposable V1 destination. This frozen checkpoint can authorize only one destination.');
+        if (!destination) return;
+        const authorization=await window.TaskPointsStateRuntimeV2.authorizeIsolatedCollectionDestination(destination.trim());
+        prompt('Copy this authorization directly to the destination that showed the code.',authorization);
+      } catch (error) { alert(`Handoff authorization unavailable. ${error.message}`); }
+    });
+  });
+  document.querySelectorAll('[data-collection-task-reset]').forEach(btn=>{
+    btn.hidden=!window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.();
+    btn.addEventListener('click',()=>runCollectionRecovery('reset-task-collection')
+      .catch(error=>alert(`Collection recovery stopped. ${error.message}`)));
   });
   // Daily Brief export integration (shared export controls).
   
@@ -3703,6 +3874,13 @@ document.addEventListener('DOMContentLoaded', () => {
         durationMs: Math.round((endedAt - resolveStartedAt) * 100) / 100
       });
     } catch (_) {}
+    const owner = window.TaskPointsOwnedTaskExperiment;
+    if (window.__TASKPOINTS_OWNED_TASK_SYNTHETIC__ === true && owner?.displayOnly && owner.isEnabled()) {
+      state = owner.taskView(state);
+    } else if (window.TaskPointsCore?.usesIsolatedTaskDone?.()) {
+      const tasks = Array.isArray(state.tasks) ? state.tasks : [];
+      state = {...state,tasks:TaskPointsCore.projectIsolatedDoneTasks(tasks)};
+    }
     const todayKey = todayKeyFallback();
     const tasks = Array.isArray(state.tasks) ? state.tasks : [];
     const list = [];

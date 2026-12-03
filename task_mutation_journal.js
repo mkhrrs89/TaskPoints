@@ -201,7 +201,13 @@
       'schemaVersion','tasks','completionUpserts',
       'completionDeletes','updatedAtISO'
     ]);
+    if (core.allowsIsolatedDetachedEvidence?.()) known.add('detachedEvidence');
     if (Object.keys(value).some((key) => !known.has(key))) return false;
+    if (Object.hasOwn(value,'detachedEvidence')) {
+      const {checkpoint,events}=value.detachedEvidence || {};
+      if (typeof checkpoint!=='string' || !Array.isArray(events) || !events.length
+        || events.some(event=>!event || typeof event.taskId!=='string' || typeof event.operation!=='string')) return false;
+    }
     if (value.updatedAtISO !== undefined && value.updatedAtISO !== null
       && typeof value.updatedAtISO !== 'string') return false;
     const validRow = row => row && typeof row === 'object'
@@ -229,13 +235,14 @@
     // Retain the two normalizations needed for older valid journal records.
     const record = {
       schemaVersion: 1, tasks: parsed.tasks, completionUpserts: parsed.completionUpserts,
-      completionDeletes: [...new Set(parsed.completionDeletes)], updatedAtISO: parsed.updatedAtISO ?? null
+      completionDeletes: [...new Set(parsed.completionDeletes)], updatedAtISO: parsed.updatedAtISO ?? null,
+      ...(parsed.detachedEvidence ? {detachedEvidence:parsed.detachedEvidence} : {})
     };
     return { raw, malformed: false, record };
   }
 
   function isEmpty(record) {
-    return !record.tasks.length && !record.completionUpserts.length && !record.completionDeletes.length;
+    return !record.detachedEvidence && !record.tasks.length && !record.completionUpserts.length && !record.completionDeletes.length;
   }
 
   function recoveryWriteAllowed() {
@@ -272,6 +279,8 @@
     // completion a second time on EACH foreground Work/Task interaction.
     // Keep the original validation path for any future untrusted caller.
     const normalized = alreadyNormalized ? record : (normalizeRecord(record) || emptyRecord());
+    if ((core.filterIsolatedRollbackTaskJournal?.(normalized) ?? normalized) !== normalized)
+      throw new Error('Detached rollback forbids changing a permanently deleted Task or its earned history.');
     const expectedRaw = isEmpty(normalized) ? null : JSON.stringify(normalized);
     assertPreviewTaskGeneration();
     if (!recoveryWriteAllowed()) {
@@ -335,8 +344,32 @@
   }
 
   function journalMutation(mutation = {}) {
+    return journalMutationWithEvidence(mutation);
+  }
+
+  function journalMutationWithEvidence(mutation, detached) {
     const current = assertJournalWritable();
+    core.assertIsolatedCollectionJournalWrite?.(mutation, current.record);
     let record = current.record;
+    if (!detached && global.TaskPointsStateRuntimeV2?.usesIsolatedDetachedTaskEvidence?.()) {
+      const upserts=[mutation.completionUpsert,...(Array.isArray(mutation.completionUpserts) ? mutation.completionUpserts : [])];
+      const removed=mutation.completionDeleteId && applyRecord(persistedState(),record).completions
+        ?.find(row=>row.id===mutation.completionDeleteId);
+      if ([...upserts,removed].some(row=>core.isIsolatedCollectionTaskLink?.(row)))
+        throw new Error('This Task reward requires detached mutation evidence.');
+    }
+    const retired=record.detachedEvidence?.events.filter(event=>event.operation==='delete-forever').map(event=>event.taskId) || [];
+    if (retired.includes(mutation.task?.id) || retired.includes(mutation.completionUpsert?.taskId)
+      || mutation.completionUpserts?.some(row=>retired.includes(row?.taskId)))
+      throw new Error('Detached recovery forbids writing a permanently deleted Task.');
+    if (detached) {
+      if (!core.allowsIsolatedDetachedEvidence?.() || detached.journalRaw!==current.raw
+        || (record.detachedEvidence && record.detachedEvidence.checkpoint!==detached.checkpoint))
+        throw new Error('Detached Task evidence changed before save.');
+      const events=[...(record.detachedEvidence?.events || []),clone(detached.event)];
+      record.detachedEvidence={checkpoint:detached.checkpoint,events};
+      if (detached.event.operation==='delete-forever') record.tasks=record.tasks.filter(row=>row.id!==detached.event.taskId);
+    }
     if (mutation.task?.id && typeof mutation.task === 'object'
       && !Array.isArray(mutation.task)) {
       record.tasks = mergeById(record.tasks, mutation.task);
@@ -384,7 +417,7 @@
       if (!record.completionDeletes.includes(id)) record.completionDeletes.push(id);
     }
     record.updatedAtISO = new Date().toISOString();
-    const saved = writeRecord(record, true, current.raw);
+    const saved = detached ? writeRecord(record, true, current.raw, detached.snapshotRaw) : writeRecord(record, true, current.raw);
     const taskRelevant = Boolean(mutation.task?.id
       || mutation.completionUpsert?.taskId
       || mutation.completionDeleteId
@@ -400,7 +433,7 @@
     // saved is the exact successfully written normalized journal; avoid
     // immediately re-reading and deep-cloning all pending rows just to
     // schedule an idle compaction. persistPending() still reloads at execution.
-    try { scheduleCompaction('mutation', saved); }
+    try { if (!saved.detachedEvidence) scheduleCompaction('mutation', saved); }
     catch (error) {
       compactionScheduled = false;
       // The exact journal bytes are already durable. A timer failure must
@@ -423,6 +456,7 @@
     if (ids.some(id => !((typeof id === 'string' && id) || Number.isFinite(id))) || typeof prepare !== 'function')
       throw new TypeError('Task update batch requires valid Task IDs and a synchronous prepare callback.');
     const current = assertJournalWritable();
+    core.assertIsolatedCollectionJournalWrite?.({taskUpdates:ids}, current.record);
     const snapshotRaw = storage.getItem(STORAGE_KEY);
     if (snapshotRaw !== null && (typeof snapshotRaw !== 'string' || !snapshotRaw))
       throw new Error('The TaskPoints snapshot could not be read.');
@@ -471,9 +505,11 @@
     const state = sourceState && typeof sourceState === 'object' && !Array.isArray(sourceState)
       ? { ...sourceState }
       : {};
-    const record = suppliedRecord || readRecord().record;
+    const pending = suppliedRecord || readRecord().record;
+    const record = core.filterIsolatedRollbackTaskJournal?.(pending) ?? pending;
 
-    const tasks = Array.isArray(state.tasks) ? [...state.tasks] : [];
+    const retired=new Set(record.detachedEvidence?.events.filter(event=>event.operation==='delete-forever').map(event=>event.taskId));
+    const tasks = Array.isArray(state.tasks) ? state.tasks.filter(task=>!retired.has(task?.id)) : [];
     const taskIndex = record.tasks.length >= 8 ? new Map() : null;
     if (taskIndex) {
       for (let i = 0; i < tasks.length; i++) {
@@ -483,6 +519,7 @@
     }
     for (const patch of record.tasks) {
       const id = String(patch.id);
+      if (retired.has(id)) continue;
       const at = taskIndex ? (taskIndex.get(id) ?? -1)
         : tasks.findIndex((task) => String(task?.id || '') === id);
       if (at >= 0) tasks[at] = clone(patch);
@@ -491,7 +528,14 @@
         tasks.push(clone(patch));
       }
     }
-    state.tasks = tasks;
+    const created=record.detachedEvidence?.events.filter(event=>event.operation==='create' && !retired.has(event.taskId));
+    if (created?.length) {
+      const ids=new Set(created.map(event=>event.taskId));
+      const rows=new Map(tasks.filter(row=>ids.has(row.id)).map(row=>[row.id,row]));
+      state.tasks=[...created.slice().reverse().map(event=>rows.get(event.taskId)).filter(Boolean),...tasks.filter(row=>!ids.has(row.id))];
+    } else {
+      state.tasks = tasks;
+    }
 
     const deleteIds = new Set(record.completionDeletes.map(String));
     const completions = (Array.isArray(state.completions) ? state.completions : [])
@@ -628,6 +672,9 @@
   }
 
   function clearVerifiedSnapshot(original, normalizedState) {
+    // The ordered detached evidence remains available even after snapshot
+    // saves incorporate the pending row patches.
+    if (original.record.detachedEvidence) return false;
     // Keep the specific bytes that passed verification as a condition of
     // cleanup. Another tab can replace the full save while we examine it.
     const savedRaw = storage.getItem(STORAGE_KEY);
@@ -641,6 +688,7 @@
       if (journalRaw === undefined) return false;
       const current = readRecord(journalRaw);
       if (current.malformed) return false;
+      if (current.record.detachedEvidence) return false;
       remaining = current.record;
       // A legacy journal can contain repeated IDs, or a deletion followed by
       // an upsert. Keep those operations together: removing only the last
@@ -874,12 +922,14 @@
     // compact its stale Task journal into the newly restored V1 snapshot.
     try { assertPreviewTaskGeneration(); } catch (_) { return false; }
     const current = readRecord();
-    if (current.malformed || isEmpty(current.record)) return false;
+    if (current.malformed || current.record.detachedEvidence || isEmpty(current.record)) return false;
     compactionRunning = true;
     compactionsStarted += 1;
     try { global.TaskPointsPerf?.mark?.('taskMutation.compactionStart', { reason }); } catch (_) {}
     const snapshot = current.record;
     try {
+      if ((core.filterIsolatedRollbackTaskJournal?.(snapshot) ?? snapshot) !== snapshot)
+        throw new Error('Detached rollback retained a journal that conflicts with a permanent deletion.');
       // Freeze the *raw* V1 snapshot used to build this candidate. Reading
       // and decoding a large compressed snapshot can give a peer tab time
       // to commit a newer full-state save even if the Task journal is unchanged.
@@ -1032,10 +1082,10 @@
     // synchronously. Startup, retries and other callers still read durable
     // storage here. Actual idle compaction ALWAYS re-reads the current bytes.
     if (knownJustWrittenRecord !== null) {
-      if (isEmpty(knownJustWrittenRecord)) return false;
+      if (knownJustWrittenRecord.detachedEvidence || isEmpty(knownJustWrittenRecord)) return false;
     } else {
       const current = readRecord();
-      if (current.malformed || isEmpty(current.record)) return false;
+      if (current.malformed || current.record.detachedEvidence || isEmpty(current.record)) return false;
     }
     compactionScheduled = true;
     const scheduledGeneration = mutationGeneration;
@@ -1182,8 +1232,8 @@
     };
   }
 
-  core.readPendingTaskMutations = () => {
-    const current = readRecord();
+  core.readPendingTaskMutations = (raw) => {
+    const current = readRecord(raw);
     // Keep the public absent-key convention. Internal write guards compare
     // the actual storage value so a newly appeared empty string is a conflict.
     if (current.raw === null) current.raw = '';
@@ -1199,7 +1249,11 @@
   core.journalTaskCompletionBatch = (rows) => journalMutation({ completionUpserts: rows });
   core.schedulePendingTaskMutationCompaction = scheduleCompaction;
   core.flushPendingTaskMutations = () => persistPending('explicit-flush');
+  core.appendIsolatedDetachedTaskEvidence = journalMutationWithEvidence;
   core.clearPendingTaskMutations = () => {
+    if (core.isIsolatedTaskCollectionSelected?.()) throw new Error('The collection requires its pending Task journal evidence.');
+    if (core.allowsIsolatedDetachedEvidence?.() && readRecord().record.detachedEvidence)
+      throw new Error('The detached collection requires its pending Task journal evidence.');
     // Unlike a normal edit, a SAME-PAGE Reset All may finish a scheduled
     // cleanup after its verified local epoch rotation. Only that exact,
     // snapshot-absent reset may use the new token once. Other old tabs must
@@ -1301,5 +1355,7 @@
     };
   };
 
-  global.setTimeout?.(() => scheduleCompaction('startup-replay'), 0);
+  const detachedRollback = ['localhost','127.0.0.1'].includes(global.location?.hostname)
+    && global.location.pathname === '/experiments/v2-home-plus-one-day/full/rollback.html';
+  if (!detachedRollback) global.setTimeout?.(() => scheduleCompaction('startup-replay'), 0);
 })(typeof window !== 'undefined' ? window : globalThis);

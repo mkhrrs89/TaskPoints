@@ -184,7 +184,7 @@ function auditSeriesHarness({changed=true,fail=false}={}){
     'if (window.TaskPointsCore?.syncCurrentSeasonSeriesFromRecordedResults) {',
     'const snapshot = TaskPointsCore.buildDaySnapshot(dateKey, state);');
   const c=context({TaskPointsCore:core,localStorage:s});
-  execute(c,'function auditSeasonSeriesWriter(state){\n'+block+'\nreturn state;\n}','audit.html');
+  execute(c,'function auditSeasonSeriesWriter(state, auditScoringProof = null){\n'+block+'\nreturn state;\n}','audit.html');
   return {s,c,calls,invoke:()=>vm.runInContext('auditSeasonSeriesWriter('+JSON.stringify(fixture())+')',c)};
 }
 test('Audit Season repair writer persists changed season only, retaining all other domains',()=>{

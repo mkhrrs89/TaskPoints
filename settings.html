@@ -117,6 +117,11 @@
             <button id="settingsMergeBackupPickerBtn" class="btn btn-teal btn-toolbar nav-btn" type="button">Merge Backup</button>
             <input id="settingsMergeBackupInput" type="file" accept="application/json,application/zip,.zip" class="hidden" />
             <button type="button" class="btn btn-ghost btn-toolbar nav-btn" data-export-images>Backup + Images</button>
+            <button type="button" class="btn btn-ghost btn-toolbar nav-btn" data-collection-recovery-export hidden>Freeze and export recovery checkpoint</button>
+            <button type="button" class="btn btn-ghost btn-toolbar nav-btn" data-full-profile-export hidden>Export full synthetic profile</button>
+            <a class="btn btn-ghost btn-toolbar nav-btn" href="rollback.html?sealNative=1" data-native-profile-backup hidden>Seal native recovery copy</a>
+            <button type="button" class="btn btn-ghost btn-toolbar nav-btn" data-collection-forward-key hidden>Authorize restored destination</button>
+            <button type="button" class="btn btn-deny btn-toolbar nav-btn" data-collection-task-reset hidden>Reset synthetic Tasks and rewards</button>
             <button id="settingsExportMatchupsBtn" class="btn btn-ghost btn-toolbar nav-btn" type="button">
               Export Matchups + Player History (CSV)
             </button>
@@ -1180,33 +1185,22 @@ ${b}`;
       return merged;
     }
 
-    function applyNotesRestore(mode, incomingNotesRaw) {
+    function notesRestoreText(mode, incomingNotesRaw, existingNotes) {
       const incomingNotes = normalizeNotesPayload(incomingNotesRaw);
-      const existingNotes = getCurrentNotesTextForSettings();
-      if (!incomingNotes.trim() || mode === "skip") return false;
-      if (mode === "replace") {
-        return applyImportedNotesPayload(incomingNotes, {
-          source: "settings-merge-notes-replace",
-          allowEmptyReplace: true
-        });
-      }
-      if (mode === "append") {
-        return applyImportedNotesPayload([existingNotes, incomingNotes].filter(Boolean).join("\n\n"), {
-          source: "settings-merge-notes-append",
-          allowEmptyReplace: true
-        });
-      }
+      if (!incomingNotes.trim() || mode === "skip") return null;
+      if (mode === "replace") return incomingNotes;
+      if (mode === "append") return [existingNotes, incomingNotes].filter(Boolean).join("\n\n");
       if (mode === "merge") {
         const currentObj = tryParseJsonNotes(existingNotes);
         const backupObj = tryParseJsonNotes(incomingNotes);
-        if (currentObj && backupObj) {
-          return applyImportedNotesPayload(JSON.stringify(mergeNotesObjects(currentObj, backupObj)), {
-            source: "settings-merge-notes-merge",
-            allowEmptyReplace: true
-          });
-        }
+        if (currentObj && backupObj) return JSON.stringify(mergeNotesObjects(currentObj, backupObj));
       }
-      return false;
+      return null;
+    }
+
+    function applyNotesRestore(mode, incomingNotesRaw) {
+      const text=notesRestoreText(mode,incomingNotesRaw,getCurrentNotesTextForSettings());
+      return text===null ? false : applyImportedNotesPayload(text,{source:`settings-merge-notes-${mode}`,allowEmptyReplace:true});
     }
 
     function assertCommittedSettingsImport(result, label = "Import") {
@@ -1250,6 +1244,10 @@ ${b}`;
     }
 
     async function applyImportedState(data) {
+      if (window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.() && window.isCollectionRecoveryPackage?.(data))
+        return window.runCollectionRecovery('restore-task-fields',data);
+      if (window.TaskPointsCore?.isIsolatedCollectionRecoveryHeld?.())
+        throw new Error('Use a verified detached rollback before importing into this collection.');
       const isFullBackup = data && data.exportType === "taskpoints_full_backup" && data.state;
       const root =
         (data && Array.isArray(data.tasks) && Array.isArray(data.completions)) ? data :
@@ -1403,6 +1401,8 @@ ${b}`;
     }
 
     async function importBackupZip(file) {
+      if (window.TaskPointsCore?.isIsolatedCollectionRecoveryHeld?.())
+        throw new Error('Use a verified detached rollback before importing into this collection.');
       const entries = readZipEntries(await file.arrayBuffer());
       let manifestEntry = entries.get("manifest.json");
       if (!manifestEntry) {
@@ -1441,6 +1441,8 @@ ${b}`;
     }
 
     async function handleSettingsFile(ev) {
+      if (window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.() && window.importCollectionRecoveryFile)
+        return window.importCollectionRecoveryFile(ev);
       const file = ev.target.files?.[0];
       if (!file) return;
 
@@ -1596,6 +1598,13 @@ ${b}`;
     }
 
     async function handleMergeBackupFile(ev) {
+      if (window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.()) {
+        return mergeIsolatedCollectionBackup(ev);
+      }
+      if (window.TaskPointsCore?.isIsolatedCollectionRecoveryHeld?.()) {
+        ev.target.value='';
+        return alert('Finish the verified detached rollback before merging a backup.');
+      }
       const file = ev.target.files?.[0];
       if (!file) return;
       try {
@@ -1724,7 +1733,84 @@ ${summaryWithNotes}`)) return;
       }
     }
 
+    async function mergeIsolatedCollectionBackup(ev) {
+      try {
+        const file=ev.target.files?.[0];
+        if (!file || isZipFile(file))
+          throw new Error('Use a verified detached rollback before merging this backup into the collection.');
+        const data=JSON.parse(await file.text());
+        if (window.isCollectionRecoveryPackage?.(data)) {
+          await window.runCollectionRecovery('restore-task-reward',data);
+          return;
+        }
+        const backup=extractImportRoot(data);
+        if (!backup) throw new Error('Backup format is invalid for merge.');
+        const fields=['weightHistory','vo2MaxHistory','reminders'];
+        for (const key of ['completions','matchups','gameHistory',...fields]) {
+          if (Object.hasOwn(backup,key) && (!Array.isArray(backup[key])
+            || backup[key].some(row=>!row || typeof row!=='object' || Array.isArray(row))))
+            throw new Error(`Backup ${key} is unreadable.`);
+        }
+        const core=TaskPointsCore;
+        const before=localStorage.getItem(SETTINGS_STORAGE_KEY);
+        const notes=normalizeNotesPayload(readNotesPayloadFromBackupPayload(data));
+        const notesProof=core.usesIsolatedNotesCollection?.() ? await window.TaskPointsStateRuntimeV2.readIsolatedNotesCollection() : null;
+        if (!confirm('Merge missing Weight, VO2 Max and Reminder records? The verified Task collection and reward history stay in place.')) return;
+        let notesText=null;
+        if (notesProof && notes.trim() && notes!==notesProof.text) {
+          const choice=(prompt('Backup contains notes. Type: skip (default), append, merge, or replace.','skip') || 'skip').trim().toLowerCase();
+          if (choice!=='replace' || confirm('Replace current notes with backup notes?'))
+            notesText=notesRestoreText(choice,notes,notesProof.text);
+        }
+        const result=await core.runWithVerifiedTaskScoring(()=>{
+          if (localStorage.getItem(SETTINGS_STORAGE_KEY)!==before) throw new Error('The current save changed. Reopen the backup and review it again.');
+          const current=core.parseTaskPointsStorageJson(before,null);
+          if (!Array.isArray(current?.tasks) || !Array.isArray(current.completions)) throw new Error('The current save is unreadable.');
+          const completions=core.readScoringCompletions(current.completions);
+          if (mergeHistoryArray(completions,backup.completions,'completions').added
+            || ['matchups','gameHistory'].some(key=>mergeHistoryArray(current[key],backup[key],key).added)
+            || (!notesProof && notes.trim() && notes!==getCurrentNotesTextForSettings()))
+            throw new Error('This backup requires a reviewed history or notes import. Use the verified detached checkpoint workflow.');
+          const patch={};
+          let added=0;
+          for (const key of fields) {
+            const merged=mergeHistoryArray(current[key],backup[key],key);
+            if (merged.added) patch[key]=merged.merged;
+            added+=merged.added;
+          }
+          if (!added) return {added};
+          const ordered=sortHistoryForDisplay({...patch});
+          const candidate={...current,...Object.fromEntries(Object.keys(patch).map(key=>[key,ordered[key]]))};
+          const expected=core.normalizeState(candidate);
+          const saved=core.saveStateSnapshot(candidate, {
+            storageKey:SETTINGS_STORAGE_KEY,immediateWrite:true,userInitiated:true,source:'settings-collection-merge',
+            limits:{allowHistoryPrune:false,allowCompletionPrune:false}
+          });
+          assertCommittedSettingsImport(saved,'Merge');
+          const readback=core.parseTaskPointsStorageJson(localStorage.getItem(SETTINGS_STORAGE_KEY),null);
+          for (const key of Object.keys(patch))
+            if (core.shadowCanonicalJson(readback?.[key])!==core.shadowCanonicalJson(expected[key]))
+              throw new Error('Merge readback is incomplete.');
+          return {added};
+        });
+        if (!result) throw new Error('The V2 collection could not be verified.');
+        if (notesText!==null) {
+          try {await window.TaskPointsStateRuntimeV2.restoreIsolatedNotes(notesText,notesProof.basis);}
+          catch (error) {
+            return alert(`${result.added} independent records merged and verified. Notes were not restored. ${error.message}`);
+          }
+          return alert(`Merge verified. ${result.added} records added. Notes restored and verified.`);
+        }
+        alert(`Merge verified. ${result.added} records added.`);
+      } catch (error) { alert(`Merge stopped. ${error.message}`); }
+      finally { ev.target.value=''; }
+    }
+
     function handleSettingsReset() {
+      if (window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.())
+        return window.runCollectionRecovery('reset-full-profile').catch(error=>alert(`Profile reset stopped. ${error.message}`));
+      if (window.TaskPointsCore?.isIsolatedCollectionRecoveryHeld?.())
+        return alert('Use a verified detached rollback before resetting this collection.');
       const msg = [
         'This will erase ALL TaskPoints data stored on this device:',
         '- Tasks',
@@ -1865,6 +1951,8 @@ ${summaryWithNotes}`)) return;
       return Number.isFinite(num) ? num : null;
     }
 
+    let pendingMissingMetricEdit = null;
+
     function applyMissingScoreEntry() {
       const dateValue = document.getElementById("missingScoreDate")?.value;
       const type = document.getElementById("missingScoreType")?.value;
@@ -1886,7 +1974,7 @@ ${summaryWithNotes}`)) return;
         return;
       }
 
-      const state = loadSettingsState();
+      let state = loadSettingsState();
       if (!Array.isArray(state.completions)) state.completions = [];
       const whenISO = date.toISOString();
 
@@ -1901,6 +1989,7 @@ ${summaryWithNotes}`)) return;
       let title = "";
       let source = "metric";
       let extraFields = {};
+      let metricInput;
 
       if (type === "sleep") {
         const score = readNumberInput("missingSleepScore");
@@ -1918,6 +2007,7 @@ ${summaryWithNotes}`)) return;
         title = `Sleep Score (${score}) — Rest ${restedValue}`;
         label = "Sleep score";
         extraFields = { sleepRested: restedValue };
+        metricInput = {score,rested:restedValue};
       } else if (type === "work") {
         const score = readNumberInput("missingWorkScore");
         if (score == null) {
@@ -1935,6 +2025,7 @@ ${summaryWithNotes}`)) return;
         label = "Work score";
         source = "work";
         extraFields = { workHours: hoursValue };
+        metricInput = {score,hours:hoursValue};
       } else if (type === "calories") {
         const calories = readNumberInput("missingCaloriesValue");
         if (calories == null || calories < 0) {
@@ -1944,6 +2035,7 @@ ${summaryWithNotes}`)) return;
         points = TaskPointsCore.caloriesToPoints(calories, state);
         title = `Calories (${calories})`;
         label = "Calories";
+        metricInput = {calories,notTracked:false};
       } else if (type === "mood") {
         const score = readNumberInput("missingMoodScore");
         if (score == null || score < 0 || score > 10) {
@@ -1953,6 +2045,7 @@ ${summaryWithNotes}`)) return;
         points = TaskPointsCore.moodPoints(score, state);
         title = `Mood Score (${score})`;
         label = "Mood score";
+        metricInput = {score};
       } else if (type !== "flex") {
         setMissingScoreStatus("Select a valid metric to save.", "error");
         return;
@@ -1992,15 +2085,24 @@ ${summaryWithNotes}`)) return;
       } else {
         existing = findEntry(entryPrefixMap[type]);
       }
+      const writeLegacy = (verified) => {
+      if (verified) {
+        state = loadSettingsState();
+        existing = verified.entry ? state.completions.find(row=>row.id===verified.entry.id) : null;
+        if (verified.entry && !existing) throw new Error('owned_metric_selection_changed');
+      }
+      let savedId;
       if (existing) {
+        savedId = existing.id;
         existing.title = title;
         existing.points = points;
         existing.completedAtISO = whenISO;
         existing.source = source;
         Object.assign(existing, extraFields);
       } else {
+        savedId = crypto.randomUUID();
         state.completions.unshift({
-          id: crypto.randomUUID(),
+          id: savedId,
           title,
           points,
           completedAtISO: whenISO,
@@ -2018,6 +2120,13 @@ ${summaryWithNotes}`)) return;
       }
 
       saveSettingsState(nextState, { immediateWrite: true });
+      if (verified) {
+        TaskPointsCore.clearStateHotCache?.();
+        const saved = TaskPointsCore.readTaskPointsStoredState()?.completions.find(row=>row.id===savedId);
+        if (saved?.title!==title || saved.completedAtISO!==whenISO) throw new Error('owned_metric_result_unverified');
+      }
+      };
+      const showSaved = () => {
       setMissingScoreStatus(`${label} ${type === "flex" ? "added" : "saved"} for ${entryKey}.`, "success");
 
       if (type === "calories") {
@@ -2044,6 +2153,55 @@ ${summaryWithNotes}`)) return;
         const flexField = document.getElementById("missingFlexAction");
         if (flexField) flexField.value = "";
       }
+      };
+
+      const runtime=window.TaskPointsStateRuntimeV2;
+      if (metricInput && runtime?.usesIsolatedDetachedTaskEvidence?.()) {
+        const request={formula:type,day:entryKey,time:'noon',zone:Intl.DateTimeFormat().resolvedOptions().timeZone};
+        const linked=TaskPointsCore.isIsolatedCollectionTaskLink(existing);
+        const change=type==='calories' && linked ? {...metricInput,bonus:existing.calLogBonusEnabled!==false
+          && existing.calLogBonusDisabled!==true && existing.caloriesNotTracked!==true} : metricInput;
+        const result=linked ? runtime.runIsolatedDetachedTaskOperation({operation:'metric',completionId:existing.id,
+          expectedCompletion:existing,request:{...request,id:existing.id},change})
+          : runtime.runIsolatedDetachedLegacyMetric(request,existing ?? null,writeLegacy);
+        return result.then(showSaved).catch(()=>{
+          setMissingScoreStatus("The metric change could not be verified. Review the day and score before trying again.","error");
+        });
+      }
+      if (!metricInput || !TaskPointsCore.usesIsolatedStandaloneMetrics?.()) {
+        writeLegacy();
+        showSaved();
+        return;
+      }
+
+      if (pendingMissingMetricEdit?.busy) return;
+      const request={formula:type,day:entryKey,time:'noon',zone:Intl.DateTimeFormat().resolvedOptions().timeZone};
+      const input=JSON.stringify([request,metricInput]);
+      const attempt=pendingMissingMetricEdit?.input===input ? pendingMissingMetricEdit
+        : {input,actionId:crypto.randomUUID()};
+      pendingMissingMetricEdit=attempt;
+      attempt.busy=true;
+      return (async()=>{
+        try {
+          const runtime=window.TaskPointsStateRuntimeV2;
+          attempt.selection ??= await runtime.inspectIsolatedStandaloneMetric(request);
+          const selection=attempt.selection;
+          if (selection.owned) {
+            const values=type==='calories' ? {...metricInput,
+              bonus:selection.entry.calLogBonusEnabled!==false && selection.entry.calLogBonusDisabled!==true
+                && selection.entry.caloriesNotTracked!==true} : metricInput;
+            const result=await TaskPointsCore.commitIsolatedMetricCorrection(selection,values,attempt);
+            if (!result.confirmedDurable && !result.unchanged) throw new Error('owned_metric_result_unverified');
+          } else {
+            await TaskPointsCore.runIsolatedLegacyMetricWrite(selection,writeLegacy);
+          }
+          pendingMissingMetricEdit=null;
+          showSaved();
+        } catch(error) {
+          if (['owned_metric_selection_changed','owned_task_stale_edit'].includes(error.message)) pendingMissingMetricEdit=null;
+          setMissingScoreStatus("The metric change could not be verified. Review the day and score before trying again.", "error");
+        } finally { attempt.busy=false; }
+      })();
     }
 
     function getHabitTagList(state) {
@@ -4334,9 +4492,24 @@ rows.push([
         <div class="text-xs">${counts ? `Data counts: tasks ${counts.tasks}, reminders ${counts.reminders}, completions ${counts.completions}, players ${counts.players}, habits ${counts.habits}, gameHistory ${counts.gameHistory}, matchups ${counts.matchups}, opponentDripSchedules ${counts.opponentDripSchedules}` : "Data counts unavailable (missing or invalid taskpoints_v1 JSON)."}</div>`;
     }
 
-    function clearTodayViewCache() {
-      localStorage.removeItem("taskpoints_today_view_v1");
-      renderStorageHealthPanel();
+    async function clearOwnedTodayView() {
+      const runtime=window.TaskPointsStateRuntimeV2;
+      if (window.TaskPointsCore?.usesDetachedTodayCollection?.()) {
+        await runtime.editDetachedTodayCollection(localStorage.getItem(TaskPointsCore.ISOLATED_TODAY_LIST_KEY),null);
+        return;
+      }
+      const {basis}=await runtime.readIsolatedTodayCollection();
+      await runtime.commitIsolatedTodayCollection(null,basis,{id:crypto.randomUUID(),action:'clear-all'});
+    }
+
+    async function clearTodayViewCache() {
+      try {
+        if (window.TaskPointsCore?.usesIsolatedTodayCollection?.() || window.TaskPointsCore?.usesDetachedTodayCollection?.()) {
+          if (!confirm('Clear all Today lists and write-ins, including other dates?')) return;
+          await clearOwnedTodayView();
+        } else localStorage.removeItem("taskpoints_today_view_v1");
+        renderStorageHealthPanel();
+      } catch (error) { alert(`Today could not be cleared. ${error.message}`); }
     }
 
     function clearLocalBackups() {
@@ -4353,15 +4526,21 @@ rows.push([
       renderStorageHealthPanel();
     }
 
-    function safeStorageCleanup() {
+    async function safeStorageCleanup() {
       const ok = confirm("Clear disposable storage caches/backups? Your main TaskPoints data will not be deleted.");
       if (!ok) return;
       if (window.TaskPointsCore?.flushPendingSaves) {
         TaskPointsCore.flushPendingSaves();
       }
 
+      const owned=window.TaskPointsCore?.usesIsolatedTodayCollection?.() || window.TaskPointsCore?.usesDetachedTodayCollection?.();
+      if (owned) {
+        if (!confirm('Also clear all Today lists and write-ins, including other dates?')) return;
+        try {await clearOwnedTodayView();}
+        catch (error) {alert(`Today could not be cleared. ${error.message}`);return;}
+      }
       [
-        "taskpoints_today_view_v1",
+        ...(!owned ? ["taskpoints_today_view_v1"] : []),
         "taskpoints_quarantined_snapshot",
         "taskpoints_backup_latest",
         "taskpoints_backup_prev1",
@@ -4566,7 +4745,9 @@ rows.push([
         bytes: getUtf8SizeBytes(raw),
         kind: json ? "JSON" : "Plain text",
         preview: pretty.slice(0, 300),
-        isJson: !!json
+        isJson: !!json,
+        isCandidate,
+        flags:{containsNewline:newlineHeavy,containsKeyword:keyMatch || valueMatch,longFreeform}
       };
     }
 
@@ -4641,11 +4822,12 @@ rows.push([
       output.innerHTML = notesRecoveryCandidates.map((entry, idx) => {
         const sizeKiB = (entry.bytes / 1024).toFixed(2);
         const flagList = [];
-        if (entry.flags.plainTextLong) flagList.push(">100 chars plain text");
-        if (entry.flags.containsNewline) flagList.push("contains newlines");
-        if (entry.flags.containsKeyword) flagList.push("keyword match");
-        if (entry.flags.hasJsonLongStringFields) flagList.push("JSON long string fields");
-        if (entry.flags.longFreeform) flagList.push("long freeform");
+        const flags=entry.flags ?? {};
+        if (flags.plainTextLong) flagList.push(">100 chars plain text");
+        if (flags.containsNewline) flagList.push("contains newlines");
+        if (flags.containsKeyword) flagList.push("keyword match");
+        if (flags.hasJsonLongStringFields) flagList.push("JSON long string fields");
+        if (flags.longFreeform) flagList.push("long freeform");
         const previewLimit = entry.expanded ? 2000 : 300;
         const preview = (entry.value || "").slice(0, previewLimit);
         return `<label class="block border border-white/10 rounded-lg p-3">
@@ -4653,7 +4835,7 @@ rows.push([
             <input type="radio" name="notesRecoveryCandidate" value="${idx}" ${idx === 0 ? "checked" : ""} />
             <div class="font-semibold break-all">Key: ${escapeHtml(entry.key)}</div>
           </div>
-          <div class="muted text-xs">Size: ${sizeKiB} KiB • Type: ${entry.kind} • Looks like JSON: ${entry.isJson ? "yes" : "no"} • Long freeform text: ${entry.flags.longFreeform ? "yes" : "no"}</div>
+          <div class="muted text-xs">Size: ${sizeKiB} KiB • Type: ${entry.kind} • Looks like JSON: ${entry.isJson ? "yes" : "no"} • Long freeform text: ${flags.longFreeform ? "yes" : "no"}</div>
           ${flagList.length ? `<div class="text-[11px] text-amber-300 mt-1">Highlighted: ${escapeHtml(flagList.join(" • "))}</div>` : `<div class="text-[11px] muted mt-1">No candidate highlights.</div>`}
           <pre class="text-xs whitespace-pre-wrap break-words mt-2">${escapeHtml(preview || "")}${entry.value.length > previewLimit ? "\n…" : ""}</pre>
           <button type="button" class="btn btn-ghost btn-toolbar nav-btn mt-2" data-notes-recovery-expand="${idx}">${entry.expanded ? "Collapse preview" : "Expand preview"}</button>
@@ -4712,6 +4894,8 @@ rows.push([
     }
 
     function restoreSelectedNotesCandidate() {
+      if (window.TaskPointsCore?.usesIsolatedNotesCollection?.() || window.TaskPointsCore?.usesDetachedNotesCollection?.())
+        return recoverOwnedNotesCandidate(false);
       const selected = getSelectedNotesRecoveryCandidate();
       if (!selected) {
         alert("Select a notes candidate first.");
@@ -4745,6 +4929,8 @@ rows.push([
     }
 
     function appendSelectedNotesCandidate() {
+      if (window.TaskPointsCore?.usesIsolatedNotesCollection?.() || window.TaskPointsCore?.usesDetachedNotesCollection?.())
+        return recoverOwnedNotesCandidate(true);
       const selected = getSelectedNotesRecoveryCandidate();
       if (!selected) {
         alert("Select a notes candidate first.");
@@ -4758,6 +4944,35 @@ rows.push([
         allowEmptyReplace: true
       });
       alert(`Selected value appended into ${NOTES_RECOVERY_TARGET_KEY}.`);
+    }
+
+    async function recoverOwnedNotesCandidate(append) {
+      const selected=getSelectedNotesRecoveryCandidate();
+      if (!selected) return alert('Select a notes candidate first.');
+      const runtime=window.TaskPointsStateRuntimeV2;
+      try {
+        const proof=await runtime.readIsolatedNotesCollection();
+        let text=selected.value;
+        if (append) {
+          if (!confirm(`Append value from "${selected.key}" into Notes?`)) return;
+          text=mergeNotesForRecovery(proof.text,text,selected.key);
+        } else {
+          if (!confirm(`Restore notes from localStorage key "${selected.key}" into Notes? This keeps the source key.`)) return;
+          if (!proof.text.trim()) {
+            if (!text.trim()) return alert('Selected key is empty; nothing to restore.');
+            if (!confirm('Current notes are empty. Confirm restore.')) return;
+          } else {
+            const choice=(prompt('Current notes are not empty. Type: append (default), replace, or cancel.','append') || 'append').trim().toLowerCase();
+            if (choice==='replace') {
+              if (!confirm('Replace current notes with selected notes?')) return;
+            } else if (choice==='append' || choice==='') text=mergeNotesForRecovery(proof.text,text,selected.key);
+            else return;
+          }
+        }
+        if (localStorage.getItem(selected.key)!==selected.value) throw new Error('The Notes recovery source changed.');
+        await runtime.restoreIsolatedNotes(text,proof.basis);
+        alert('Notes restored and verified.');
+      } catch (error) {alert(`Notes recovery stopped. ${error.message}`);}
     }
 
     async function copySelectedNotesCandidate() {

@@ -480,21 +480,29 @@ function formatLongDate(key) {
     let state = syncStateWithMatchups(loadState(), { persist: false, pathName: 'boot:syncStateWithMatchups' });
 
     function renderSchedule() {
-      state = syncStateWithMatchups(loadState(), { persist: false, pathName: 'renderSchedule:syncStateWithMatchups' });
-      const changed = ensureUpcomingSchedule(state, 7, tomorrowDateKey(), false);
-      if (changed) logBootReadOnlySkip('renderSchedule:ensureUpcomingSchedule');
+      const core=window.TaskPointsCore;
+      const linked=core?.usesIsolatedSeasonWriters?.() && core?.usesIsolatedGoldCollection?.();
+      state = linked ? loadState() : syncStateWithMatchups(loadState(), { persist: false, pathName: 'renderSchedule:syncStateWithMatchups' });
+      if (!linked && ensureUpcomingSchedule(state, 7, tomorrowDateKey(), false)) logBootReadOnlySkip('renderSchedule:ensureUpcomingSchedule');
 
       const intro = $("scheduleIntro");
       if (intro) {
-        intro.textContent = `The next seven days of scheduled matchups, including ${getYouName(state)}. The list updates automatically whenever players are added or removed.`;
+        intro.textContent = linked ? 'Saved matchups for the next seven days.'
+          : `The next seven days of scheduled matchups, including ${getYouName(state)}. The list updates automatically whenever players are added or removed.`;
       }
 
       const container = $("scheduleContainer");
       container.innerHTML = "";
+      if (linked && core.isIsolatedProfileWriteBlocked()) {
+        container.textContent='The saved schedule is waiting for recovery verification.';
+        return;
+      }
 
-      const schedule = Array.isArray(state.schedule)
-  ? state.schedule.filter((day) => day && typeof day.date === "string")
-  : [];
+      const today=linked ? core.todayKey() : '';
+      const last=linked ? core.addDaysToDateKey(today,6) : '';
+      const schedule = (Array.isArray(state.schedule) ? state.schedule : [])
+        .filter(day=>typeof day?.date==='string' && (!linked || day.date>=today && day.date<=last));
+      if (linked) schedule.sort((a,b)=>a.date.localeCompare(b.date));
       if (!schedule.length) {
         const empty = document.createElement("section");
         empty.className = "glass";
@@ -517,6 +525,12 @@ function formatLongDate(key) {
         heading.className = "matchup-day";
         heading.textContent = formatLongDate(day.date);
         section.appendChild(heading);
+        if (linked && day.isolatedSeasonForecast===1 && day.forecastStatus==='preview') {
+          const preview=document.createElement('p');
+          preview.className='text-sm muted';
+          preview.textContent='Projected pairings. The slate is confirmed on game day.';
+          section.appendChild(preview);
+        }
 
         const list = document.createElement("ul");
         list.className = "space-y-1";
@@ -527,7 +541,8 @@ function formatLongDate(key) {
         if (!pairings.length && !byeIds.length) {
           const li = document.createElement("li");
           li.className = "text-sm muted";
-          li.textContent = "No matchups scheduled.";
+          li.textContent = linked && day.forecastStatus==='waiting'
+            ? 'Waiting for a complete Season slate.' : 'No matchups scheduled.';
           list.appendChild(li);
         }
 
@@ -563,7 +578,10 @@ function formatLongDate(key) {
       window.auditTodaySchedule = runTodayScheduleAudit;
     });
     window.addEventListener("storage", (e) => {
-      if (e.key === STORAGE_KEY) {
+      const core=window.TaskPointsCore;
+      if (e.key === STORAGE_KEY || (e.key==='taskpoints_recovery_write_lock_v1'
+        && core?.usesIsolatedSeasonWriters?.() && core?.usesIsolatedGoldCollection?.())) {
+        invalidatePageStateCache();
         renderSchedule();
       }
     });

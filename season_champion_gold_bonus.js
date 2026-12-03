@@ -394,6 +394,7 @@
 
     const wrapped = function getHomepageGoldValueWithChampionBonus(playerId) {
       const base = original.apply(this, arguments);
+      if (global.TaskPointsCore?.usesIsolatedGoldCollection?.()) return base;
       // The pre-ledger historical margin + championship calculation is ONLY
       // appropriate before the November 2026 Gold wallet launched. During
       // Home boot this addon can install before/after the Greed Gold adapter.

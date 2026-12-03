@@ -628,6 +628,7 @@ const draftOptions = {
   }
 
 function persistSeasonState(state, savePath = 'season-preview', saveOptions = {}) {
+  if (core.usesIsolatedSeasonWriters?.()) return null;
   if (typeof core.saveStateSnapshot === 'function') {
     try {
       const saved = core.saveStateSnapshot(state, { savePath, ...saveOptions });
@@ -1352,7 +1353,7 @@ function getRoundForToday(season, dateKey = getEffectiveDateKey()) {
       <section class="glass season-card season-admin-panel">
         <h3 class="season-section-title">Admin: Finalize / archive</h3>
         <p class="muted text-sm">Finalizing archives the full season, moves it to Trophy Case history, sets latestSeasonId, and clears currentSeason.</p>
-        <button type="button" class="btn btn-success btn-toolbar" data-season-action="admin-finalize-season" ${canFinalize ? '' : 'disabled'}>Finalize and archive current Season</button>
+        <button type="button" class="btn btn-success btn-toolbar" data-season-action="admin-finalize-season" data-season-id="${escapeHtml(season.id)}" ${canFinalize ? '' : 'disabled'}>Finalize and archive current Season</button>
         ${canFinalize ? '' : '<p class="muted text-xs mt-2">Finals must be complete before manual finalization is available.</p>'}
       </section>`;
   }
@@ -1674,6 +1675,7 @@ function getRoundForToday(season, dateKey = getEffectiveDateKey()) {
   }
 
   function loadSeasonState(options = {}) {
+    if (core.usesIsolatedSeasonWriters?.()) return normalizeSeasonViewState(loadRawSeasonState());
     const prepared = prepareSeasonStateForPreview(loadRawSeasonState(), options);
     let nextState = prepared.state;
     let changed = Boolean(prepared.changed);
@@ -1730,16 +1732,13 @@ function saveAndRenderSeason(nextState, savePath = 'season-preview-action', save
     saveAndRenderSeason({ ...state, currentSeason: season }, 'season-admin-seed-reorder');
   }
 
-  function replaceTodaySeasonMatchups(state, dateKey, slate) {
-    const existing = Array.isArray(state.matchups) ? state.matchups : [];
-    return existing.filter((matchup) => !(matchup?.dateKey === dateKey && matchup?.seasonId === state.currentSeason?.id)).concat(slate.allMatchups || []);
-  }
-
   function matchupHasCompletedScore(matchup) {
     return Number.isFinite(Number(matchup?.scoreA)) && Number.isFinite(Number(matchup?.scoreB));
   }
 
   function attachSeasonInteractions(root) {
+    if (root && core.usesIsolatedSeasonWriters?.() && core.usesIsolatedGoldCollection?.())
+      root.__verifiedBracketSource=core.readTaskPointsStoredState()?.currentSeason;
     if (!root || root.__seasonInteractionsAttached) return;
     root.__seasonInteractionsAttached = true;
     let dragFrom = null;
@@ -1876,10 +1875,24 @@ function saveAndRenderSeason(nextState, savePath = 'season-preview-action', save
         return;
       }
       if (action === 'admin-assign-slot') {
-        const state = currentMountedState();
         const seriesId = button.dataset.seriesId;
         const slot = button.dataset.slot === 'B' ? 'B' : 'A';
         const playerId = root.querySelector(`[data-admin-slot-player="${CSS.escape(seriesId)}"][data-slot="${slot}"]`)?.value || '';
+        if (core.usesIsolatedSeasonWriters?.() && core.usesIsolatedGoldCollection?.()) {
+          const expected=root.__verifiedBracketSource;
+          button.disabled=true;
+          global.TaskPointsStateRuntimeV2.runIsolatedSeasonMaintenance('assign',getDateKey(new Date()),{seriesId,slot,playerId,expected}).then(result=>{
+            const proof=result.receipt?.intent?.profile?.season?.assignment;
+            if (!result.confirmedDurable || proof?.seasonId!==expected?.id || proof.seriesId!==seriesId
+              || proof.slot!==slot || proof.playerId!==playerId) throw Error('Review the slot and retry after the pending operation finishes.');
+            mountSeasonView();
+            alert('The recorded winner was verified and the bracket slot was saved.');
+          }).catch(error=>alert('Slot assignment paused. '+(error.message==='profile_recovery_request_stale'
+            ? 'The Season changed. Reload and review the bracket.' : error.message)))
+            .finally(()=>{button.disabled=false;});
+          return;
+        }
+        const state = currentMountedState();
         const result = typeof core.assignSeasonBracketSlot === 'function' ? core.assignSeasonBracketSlot(state.currentSeason, seriesId, slot, playerId, { nowISO: nowIso() }) : { ok: false, error: 'helper_unavailable' };
         if (!result.ok) { alert(`Slot assignment failed: ${result.error || 'unknown error'}`); return; }
         saveAndRenderSeason({ ...state, currentSeason: result.season }, 'season-admin-assign-slot');
@@ -1892,16 +1905,45 @@ function saveAndRenderSeason(nextState, savePath = 'season-preview-action', save
         const hasScores = existing.some(matchupHasCompletedScore);
         const message = hasScores ? 'This date has completed/synced scores. Regenerate anyway? This may replace unsaved/unplayed matchups for this date.' : 'This may replace unsaved/unplayed matchups for this date.';
         if (typeof global.confirm === 'function' && !global.confirm(message)) return;
+        if (core.usesIsolatedSeasonWriters?.()) {
+          button.disabled = true;
+          global.TaskPointsStateRuntimeV2.runIsolatedSeasonMaintenance('regenerate',dateKey).then(result => {
+            if (result.unchanged) alert('The saved Season slate is already current.');
+            else if (result.confirmedDurable) {
+              mountSeasonView();
+              alert('Today’s Season slate was regenerated and verified.');
+            }
+          }).catch(error => {
+            console.warn('Verified Season regeneration stopped.', error);
+            alert('Season regeneration could not be verified. The saved results remain protected.');
+          }).finally(() => { button.disabled = false; });
+          return;
+        }
         const slate = typeof core.buildSeasonDailySlate === 'function' ? core.buildSeasonDailySlate(state, dateKey, { nowISO: nowIso() }) : { ok: false, errors: ['helper unavailable'] };
         if (!slate.ok) { alert(`Slate regeneration failed: ${(slate.errors || []).join('; ') || 'unknown error'}`); return; }
-        const nextState = { ...state, currentSeason: slate.updatedSeason || state.currentSeason, matchups: replaceTodaySeasonMatchups(state, dateKey, slate) };
+        const nextState = { ...state, currentSeason: slate.updatedSeason || state.currentSeason, matchups: core.replaceTodaySeasonMatchups(state, dateKey, slate) };
         saveAndRenderSeason(nextState, 'season-admin-regenerate-slate');
         alert(`Regenerated ${slate.allMatchups.length} Season matchups. ${(slate.warnings || []).join(' ')}`);
         return;
       }
       if (action === 'admin-resync-results') {
-        const state = currentMountedState();
         const dateKey = getDateKey(new Date());
+        if (core.usesIsolatedSeasonWriters?.()) {
+          button.disabled=true;
+          global.TaskPointsStateRuntimeV2.runIsolatedSeasonMaintenance('series',dateKey).then(result=>{
+            if (result.unchanged) {
+              alert('Re-sync checked the saved results. No changes were made.');
+              return;
+            }
+            if (!result.confirmedDurable || result.receipt?.intent?.profile?.season?.kind!=='series')
+              throw Error('Retry after the previous Season operation finishes.');
+            mountSeasonView();
+            alert('Re-sync complete. Recorded results and applicable Gold were verified.');
+          }).catch(error=>alert('Season re-sync paused. '+error.message))
+            .finally(()=>{button.disabled=false;});
+          return;
+        }
+        const state = currentMountedState();
         const now = nowIso();
         const syncResult = typeof core.syncCurrentSeasonSeriesFromRecordedResults === 'function'
           ? core.syncCurrentSeasonSeriesFromRecordedResults(state, { nowISO: now })
@@ -1952,7 +1994,22 @@ function saveAndRenderSeason(nextState, savePath = 'season-preview-action', save
         return;
       }
       if (action === 'admin-finalize-season') {
+        const ownsSeason=core.usesIsolatedSeasonWriters?.() && core.usesIsolatedGoldCollection?.();
+        const expected=ownsSeason ? core.readTaskPointsStoredState()?.currentSeason : null;
         if (typeof global.confirm === 'function' && !global.confirm('Finalize and archive this Season Championship? This moves currentSeason to seasonHistory and clears currentSeason.')) return;
+        if (ownsSeason) {
+          const seasonId=button.dataset.seasonId;
+          button.disabled=true;
+          global.TaskPointsStateRuntimeV2.runIsolatedSeasonMaintenance('finalize',getDateKey(new Date()),{seasonId,expected}).then(result=>{
+            const proof=result.receipt?.intent?.profile?.season?.finalization;
+            if (!result.unchanged && (!result.confirmedDurable || proof?.seasonId!==seasonId))
+              throw Error('Retry after the previously requested Season operation has finished.');
+            mountSeasonView();
+            alert('The Season archive and championship payout are verified.');
+          }).catch(error=>alert('Season archive paused. '+error.message))
+            .finally(()=>{button.disabled=false;});
+          return;
+        }
         const state = currentMountedState();
         const result = typeof core.finalizeCurrentSeason === 'function' ? core.finalizeCurrentSeason(state, { dateKey: getDateKey(new Date()) }) : { ok: false, error: 'helper_unavailable' };
         if (!result.ok) { alert(`Finalize failed: ${result.error || 'unknown error'}`); return; }
@@ -2057,11 +2114,22 @@ function saveAndRenderSeason(nextState, savePath = 'season-preview-action', save
     renderBracketPlayerMeta
   };
 
+  function startSeasonView() {
+    mountSeasonView();
+    const runtime=global.TaskPointsStateRuntimeV2;
+    if (!core.usesIsolatedSeasonWriters?.() || !core.usesIsolatedGoldCollection?.() || !runtime) return;
+    runtime.readIsolatedFullProfileRecovery('season').then(async id=>{
+      if (!id) return;
+      const result=await runtime.resumeIsolatedFullProfileRecovery(id,true);
+      if (result.confirmedDurable) mountSeasonView();
+    }).catch(error=>console.warn('Verified Season operation remains pending.',error));
+  }
+
   if (global.document) {
     if (global.document.readyState === 'loading') {
-      global.document.addEventListener('DOMContentLoaded', mountSeasonView);
+      global.document.addEventListener('DOMContentLoaded', startSeasonView);
     } else {
-      mountSeasonView();
+      startSeasonView();
     }
   }
 })(typeof window !== 'undefined' ? window : globalThis);

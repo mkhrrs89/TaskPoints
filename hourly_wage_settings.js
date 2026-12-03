@@ -44,6 +44,11 @@
     const form = doc?.getElementById?.('hourlyWageForm');
     if (!input || !form || form.dataset.hourlyWageBound === '1') return false;
     form.dataset.hourlyWageBound = '1';
+    if (global.TaskPointsCore?.usesIsolatedPaySettings?.())
+      return global.TaskPointsStateRuntimeV2?.bindIsolatedPaySetting?.({field:'hourlyWage',input,form,
+        parse:text=>{const {valid,amount}=parseAmount(text);return {valid,value:amount};},read:savedAmount,
+        status:(message,error)=>setStatus(doc,message,error),invalid:'Enter a nonnegative amount with up to two decimal places.',
+        saved:value=>value===null ? 'Hourly wage cleared.' : 'Hourly wage saved: $'+value.toFixed(2)+' per hour.'});
     try {
       const wage = savedAmount(loadState(global.TaskPointsCore));
       input.value = wage === null ? '' : wage.toFixed(2);

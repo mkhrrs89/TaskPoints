@@ -241,6 +241,7 @@
 </section>
     
     <!-- Where we render daily matchup groups -->
+    <p id="matchupCorrectionStatus" role="status"></p>
     <section id="matchupsChronological" class="space-y-4"></section>
     <section id="matchupsByPlayer" class="space-y-4 hidden"></section>
   </div>
@@ -921,7 +922,12 @@ document
   .getElementById("exportMatchupsCsvBtn")
   ?.addEventListener("click", exportMatchupsForSelectedRange);
   
-    function renderMatchups(){
+    async function renderMatchups(){
+      if (window.TaskPointsCore?.usesIsolatedTaskScoring?.() && !await TaskPointsCore.refreshIsolatedTaskScoring()) {
+        $("matchupsChronological").textContent = 'Verified Task scores unavailable.';
+        $("matchupsByPlayer").textContent = 'Verified Task scores unavailable.';
+        return;
+      }
       state = load();
 
 // sync may write back; keep local state updated
@@ -978,6 +984,12 @@ state = syncYouMatchupsWithCompletions(state, { persist: false, pathName: 'rende
       }
 
       function generateRetroMatchupsForDate(dateKeyStr) {
+        if (window.TaskPointsCore?.usesIsolatedTaskScoring?.())
+          return TaskPointsCore.runWithVerifiedTaskScoring(() => generateRetroMatchupsVerified(dateKeyStr));
+        return generateRetroMatchupsVerified(dateKeyStr);
+      }
+
+      function generateRetroMatchupsVerified(dateKeyStr) {
         let nextState = load();
         nextState = syncYouMatchupsWithCompletions(nextState, { persist: true, pathName: 'generateRetroMatchupsForDate:syncYouMatchupsWithCompletions' });
 
@@ -1071,8 +1083,72 @@ const matchup = {
         renderMatchups();
       }
 
+      let savingLinkedMatchup = false;
+      function showPendingMatchupCorrection(id) {
+        const status = $("matchupCorrectionStatus");
+        if (!status) return;
+        const link = document.createElement("a");
+        link.href = "rollback.html?profile=" + encodeURIComponent(id);
+        link.textContent = "Resume matchup correction";
+        status.replaceChildren(link);
+      }
+
+      async function editLinkedMatchupScores(matchup) {
+        if (savingLinkedMatchup) return;
+        if (!matchup.id) {
+          alert("This settled matchup needs review before it can be corrected.");
+          return;
+        }
+        const expected = structuredClone(matchup);
+        const status = $("matchupCorrectionStatus");
+        savingLinkedMatchup = true;
+        status.textContent = "Verifying the matchup and its original payout…";
+        try {
+          const core=TaskPointsCore, day=getMatchupDateKey(matchup);
+          const you=matchup.playerAId==="YOU" ? 0 : matchup.playerBId==="YOU" ? 1 : -1;
+          const scores=[matchup.scoreA,matchup.scoreB];
+          let correctYou=false;
+          if (you>=0 && day<core.todayKey() && core.usesIsolatedSeasonWriters?.() && core.usesIsolatedGoldCollection?.()) {
+            const verified=await core.runWithVerifiedTaskScoring(()=>
+              core.youDailyTotalsWithInertia(core.readTaskPointsStoredState())[day]);
+            if (!Number.isFinite(verified)) throw Error("The verified Task score is unavailable.");
+            if (verified!==scores[you]) {
+              if (!confirm(`Use the verified Task score of ${verified} in place of ${scores[you]}? The opponent's score will stay the same.`)) {
+                status.textContent="";
+                return;
+              }
+              scores[you]=verified;
+              correctYou=true;
+            }
+          }
+          if (!correctYou) {
+            for (const side of [0,1]) {
+              if (side===you) continue;
+              const playerId=side===0 ? matchup.playerAId : matchup.playerBId;
+              scores[side]=requestScoreInput(getName(playerId,matchup),scores[side]);
+              if (scores[side]===null) {
+                status.textContent="";
+                return;
+              }
+            }
+          }
+          const id = await TaskPointsStateRuntimeV2.startIsolatedMatchupSettlement(matchup.id,expected,scores,correctYou);
+          window.location.href = "rollback.html?profile=" + encodeURIComponent(id);
+        } catch (error) {
+          status.textContent = "Matchup correction paused. " + error.message;
+          const pending = await TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery("matchups").catch(()=>null);
+          if (pending) showPendingMatchupCorrection(pending);
+        } finally {
+          savingLinkedMatchup = false;
+        }
+      }
+
       function editMatchupScores(matchup) {
         if (!matchup) return;
+        if (window.TaskPointsCore?.usesIsolatedMatchupCorrection?.()) {
+          void editLinkedMatchupScores(matchup);
+          return;
+        }
         const key = getMatchupDateKey(matchup);
         if (!key) {
           alert("This matchup is missing a date.");
@@ -1534,17 +1610,32 @@ function save(nextState, savePath = 'matchups-save') {
   try {
     const existing = load() || {};
     const fullState = { ...existing, ...(nextState || {}) };
+    const options = { storageKey: STORAGE_KEY, savePath, ...window.TaskPointsCore?.verifiedScoringSaveOptions?.() };
+    if (window.TaskPointsCore?.isIsolatedTaskCollectionSelected?.()) {
+      // Scoring consumes the verified completion projection. Only the matchup
+      // domains belong in the legacy write; keep the exact current Task shadow.
+      const live=TaskPointsCore.parseTaskPointsStorageJson(localStorage.getItem(STORAGE_KEY),null);
+      if (!Array.isArray(live?.tasks) || !Array.isArray(live.completions))
+        throw new Error('The collection snapshot is unreadable.');
+      const result=TaskPointsCore.saveStateSnapshot({...live,matchups:fullState.matchups,gameHistory:fullState.gameHistory,
+        opponentDripSchedules:fullState.opponentDripSchedules},options);
+      if (result?.skipped || result?.blockedByQuotaCircuit || !result?.state)
+        throw new Error('The matchup save could not be verified.');
+      pageStateCache=result.state;
+      pageStateCacheDirty=false;
+      return result.state;
+    }
     if (window.TaskPointsCore?.mergeAndSaveState) {
       // Matchups only edits matchup/game-history domains. Always merge with the
       // latest full app snapshot so Home-only histories (weight, VO2, live H2H
       // differential samples) cannot be replaced by this page's partial state.
-      const saved = TaskPointsCore.mergeAndSaveState(fullState, { storageKey: STORAGE_KEY, savePath }).state;
+      const saved = TaskPointsCore.mergeAndSaveState(fullState, options).state;
       pageStateCache = saved;
       pageStateCacheDirty = false;
       return saved;
     }
     if (window.TaskPointsCore?.saveStateSnapshot) {
-      const saved = TaskPointsCore.saveStateSnapshot(fullState, { storageKey: STORAGE_KEY, savePath }).state;
+      const saved = TaskPointsCore.saveStateSnapshot(fullState, options).state;
       pageStateCache = saved;
       pageStateCacheDirty = false;
       return saved;
@@ -1562,7 +1653,14 @@ function save(nextState, savePath = 'matchups-save') {
 }
 
       
-    document.addEventListener("DOMContentLoaded", renderMatchups);
+    document.addEventListener("DOMContentLoaded", () => {
+      renderMatchups();
+      window.TaskPointsCore?.watchIsolatedTaskDone?.(renderMatchups);
+      if (window.TaskPointsCore?.usesIsolatedMatchupCorrection?.())
+        window.TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery("matchups")
+          .then(id=>{ if (id) showPendingMatchupCorrection(id); })
+          .catch(error=>{ $("matchupCorrectionStatus").textContent = "Matchup recovery could not be verified. " + error.message; });
+    });
     document.addEventListener("DOMContentLoaded", () => {
       const tabs = document.querySelectorAll("#matchupTabs [data-tab]");
       const chrono = $("matchupsChronological");

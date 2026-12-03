@@ -10,8 +10,8 @@
 | Measure | Current | What it actually means |
 | --- | ---: | --- |
 | **Nonpilot engineering checkpoints verified** | **8 / 23** | Eight *preview foundations* have passing evidence. This is a count, **not** "35% ready" or a prediction of time to completion. |
-| Checkpoints under active development | **6** | Work has begun, but their pass conditions are **not** met. |
-| Checkpoints still open | **9** | No complete evidence for their pass condition. |
+| Checkpoints under active development | **9** | Work has begun, but their pass conditions are **not** met. |
+| Checkpoints still open | **6** | No complete evidence for their pass condition. |
 | **Next weighted gate: nonpilot migration** | **0 / 12 points credited** | Only earns the **12** points when all 23 checkpoints and the gate's stated acceptance conditions pass. |
 | **Total weighted cutover-readiness rubric** | **67 / 100 points** | Five previously credited planning gates, **not** 67% of engineering hours/code/remaining time. |
 | **Other blocked cutover gates** | **11 + 5 + 3 + 2 points** | Production writer fencing; independent off-device recovery; physical iPhone Safari; explicit authorization/cutover. |
@@ -71,21 +71,21 @@ These are **required groundwork**, intentionally less ambitious than deployed st
 | P07 | Verified | Three independent Game UI preferences are located and source-validated without changing old keys. This does **not** cover all app preferences. | [Game preferences contracts](tests/state_runtime_v2_game_preferences_source_contract.test.js) |
 | P08 | Verified | Habit-order sidecar can be inspected/reconciled in a preview with retention of existing live ordering/storage authority. | [Habit-order sidecar contracts](tests/state_runtime_v2_habit_order_sidecar_contract.test.js) |
 
-## Stage M — actual nonpilot feature migration (0 Verified; 6 Working, 3 Open)
+## Stage M — actual nonpilot feature migration (0 Verified; 7 Working, 2 Open)
 
 A preview test does **not** satisfy these. For each feature, success must show that a genuine user action produces a single durable logical change in V2 **under the required admission/generation rules**, survives restart/quota/interruption, preserves the original V1 compatibility and rollback route, and works from the actual page. Do **not** enable live authority while the separate writer-fence and recovery gates remain blocked.
 
 | ID | Status | Pass condition required before marking Verified | Current blocker / evidence |
 | --- | --- | --- | --- |
 | M01 | Working | Exhaustive, reviewed inventory maps **every** authoritative field, localStorage key, IndexedDB store, pending journal and cross-page writer to its V2 owner or preserved auxiliary storage, including imports and resets. | [Initial M01 inventory](docs/state-runtime-v2-m01-storage-audit.md): 170 files enumerated, 170 inspected, 146 key/source entries, 78 writer-path anchors, 30 named V1 fields. [Writer matrix](docs/state-runtime-v2-writer-handoff-matrix.md) and [legacy writer tests](tests/state_runtime_v2_legacy_writer_inventory_contract.test.js) remain incomplete; root-source inspection is complete, but all 78 writer handoffs, indirect call paths and keys/fields require verified ownership. |
-| M02 | Working | Real Home/Tasks actions (create, edit, delete, finish, historical completion) take admitted transactional V2 writes, with synchronous pre-paint durability and V1 fallback/parity. | Preview task actions/journal protections exist, but [Home](index.html) and [Task journal](task_mutation_journal.js) still use V1 paths; no proven live handoff. |
-| M03 | Working | Real Today page add/edit/reorder/remove and notes writes use admitted V2 day-row transactions and survive reload/quota without losing empty/absent days. | Preview Today's row/rebuild/recovery work exists; [Today](today.html) still uses legacy `saveTodayStore()`. |
-| M04 | Working | Real Projects create/edit/delete/order operations commit as admitted atomic V2 changes with compatible project exports/restores. | Preview project reconcile + cooperative writer experiments exist, but [Home](index.html) keeps a direct `tp_projects_v1` path. |
-| M05 | Working | Real Notes first edit, rapid/repeated edits, dirty markers and snapshot continuation are durable/coherent as an admitted V2 write, including interruption and restart. | Preview Notes first-edit/sync experiments exist. [Notes page](notes.html) continues legacy writer/cache behavior. |
-| M06 | Working | Real Game/player/season/matchup changes and separate player sort/group/gallery settings use admitted V2 transactions while maintaining original behavior and images. | Preview Game projection/action, image and preference audits exist; [Game](game.html) still writes through V1. |
-| M07 | Open | Real Gold ledger/economy/settlement events have exactly-once admitted V2 commits, validated balances and compatible recovery without changing gameplay outcomes. | Gold preview audits only; live feature saves not migrated. |
-| M08 | Open | All remaining auxiliary preferences, Habit-order sidecars, Today settings and other M01-discovered keys have verified ownership and durable write paths without data loss. | Partial sidecar and Game preference previews; whole-app auxiliary inventory incomplete. |
-| M09 | Open | All nonpilot writers can navigate Home ↔ Today ↔ Notes ↔ Game ↔ Settings and preserve one logical edit through page close/reopen and coexistence with pending journals. | Page-level simulations exist, but no end-to-end deployed V2 authority across pages. |
+| M02 | Working | Real Home/Tasks actions (create, edit, delete, finish, historical completion) take admitted transactional V2 writes, with synchronous pre-paint durability and V1 fallback/parity. | Real controls have verified synthetic V2 writes, durable feedback and supported detached V1 rollback. Changed settlement recovery, some historical sources and the live writer handoff remain open. IndexedDB acknowledgement is asynchronous. [M02 acceptance and shared infrastructure](experiments/v2-home-plus-one-day/FULL-HOME.md#m02-recovery-reassessment-against-the-original-acceptance) |
+| M03 | Working | Real Today page add/edit/reorder/remove and notes writes use admitted V2 day-row transactions and survive reload/quota without losing empty/absent days. | Real Today list controls use verified V2 day rows in the synthetic fixture, including recovery and detached V1 re-admission. The existing iPhone handoff, old-client retirement, and cross-domain qualification remain open. [M03 acceptance](experiments/v2-home-plus-one-day/FULL-HOME.md#m03-today-collection-acceptance) |
+| M04 | Working | Real Projects create/edit/delete/order operations commit as admitted atomic V2 changes with compatible project exports/restores. | Real Project and subtask controls use verified V2 rows in synthetic storage, including profile recovery and detached V1 readmission. Physical iPhone, old-client and cross-domain qualification remain open. [M04 acceptance](experiments/v2-home-plus-one-day/FULL-HOME.md#m04-projects-collection-acceptance) |
+| M05 | Working | Real Notes first edit, rapid/repeated edits, dirty markers and snapshot continuation are durable/coherent as an admitted V2 write, including interruption and restart. | Synthetic Notes uses verified V2 receipts, restartable drafts, profile recovery and detached V1 readmission. Physical iPhone and cross-domain qualification remain open. [M05 acceptance](experiments/v2-home-plus-one-day/FULL-HOME.md#m05-notes-collection-acceptance) |
+| M06 | Working | Real Game/player/season/matchup changes and separate player sort/group/gallery settings use admitted V2 transactions while maintaining original behavior and images. | Verified forecasts follow supported roster, bracket and Season changes. Home can resume a missed slate with a sealed plan. Season can repair an empty slot from a verified recorded winner. Other admin and Audit repairs and fixtures without historical evidence remain held. [M06 acceptance](experiments/v2-home-plus-one-day/FULL-HOME.md#future-season-forecasts-and-corrections-after-payout) |
+| M07 | Working | Real Gold ledger/economy/settlement events have exactly-once admitted V2 commits, validated balances and compatible recovery without changing gameplay outcomes. | Matchups can apply a verified Task correction to a supported paid result using the existing net adjustment rules. Gold backup restore preserves independent changes and refuses later dependent games. Bracket reversals, dependent restoration, remaining displays and detached edits stay open. [M07 acceptance](experiments/v2-home-plus-one-day/FULL-HOME.md#future-season-forecasts-and-corrections-after-payout) |
+| M08 | Working | All remaining auxiliary preferences, Habit-order sidecars, Today settings and other M01-discovered keys have verified ownership and durable write paths without data loss. | Synthetic V2 owns Habit and Vice ordering, group positions and sort selections, and Work Hours pay settings. Other auxiliary ownership and whole-app inventory review remain open. [M08 acceptance](experiments/v2-home-plus-one-day/FULL-HOME.md#m08-habit-ordering-and-work-hours-settings) |
+| M09 | Working | All nonpilot writers can navigate Home ↔ Today ↔ Notes ↔ Game ↔ Settings and preserve one logical edit through page close/reopen and coexistence with pending journals. | Cross-page qualification has started in synthetic storage. Unsupported writer combinations and production cutover qualification remain open. [M09 evidence](experiments/v2-home-plus-one-day/FULL-HOME.md#m09-cross-page-durability) |
 
 ## Stage C — complete nonpilot migration acceptance (0 Verified; 6 Open)
 
@@ -242,5 +242,54 @@ See [weighted acceptance rubric](docs/state-runtime-v2-weighted-milestones.md) f
 | 2026-11-16 — M02 Task journal cleanup after a full save | **8 → 8 / 23** | **0 new checkpoints verified.** Both ordinary saves and idle compaction recheck the exact verified snapshot bytes before clearing pending edits. An unchanged journal clears without a second parse or row-by-row search. If the journal changes, cleanup retains new edits and keeps repeated or opposing operations together. The browser reload scenario recovers the Task edit alongside a competing snapshot change. Seven paired phone-sized WebKit runs with 2,000 Tasks, 600 pending edits and 7,300 completions measured median full compaction at 244 ms before and 225 ms after. V1 retains authority. Admitted V2 writes from the real Task actions and physical iPhone validation remain open. |
 
 | 2026-11-16 — M02 Home Task parity acceptance and quiet-gate regression | **8 → 8 / 23** | **0 newly verified.** Corrected the Home verified-secondary navigation test to enforce the existing 20-second heavy-maintenance quiet period (refusing early IndexedDB access, then requiring eventual progress). Extended the real Home Task create/edit/trash browser scenario to independently verify the isolated V2 Tasks collection and the trashed Task record after three reloads; pilot Habit parity alone was insufficient evidence. | **M01/M02 Working; C03 Open.** These tests do not authorize or perform V2 live Task writes, and production writer fencing remains **0/78**. V1 stays authoritative; **67/100** readiness unchanged; Main neither changed nor synchronized. Full latest-head CI is required before counting this new evidence as passing. | [Quiet-gate test](https://github.com/mkhrrs89/TaskPoints/commit/99de25edd078e62d1a43e2b68dace974b2ac35cf) · [Actual Home Task parity test](https://github.com/mkhrrs89/TaskPoints/commit/18fc07e4c32436530d28ed29c3ad556bd33463a1) |
+
+### 2026-12-02 — Players simulation and paid Season archives
+
+**0 new checkpoints verified.** M06 and M07 remain Working, with **8/23**
+checkpoints verified and **67/100** weighted cutover readiness. Three
+new Chromium cases cover the actual Players and Season controls,
+including linked payout recovery and an archive bound to the verified
+Finals payout. The next closure target is the persisted future Season
+schedule and its handoff into the playable slate.
+[Synthetic acceptance and regression evidence](experiments/v2-home-plus-one-day/FULL-HOME.md#players-simulation-and-paid-season-archives)
+
+### 2026-12-02 — Saved fixtures, Season rollover and Gold restoration
+
+**0 new checkpoints verified.** M06 and M07 remain Working. The verified
+total is **8/23** and weighted cutover readiness is **67/100**. Synthetic
+evidence now covers a saved future slate, the original paid Season 3
+rollover, recorded bracket progression and verified Gold balance
+restoration. The next closure target is a recovery route for skipped
+saved fixtures with enough historical evidence to verify the result.
+[Acceptance checklist and regressions](experiments/v2-home-plus-one-day/FULL-HOME.md#saved-season-fixtures-rollover-and-gold-recovery)
+
+### 2026-12-02 — Skipped recorded fixtures and final YOU settlement
+
+**0 new checkpoints verified.** M06 and M07 remain Working, with **8/23**
+verified and **67/100** weighted cutover readiness. Synthetic progress
+covers recorded fixture recovery, Task-driven final score settlement,
+Season Re-sync, and independent wallet adjustments during Gold restore.
+The next closure target is verified future fixture projection through
+roster and bracket changes. [Synthetic evidence and remaining writers](experiments/v2-home-plus-one-day/FULL-HOME.md#skipped-recorded-fixtures-and-final-you-score)
+
+### 2026-12-03 — Verified Season forecasts and corrections after payout
+
+**0 new checkpoints verified.** M06 and M07 remain Working with **8/23**
+verified checkpoints and **67/100** weighted cutover readiness. Synthetic
+progress covers Season forecasts, verified empty-slot repairs, restart
+of a prepared but unplayed slate, and an actual Task-derived score
+correction after a paid Players game. Dependent backup restoration and
+decided-bracket corrections remain under review.
+[Acceptance evidence and remaining work](experiments/v2-home-plus-one-day/FULL-HOME.md#future-season-forecasts-and-corrections-after-payout)
+
+### 2026-12-03 — Habit order, Work Hours settings and cross-page durability
+
+**0 new checkpoints verified.** Official readiness remains **67/100** with
+**8/23** verified. M08 and M09 are Working in synthetic storage. Real Habit
+and Vice ordering and sort controls and Work Hours pay settings use
+verified sidecars. The first interleaved cross-page sequence preserves
+independent writes after a Gold transition and browser restart. M06/M07
+holds, the remaining auxiliary inventory and production gates remain open.
+[Acceptance and remaining work](experiments/v2-home-plus-one-day/FULL-HOME.md#m08-habit-ordering-and-work-hours-settings)
 
 **Future update format:** `old verified/new verified · IDs completed · IDs still blocked · code commits · tests pass/fail · next closure target`. If work improves a Working item but doesn't finish its pass condition, explicitly write **0 new checkpoints verified**. Never report the withdrawn "98%" or a fabricated replacement.

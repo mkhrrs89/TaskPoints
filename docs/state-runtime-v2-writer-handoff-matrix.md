@@ -1048,3 +1048,159 @@ The synchronous production `journalTaskMutation()` completes its V1 write/readba
 This is useful evidence that **real** user Task edits can reach the existing V2 Task schema, but the journal itself is still the V1 authority; paused legacy tabs, all fallback writers and reset/restore paths are not atomically fenced. Consequently `allLegacyWritersFenced:false`, `canPromote:false`, and the eight known unfenced writer families remain unchanged. No source inventory anchor is reclassified as a certified V2 owner.
 
 The bridge notification excludes unrelated Work/SCWM completion batches, and automatic Task mirroring has bounded deep-idle retries rather than starting V2 work in the foreground or spinning indefinitely. These constraints are scoped exclusively to the preview-only observer.
+
+## M02 Package 5A synthetic collection evidence
+
+In the loopback experiment, the verified V2 receipt ledger owns supported Task
+IDs and their linked completion records. Independent legacy records stay under
+V1. Unsupported records remain held with their source evidence preserved. The
+actual Task mutation controls use the shared owner across Home, Today, Week,
+Archive, Trash, Log and overlapping metric editors. Game and persisted matchup
+scoring use the same verified completion read.
+
+Instrumented Task journal writes and shared snapshot replacement refuse writes
+to reserved Tasks and rewards. Existing pending journal work replays into the
+seal, and verified journal compaction can persist that same effective V1 shadow.
+Verified Matchups writes preserve the collection shadow while committing the
+matchup and related Game fields through the existing snapshot safeguards.
+Home and Settings reset/import and the Settings backup merge refuse before
+changing the owned collection. Detached rollback restores the latest verified
+collection, keeps original journal and recovery evidence and retains both
+permanent deletion and unresolved-record protections in the fresh profile.
+
+Package 5B still needs verified transitions for backup history merge, reset and
+import, plus proof for verified-secondary restore, emergency/vault and manual
+recovery, and any direct writer aliases that bypass the shared boundary. This
+browser evidence leaves the old-client fence, existing iPhone Home Screen
+handoff, and all production certification entries open. See the [Package 5
+checklist](../experiments/v2-home-plus-one-day/FULL-HOME.md#package-5-acceptance-checklist).
+
+## M02 Packages 5B and 5C synthetic recovery evidence
+
+| Writer route | Demonstrated on loopback Chromium | Remaining qualification |
+| --- | --- | --- |
+| Settings Merge Backup | Independent Weight, VO2 Max and Reminder history merges with readback. An obsolete completion or malformed backup leaves the existing snapshot intact. | Intentional recovery of missing Task rewards requires verified identity and deletion history. ZIP, Notes and scoring-history merge remain held. |
+| Home and Settings imports | JSON and ZIP full replacement are held before the app changes Tasks, Projects or image data. Export includes the latest V2 records. The detached checkpoint loader restores into fresh V1. | An in-place full import and readmission of unsupported detached edits remain open. |
+| Home and Settings Reset All | The collection boundary holds both ordinary command paths and raw removal. | Verify an intentional reset with a new generation and retained recovery evidence across all storage domains. |
+| Verified-secondary restore | The actual page holds its legacy replacement while V2 owns the source or a detached restore is incomplete. | Build a verified transition for a secondary recovery candidate carrying relevant V2 provenance. |
+| Emergency/vault and rolling backups | The real Emergency restore control and the rolling-slot writer refuse older V1 candidates. Existing backup evidence is preserved. | Verify intentional emergency recovery, including journal replay and vault lineage, through a V2 recovery transaction. |
+| Manual recovery | Verified source freeze, durable file retry, and same-checkpoint resume in a fresh disposable V1 profile. Readback keeps failed or incomplete destinations on hold. | Recovery directly into an existing V2 profile and recovery from older live copies remain open. |
+| Direct snapshot and storage aliases | The checked shared V1 save retains its existing protections. Instrumented `setItem`, `removeItem` and `clear` refuse raw authority replacement. Re-encoding that decodes to the same state can still pass the existing safeguards. | Inventory the remaining aliases and sidecar writes. Browser named-property writes and already-open uninstrumented clients are outside this proof. |
+
+These tests use synthetic storage. The physical iPhone handoff and old-client
+qualification remain separate. Production certification remains unchanged.
+
+### Authoritative synthetic transitions
+
+| Writer route | Working transition | Remaining qualification |
+| --- | --- | --- |
+| Home and Settings import | Registered JSON and ZIP can restore a profile after detached readmission. Explicit historical recovery preserves newer Task receipts and compatible additive sidecar schemas across profile generations. A legacy JSON or stored ZIP can select a single matching sealed native archive after verifying state, aux data and any image bytes. | Unsupported newer Task effects, unsealed or ambiguous legacy files, incompatible schemas and full Task-history rewinds remain held. |
+| Settings Merge Backup | The shared transition restores regular, Sleep, Mood, Work and Calories rewards with verified calendar and settings evidence. A registered archive can also prove that reattaching a missing original reward preserves the exact persisted Game, Matchup, Season and Gold history. | Recovery that would change settled results or payouts still needs a verified cross-domain adjustment plan. |
+| Home and Settings Reset All | The full-profile transition retires Task identities and rewards and preserves its pre-reset checkpoint. After detached readmission the receipt retires the handoff and keeps its evidence in the original ledger and checkpoint. | Reset with unresolved held rows stays blocked. Uninstrumented writers still need qualification. |
+| Verified secondary, Emergency Data Recovery, vault and rolling backups | Opted-in verified-secondary and vault writers enqueue registered companions after their successful writes. Emergency Data Recovery can review the sealed native sources. Manual sealing and synthetic rolling-format recovery also passed. | Normal rolling backup creation is held while the experimental Task owner is active. The automatic rolling callback still needs a supported owning writer and an end-to-end test. Unsealed or malformed copies remain held. |
+| Direct storage aliases | Checked snapshot, localStorage and IndexedDB writers respect the hold and generation fence. Participating `deleteDatabase` and schema upgrades are refused. The Chromium named-property bypass left V2 rows intact and the next verified operation refused the detected shadow drift. | Old clients, cached methods and browser-native property assignments cannot all be fenced by page script. Production still requires controlled retirement of old editing sessions. |
+| Detached V1 destination | Home and Week share durable Add Task evidence with the existing mutation recorder. A Task created and permanently deleted before earning a reward remains retired at readmission. New profiles also retain proof of actual Done, Log and metric actions. The source authorizes one exact archive, origin and destination identity. The two-origin browser test verified the successor, a source seal quota retry and a restart with the source still frozen. | Earlier V1 changes without adequate evidence, unresolved actions and ambiguous metric or deletion records remain held. A backup from a live or unavailable source still needs independently verified authority release. Physical iPhone storage and uninstrumented handoff remain open. |
+
+These are synthetic Task-generation transitions. Production certification
+remains unchanged.
+
+## M03 synthetic Today collection writer handoff
+
+This evidence applies to the disposable loopback fixture with both Task and
+Today collection ownership selected. The production writer matrix and cutover
+barriers above still apply.
+
+| Route | Synthetic handoff |
+| --- | --- |
+| Today write-in Add and Enter, done/undone, and Remove | The actual Today list mutates the selected day in V2 with a revision and receipt. The input clears after verified readback. There is no standalone write-in text editor in V1. |
+| Today Task Remove, Habit selection and removal, drag reorder, Clear Done | The same transaction preserves other days, unrendered ordering entries and unknown fields. Habit selection belongs to Today. A Habit checkmark still uses the existing Habit writer and scoring rules. |
+| Today startup, refresh, reload and Task updates from Home, Today, Week, Archive, Trash and Log | Today displays confirmed Task rewards and replays shared reconciliation against verified Task and Today records. A V2 Task write and subsequent Today reconciliation are separate transactions. |
+| Home flat Today cleanup and Settings Clear Today/Safe Storage Cleanup | The experiment routes through verified V2 Today reconciliation or an explicit V2 clear. Detached V1 uses the shared recovery lock for cooperating Today edits. |
+| Full-profile JSON/ZIP, Reset All, native checkpoints, and detached export/re-admission | The existing package and transition carry Today rows and receipt lineage. Registered in-place recovery uses the same generation transition. The V1 destination receives the compatible Today key, including its absence when absent. Older packages without Today ownership evidence and contradictory records are held for review. |
+| Direct legacy Today storage methods and older tabs | Participating Storage methods refuse changes while the Today owner is selected. A change to the frozen source is detected during verification. Browser-native assignment, old pages, and the physical iPhone handoff remain outside this guarantee. |
+
+## M04 synthetic Projects writer handoff
+
+The Projects page owns the separate `tp_projects_v1` list in V1. Its ordered
+records carry IDs, names, categories, progress, notes, timestamps, ordered
+subtasks, and any extra fields. No V1 code cascades a Project deletion into
+Tasks or reward history.
+
+| Route | Synthetic writer handoff |
+| --- | --- |
+| Projects Add, Edit, Save, and both Delete controls | Verified V2 transactions create, update, or retire Project IDs. A stale modal cannot update a changed or deleted Project. Identical names remain allowed. |
+| Quick progress buttons, numeric progress input, inline Notes, and subtask controls | The same receipt and revision checks cover increments, direct values, note blur, and subtask add, check, rename, and remove. Reordering lines in the modal preserves the IDs and metadata of unchanged subtasks. |
+| Project sort, search, and category filter | Display-only controls. The persisted Project array retains its order and the existing newest-first insertion rule. |
+| Projects toolbar, Home, and Settings import/export | The real mobile Projects toolbar exports verified full-profile JSON and accepts its JSON import. The Settings ZIP picker restores the same Project records. Authorized restore and Reset All advance the same generation as Tasks and Today. Stale tabs cannot stage a recovery plan, and legacy storage methods cannot replace the selected V2 list. |
+| Native backup and detached V1 | Native sealing carries Project rows and proof with the verified profile. The detached Projects page uses the existing rollback lock, and signed readmission admits supported edits, order, additions, and deletions. |
+| Older code and direct browser storage aliases | The frozen source check holds on unexpected raw changes. A browser-native property setter or an uncooperative old tab remains beyond the participating writer guard. |
+
+## M05 synthetic Notes writer handoff
+
+General Notes is one ordered text value. The V1 sources are the compressed
+snapshot's `notes` field, `taskpoints_notes_v1`, and its dirty and authority
+flags. Mood Notes groups the note fields on completion records. It has no
+independent text writer.
+
+| Route | Synthetic writer handoff |
+| --- | --- |
+| Notes input, debounce, change, visibility and page close | Each input saves the latest draft for that editor. The existing V2 transaction and receipts verify the settled text before the page displays Saved. A quota failure that leaves the latest input only in memory is shown and requests a browser navigation warning. |
+| Reload, abandoned drafts and competing tabs | Tabs use separate editor identities. The same receipt can be retried after restart. A stale draft stays available for explicit review instead of replacing another editor's acknowledged text. |
+| Home and Settings snapshot saves and legacy Notes keys | Ordinary snapshot saves preserve the frozen Notes field. Participating direct cache and marker writers are held while V2 owns Notes. Deliberate full-profile transitions use the existing recovery lease. |
+| Settings Notes Recovery and supported backup-history merges | Confirmed replace, append and supported JSON merge use verified Notes revisions. Independent history and Notes save separately, with partial results reported if the second save is refused. The recovery source remains available. |
+| Notes toolbar, full-profile imports, rolling backup recovery and Reset All | Packages carry the verified Notes bundle alongside Tasks, Today and Projects. Pending drafts must be resolved before profile recovery or export. Restore and reset use the shared generation transition. |
+| Detached V1, signed readmission and older clients | Detached V1 establishes both Notes flags before releasing the destination. Its editor writes the cache under the handoff lock, and readmission adopts it on verification. Old clients and browser-native storage aliases remain outside the participating writer guard. |
+
+## M06 synthetic Game writer handoff
+
+The disposable loopback profile admits Game preferences and the supported
+roster and routes the listed Season operations through the shared verified
+recovery transition. Remaining Game writers retain their existing guards
+or require review in the synthetic Season mode.
+
+| Route | Evidence and remaining work |
+| --- | --- |
+| Game sort, group-active switch and portrait or landscape gallery columns | All use the shared V2 sidecar transaction. The checked compatibility checkpoint preserves missing keys, exact strings and unknown Gallery fields. The ordinary V1 controls keep their existing isolated keys when opted out. |
+| Preference startup, peer refresh, and raw aliases | The Players page reads verified V2 preferences on startup and refreshes from the receipt after commit. Participating raw set and remove calls are refused. Uninstrumented old clients and browser-native aliases still need the controlled handoff. |
+| Profile JSON/ZIP, rolling backup, reset, rollback and signed readmission | The shared generation and checkpoint transaction carries preference and roster bundles. Signed readmission verifies supported V1 preference and rating edits and a roster deletion with evidence recorded at the real Delete control. Detached restore also carries the corrected Season tally and original Gold ledger with its adjustments. Remaining Season recovery and deletions without lineage stay open. |
+| Game and Player Profile Add, Edit, Delete, active toggle, ratings, PID and Achievements badges | The roster sidecar admits the ordered players, YOU fields, badges, reserved PIDs and validated pending journal. Actual controls use shared profile transitions, and ordinary saves preserve the owned roster. Deletion retains the player's last name where needed by existing matchup records. |
+| Player and YOU upload, clear and crop | The same shared transition stages and verifies bytes in `taskpoints/images` before a combined edit changes the player and photo reference. The actual clear control uses the verified photo action. Original image bytes remain in recovery after replacement or player deletion. |
+| Home daily Season slate, Season Regenerate, Schedule and Tournament results | Home reuses the existing slate materializer with verified Task totals and NPC scores. The supported date commits both Game and Gold in one checked recovery plan, with Greed effects using payouts in the original order. Season's real confirmed regeneration preserves recorded scores, and Tournament rebuilds the series tally from recorded games. Schedule displays the verified pairing. A pending transition resumes across browser restart. |
+| Players regular simulation, rolling schedule and drip plans | The synthetic-only control calls the existing Players simulator through the shared full-profile receipt. It verifies NPC result and payout identities and preserves its opening-wallet scoring, settlement order and subsequent wallet inputs. Same-day retry, competing tabs, quota, restart, signed readmission and a sealed rolling checkpoint are demonstrated. Ordinary Players startup stays read-only. |
+| Season Finalize and archive | The real admin control binds the archive to the verified original Finals payout and the expected Season. Receipt quota and restart preserve one archive and ledger. An unpaid or ambiguous Finals is held. The original automatic Season 3 rollover is covered separately below. |
+| Saved future Season schedule and Home startup | A verified forecast is generated through the original slate builder after eligible roster, bracket and Season changes. Schedule labels previews and Home confirms the actual slate only after the 5 AM cutoff. Confirmed fixtures and recorded history are preserved. Delayed startup can recover consecutive dates with recorded scores or resume an already sealed unplayed slate. Missing scores without a sealed plan and intervening dependent Gold stays held. |
+| Automatic Season 3 rollover and recorded bracket advancement | The verified Home startup writer archives the paid prior Finals and locks the existing 60-player bracket. Tournament startup advances recorded Play-In and multi-game Finals results through the shared transition. Completed matchup payouts and the supported championship award share the receipt. Rollover and bracket transitions preserve prior results and players. |
+| Season Re-sync, bracket slot repair and remaining Game and Audit writers | Re-sync shares the verified Tournament recorded-results route. The actual Assign control fills an empty, unplayed slot only from its one verified paid predecessor and rejects a stale bracket. Unverified Season 2 missed Play-In repair, manual seeds and rebuild, slot replacement or clearing, and manual series completion or clearing remain held. Audit report-time `season-repair-sync-results` and explicit `season-result-resync` still need qualified write paths. |
+| Explicit historical score edits, settled results, recovery and Gold | The real Matchups edit supports verified NPC score edits and can apply the authoritative Task score to a supported paid YOU result. Repeated corrections require V2 lineage. Readback verifies the recorded result, applicable active series tally, original Gold transactions and prior adjustments. Decided-series reversals, advancement changes and ambiguous payouts remain held. |
+
+## M07 synthetic Gold writer handoff
+
+| Existing route and data | Synthetic evidence and remaining work |
+| --- | --- |
+| Greed economy bootstrap and save/load wrappers | Gold ledger and economy metadata (`taskpoints_v1.goldLedger` and `goldEconomy`) have a verified V2 owner. The Greed wrappers keep their V1 implementation with the flag disabled. When Gold is owned, ordinary writes preserve transactions and existing settled Game outcomes. Gold Ledger and Home use the shared typed settlement entry. Remaining automatic Game writers need qualification. |
+| `opening_balance`, `matchup_margin`, and `matchup_theft` | Reuse Greed's initialization, winning margin, paired theft and per-player daily settlement rules. The typed planner verifies new recorded matches, refuses pre-existing unindexed payouts, and checks the authoritative final YOU score before crediting a YOU game. Browser evidence covers current-day NPC payouts, a supported final YOU payout and refusal of a conflicting recorded YOU score. The linked Home slate leaves current-day YOU unsettled. |
+| `champion_bonus`, active-series corrections and Season progression | Existing champion award rules require one Finals series with matching recorded wins. Supported Tournament catch-up binds the recorded result and Gold entries to a shared receipt. A paid Finals can be archived manually or by automatic Season 3 rollover. Changed champions and bracket-dependent compensation after a settled outcome remain held. |
+| Gold Ledger Add, Subtract and Set (`manual_adjustment`) | Existing amount, wallet, and confirmation rules. The receipt names the permanent transaction and its wallet balance. Exact retry preserves that identity. A fresh same-value adjustment remains a separate action. |
+| Settings Gold Interest Rate and Home Yes or No (`season_interest`) | The saved rate is part of `goldEconomy`. Applied interest appends the existing per-wallet transactions and records the one-time decision. Skipping records the decision independently of wallet activity. |
+| Matchups `matchup_adjustment` and Gold Ledger `gold_recalculation_adjustment` | Greed's historical correction and Main's replay planner use original transaction and result evidence. The native Gold repair backup is verified before recalculation stages. Audit Gold integrity and the Records theft view remain readers. Top-50 theft notifications update Inbox through their existing route. |
+| Provisional YOU score and original settlement | Home, Gold Ledger, and recorded-series settlement verify the originating slate and use authoritative Task and completion totals after the local 5 AM cutoff. A pending Task journal, actual Done, corrected Log date, quota, restart, native restore and signed readmission are covered. A linked paid result stays visible until the actual Matchups control verifies an eligible correction and its net adjustment. |
+| Deliberate Gold Ledger restoration from the native repair copy | The native hash and original recalculation receipt bind a restart-safe compensating adjustment. Matched later manual adjustments to unaffected wallets are preserved. A real subsequent Players payout with verified Greed inputs preserves the original ledger and refuses the now-dependent restore. Changes to affected wallets, ambiguous history and unbound older backups also require review. |
+| Ledger wallet, running balance, circulation, Home wallet, Standings and rankings | V2 checks every saved `balanceAfter` against exact tenths. Gold Ledger and Home use the verified owner. A held or refused ledger clears its cached amounts so filters cannot repopulate them. Ledger circulation includes inactive and retired wallets. V1 historical margins and ranking Gold formulas remain available in their intended scopes. Full display and scope parity still needs browser qualification. |
+| Settings/Home import, JSON/ZIP profile checkpoints, native slots, Reset All and Emergency Recovery | The registered JSON/ZIP and rolling-native paths carry the Gold rows and receipts. Reset All is a verified generation transition. Detached rollback preserves the ordered ledger. Signed readmission verifies an unchanged Gold ledger. Changed detached Gold, Gold-specific emergency restore and other matching native formats await route qualification. Old clients and native browser write aliases remain outside the production handoff proof. |
+
+## M08 auxiliary writer inventory
+
+| Existing route and data | Current evidence and next qualification |
+| --- | --- |
+| Home Habit and Vice ordering | Verified synthetic V2 owns `taskpoints_habit_order_overlay_v1`, `taskpoints_tag_group_order`, and `taskpoints_time_of_day_group_order` through a shared sidecar. Ordinary Habit editing and reward journals retain their V1 writers. The original overlay bytes remain recovery evidence. |
+| Home Habit, Vice and Task display | The actual Habit and Vice sort selectors commit `taskpoints_habits_sort` and `taskpoints_vices_sort` through the same sidecar. These settings never change custom positions. Home's `tp_tasks_compact_view_v1` remains an unowned display preference. |
+| Flex order, Habit reward settings, and visual customization | `taskpoints_pending_flex_order_v1` is an outstanding durable journal. Settings saves `habitTagColors`, `timeOfDayColors`, `timeOfDayGroups`, and Habit/Flex options in the primary snapshot. Preserve pending entries, old defaults and prior rewards when those routes are qualified. |
+| Today page settings and Today-list storage | `taskpoints_today_view_v1` is already covered for supported M03 date rows, including selected Habits, write-ins and ordering. Today, Home, shared toolbar, and Settings import and reset reference the key. Picker visibility and other transient view state have no durable writer in the reviewed Today controls. New or unknown persisted fields retain their bytes and still need writer classification. |
+| Players, Rankings, Standings and Season display preferences | Game owns player sort, active grouping and gallery size in the synthetic experiment. Rankings and Standings separately write their scope and automatic Season rollover markers. Ratings writes inactive visibility, and Season writes round collapse. Qualify each persistence and startup writer before transferring authority. |
+| Settings Work Hours wage and withholding | `hourlyWage` and `takeHomeTaxPercent` live in `taskpoints_v1` under V1. The two existing Settings forms use a verified sidecar when selected, retaining zero and explicit clearing. Home's missed take-home estimate uses verified pay values. Ordinary snapshot saves keep the original compatibility fields, and detached V1 restore receives the current values. |
+| Skills, application appearance and navigation | Skills level configuration and its legacy maximum/color keys are saved preferences. Continue inventory of startup defaults, import aliases, and toolbar appearance. `tp-nav-icon` and `tp-nav-emoji` appear as markup classes in the reviewed toolbar; the M01 name matches alone do not establish a storage writer. |
+| Caches, session-only state and recovery configuration | Verify that `tpTodayScore`, computed Work Hours estimates, render caches and tab-only UI state can be regenerated. Keep operational switches such as `taskpoints_home_targeted_render_disabled_v1`, recovery modes, guard data, vault slots and pending journals under their existing protections. |
+
+The initial inventory carries forward [M01's six preference route tests](../tests/state_runtime_v2_m01_auxiliary_preferences_behavior_contract.test.js)
+and the [Habit order sidecar contract](../tests/state_runtime_v2_habit_order_sidecar_contract.test.js).
+Whole-app inventory completeness and ownership of the remaining M08 routes are open.

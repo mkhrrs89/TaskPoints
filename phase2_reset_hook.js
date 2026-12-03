@@ -452,6 +452,7 @@
         lastVaultCounts: counts,
         lastVaultError: null
       });
+      global.TaskPointsStateRuntimeV2?.queueIsolatedNativeProfileBackup?.('vault:latest',raw);
       return true;
     } catch (error) {
       writeDiagnostics({

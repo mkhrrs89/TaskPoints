@@ -324,7 +324,7 @@
     const normalizedKey = String(key);
     if (!PROTECTED_KEYS.has(normalizedKey)) return;
     const lock = readLock();
-    if (!lock || pageMayWrite(lock)) return;
+    if (!lock || pageMayWrite(lock) || global.TaskPointsCore?.holdsVerifiedLiveRecoveryLease?.(lock.token)) return;
     const error = new Error('TaskPoints blocked data from a tab that was open before a confirmed recovery. Reload this tab before making changes.');
     error.code = 'TASKPOINTS_RECOVERY_WRITE_LOCKED';
     error.key = normalizedKey;

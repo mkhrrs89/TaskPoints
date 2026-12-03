@@ -76,7 +76,9 @@
       throw new Error('Emergency Recovery is active or saved data is unavailable. Interest was not changed.');
     }
     if (!storage.getItem(STORAGE_KEY)) throw new Error('No authoritative TaskPoints data was found.');
-    const loaded = core.loadAppState({ syncDerived: false, persistSync: false });
+    const loaded = core.usesIsolatedGoldCollection?.()
+      ? core.parseTaskPointsStorageJson(storage.getItem(STORAGE_KEY), null)
+      : core.loadAppState({ syncDerived: false, persistSync: false });
     const state = loaded?.state || loaded;
     const raw = storage.getItem(STORAGE_KEY);
     if (!raw || !state || Number(state.goldEconomy?.version) !== 1
@@ -179,6 +181,10 @@
   }
 
   function saveRate(rawRate) {
+    if (global.TaskPointsCore?.usesIsolatedGoldCollection?.()) {
+      const confirmed=readLatest();
+      return global.TaskPointsStateRuntimeV2.commitIsolatedGold({kind:'interest-rate',rate:rawRate,confirmed:{raw:confirmed.raw}});
+    }
     if (pendingCommit) throw new Error('Another Gold change is already being saved.');
     pendingCommit = true;
     try {
@@ -206,7 +212,58 @@
     return 'gold:season-interest:' + seasonKey + ':' + encodeURIComponent(playerId);
   }
 
+  function buildDecision(state,dateKey,planned,decision,now) {
+    const ids = new Set(state.goldLedger.map(row => String(row?.id || '')));
+    const createdAtISO = now.toISOString();
+    const newEntries = decision === 'applied' ? planned.awards.map(award => {
+      const id = interestId(dateKey, award.playerId);
+      if (ids.has(id)) throw new Error('Interest has already been credited to a wallet. No changes were made.');
+      ids.add(id);
+      return {
+        id,
+        type: 'season_interest',
+        playerId: award.playerId,
+        opponentId: '',
+        matchupId: '',
+        seasonId: dateKey,
+        dateKey,
+        createdAtISO,
+        amount: award.interest,
+        balanceAfter: award.after,
+        meta: {
+          source: 'confirmed_season_start_interest',
+          seasonStartDateKey: dateKey,
+          interestRatePercent: planned.ratePercent,
+          balanceBefore: award.before
+        }
+      };
+    }) : [];
+    const record = {
+      seasonStartDateKey: dateKey,
+      status: decision,
+      interestRatePercent: planned.ratePercent,
+      recordedAtISO: createdAtISO,
+      recipientCount: decision === 'applied' ? planned.recipientCount : 0,
+      goldAdded: decision === 'applied' ? planned.totalInterest : 0
+    };
+    const candidate = {
+      ...state,
+      goldLedger: [...state.goldLedger, ...newEntries],
+      goldEconomy: {
+        ...state.goldEconomy,
+        seasonInterestDecisions: [
+          ...(Array.isArray(state.goldEconomy.seasonInterestDecisions)
+            ? state.goldEconomy.seasonInterestDecisions : []),
+          record
+        ]
+      }
+    };
+    return {record,newEntries,candidate};
+  }
+
   function decide(decision, confirmed) {
+    if (global.TaskPointsCore?.usesIsolatedGoldCollection?.())
+      return global.TaskPointsStateRuntimeV2.commitIsolatedGold({kind:'interest-decision',decision,confirmed});
     if (!['applied', 'skipped'].includes(decision)) throw new Error('Choose Yes or No.');
     if (pendingCommit) throw new Error('A Gold change is already being saved.');
     pendingCommit = true;
@@ -226,52 +283,7 @@
         || planned.walletCount !== confirmed.walletCount) {
         throw new Error('Interest details changed before confirmation.');
       }
-      const ids = new Set(latest.state.goldLedger.map(row => String(row?.id || '')));
-      const now = new Date();
-      const createdAtISO = now.toISOString();
-      const newEntries = decision === 'applied' ? planned.awards.map(award => {
-        const id = interestId(dateKey, award.playerId);
-        if (ids.has(id)) throw new Error('Interest has already been credited to a wallet. No changes were made.');
-        ids.add(id);
-        return {
-          id,
-          type: 'season_interest',
-          playerId: award.playerId,
-          opponentId: '',
-          matchupId: '',
-          seasonId: dateKey,
-          dateKey,
-          createdAtISO,
-          amount: award.interest,
-          balanceAfter: award.after,
-          meta: {
-            source: 'confirmed_season_start_interest',
-            seasonStartDateKey: dateKey,
-            interestRatePercent: planned.ratePercent,
-            balanceBefore: award.before
-          }
-        };
-      }) : [];
-      const record = {
-        seasonStartDateKey: dateKey,
-        status: decision,
-        interestRatePercent: planned.ratePercent,
-        recordedAtISO: createdAtISO,
-        recipientCount: decision === 'applied' ? planned.recipientCount : 0,
-        goldAdded: decision === 'applied' ? planned.totalInterest : 0
-      };
-      const candidate = {
-        ...latest.state,
-        goldLedger: [...latest.state.goldLedger, ...newEntries],
-        goldEconomy: {
-          ...latest.state.goldEconomy,
-          seasonInterestDecisions: [
-            ...(Array.isArray(latest.state.goldEconomy.seasonInterestDecisions)
-              ? latest.state.goldEconomy.seasonInterestDecisions : []),
-            record
-          ]
-        }
-      };
+      const {record,newEntries,candidate}=buildDecision(latest.state,dateKey,planned,decision,new Date());
       const saved = protectedSave(latest, candidate, { savePath: 'gold-season-interest-' + decision });
       const savedRecord = existingDecision(saved.goldEconomy, dateKey);
       const savedRows = new Map(saved.goldLedger.map(row => [String(row?.id || ''), row]));
@@ -297,7 +309,7 @@
     });
   }
 
-  function installSettings() {
+  async function installSettings() {
     const form = global.document?.getElementById?.('goldInterestRateForm');
     if (!form || form.dataset.installed === '1') return;
     form.dataset.installed = '1';
@@ -306,18 +318,20 @@
     const nextDate = global.document.getElementById('goldInterestNextSeasonDate');
     if (nextDate) nextDate.textContent = nextSeasonStart(new Date());
     try {
+      if (global.TaskPointsCore?.usesIsolatedGoldCollection?.())
+        await global.TaskPointsStateRuntimeV2.resumePendingIsolatedGold();
       const current = readLatest();
       input.value = String(current.state.goldEconomy.interestRatePercent ?? 0);
       status.textContent = 'Saved rate applies whenever you approve interest at a future season start.';
     } catch (error) {
       status.textContent = error?.message || String(error);
     }
-    form.addEventListener('submit', event => {
+    form.addEventListener('submit', async event => {
       event.preventDefault();
       const button = global.document.getElementById('goldInterestRateSaveBtn');
       button.disabled = true;
       try {
-        const saved = saveRate(input.value);
+        const saved = global.TaskPointsCore?.usesIsolatedGoldCollection?.() ? await saveRate(input.value) : saveRate(input.value);
         status.textContent = saved.unchanged
           ? 'Interest rate is already set to ' + saved.ratePercent + '%.'
           : 'Saved ' + saved.ratePercent + '% Gold interest for upcoming seasons.';
@@ -372,13 +386,13 @@
     doc.body.appendChild(backdrop);
     yes.focus?.();
 
-    function handle(choice) {
+    async function handle(choice) {
       if (pendingCommit) return;
       yes.disabled = true;
       no.disabled = true;
       status.textContent = '';
       try {
-        const outcome = decide(choice, planned);
+        const outcome = global.TaskPointsCore?.usesIsolatedGoldCollection?.() ? await decide(choice,planned) : decide(choice,planned);
         backdrop.remove();
         try {
           global.dispatchEvent?.(new CustomEvent('taskpoints:season-gold-interest-recorded', {
@@ -406,7 +420,7 @@
     if (!key) return Promise.resolve({ status: 'not-due' });
     if (activePrompt) return activePrompt;
     activePrompt = new Promise(resolve => {
-      const waitForHome = () => {
+      const waitForHome = async () => {
         if (!global.document?.body) { global.setTimeout(waitForHome, 250); return; }
         const coordinator = global.__tpMobileBootCoordinator;
         if ((coordinator && !coordinator.isRevealed()) || global.document.hidden) {
@@ -414,6 +428,8 @@
           return;
         }
         try {
+          if (global.TaskPointsCore?.usesIsolatedGoldCollection?.())
+            await global.TaskPointsStateRuntimeV2.resumePendingIsolatedGold();
           const current = readLatest();
           const existing = existingDecision(current.state.goldEconomy, key);
           if (existing) { resolve(existing); return; }
@@ -434,7 +450,7 @@
   const api = {
     FIRST_SEASON, seasonStartOn, nextSeasonStart,
     readRate, plan, preview, saveRate, decide, ensureSeasonDecision,
-    existingDecision, readLatest, balanceMap, interestId
+    existingDecision, readLatest, balanceMap, interestId, buildDecision
   };
   global.TaskPointsGoldSeasonInterest = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
@@ -443,7 +459,8 @@
     installSettings();
     const pathname = String(global.location?.pathname || '');
     if (global.document?.body && typeof global.setTimeout === 'function'
-      && (pathname === '/' || pathname === '/index.html' || pathname === '')) {
+      && (pathname === '/' || pathname === '/index.html' || pathname === ''
+        || (global.TaskPointsCore?.allowsIsolatedGoldRecoveryPage?.() && pathname.endsWith('/index.html')))) {
       if (seasonStartOn(new Date())) global.setTimeout(() => ensureSeasonDecision(), 0);
     }
   }

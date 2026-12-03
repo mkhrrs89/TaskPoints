@@ -98,7 +98,7 @@ test('Audit uses the selected-day optimization without removing existing checks'
 test('Audit catch-up uses real score math for an immediately journaled Sleep Score', () => {
   const audit=fs.readFileSync(path.join(__dirname,'..','audit.html'),'utf8');
   const start=audit.indexOf('    function loadAuditStateAfterPendingScores(');
-  const end=audit.indexOf('    function executeAudit()',start);
+  const end=audit.indexOf('    function executeAudit(',start);
   const catchUp=new Function(audit.slice(start,end)+';return loadAuditStateAfterPendingScores;')();
   const day='2026-11-30';
   const state=core.normalizeState({

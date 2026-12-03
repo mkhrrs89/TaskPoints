@@ -129,7 +129,9 @@
     if (!storage.getItem(STORAGE_KEY)) {
       throw new Error('No authoritative saved TaskPoints data was found. Nothing was changed.');
     }
-    const loaded = core.loadAppState({ syncDerived: false, persistSync: false });
+    const loaded = core.usesIsolatedGoldCollection?.()
+      ? core.parseTaskPointsStorageJson(storage.getItem(STORAGE_KEY), null)
+      : core.loadAppState({ syncDerived: false, persistSync: false });
     const state = loaded?.state || loaded;
     const raw = storage.getItem(STORAGE_KEY);
     if (!raw || !state || typeof state !== 'object') {
@@ -162,8 +164,7 @@
     return year + '-' + month + '-' + day;
   }
 
-  function buildEntry(state, prepared, now = new Date()) {
-    const id = makeId(state);
+  function buildEntry(state, prepared, now = new Date(), id = makeId(state)) {
     return {
       id,
       type: 'manual_adjustment',
@@ -186,6 +187,8 @@
   }
 
   function commit(request, confirmed) {
+    if (global.TaskPointsCore?.usesIsolatedGoldCollection?.())
+      return global.TaskPointsStateRuntimeV2.commitIsolatedGold({kind:'manual',request,confirmed});
     if (saving) throw new Error('A Gold adjustment is already being saved.');
     saving = true;
     try {
@@ -256,7 +259,7 @@
   global.TaskPointsManualGoldAdjustment = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 
-  function installForm() {
+  async function installForm() {
     const form = global.document?.getElementById?.('goldManualForm');
     if (!form || form.dataset.installed === '1') return;
     form.dataset.installed = '1';
@@ -267,6 +270,11 @@
     const previewEl = global.document.getElementById('goldManualPreview');
     const status = global.document.getElementById('goldManualStatus');
     const button = global.document.getElementById('goldManualSubmit');
+    if (global.TaskPointsCore?.usesIsolatedGoldCollection?.() && !await global.taskPointsGoldLedgerReady) {
+      button.disabled = true;
+      status.textContent = 'The Gold ledger could not be verified.';
+      return;
+    }
 
     function nameFor(state, id) {
       if (id === 'YOU') return String(state.youName || 'You');
@@ -325,7 +333,7 @@
       input.addEventListener('change', refreshPreview);
       input.addEventListener('input', refreshPreview);
     }
-    form.addEventListener('submit', event => {
+    form.addEventListener('submit', async event => {
       event.preventDefault();
       if (saving || button.disabled) return;
       button.disabled = true;
@@ -339,7 +347,9 @@
           + ' Gold\nNew balance: ' + fmt(confirmed.after) + ' Gold\n\n'
           + 'Save this permanent manual Gold transaction?';
         if (!global.confirm(details)) return;
-        const outcome = commit(request, confirmed);
+        if (global.TaskPointsCore?.usesIsolatedGoldCollection?.()) message('Verifying the Gold adjustment…');
+        const outcome = global.TaskPointsCore?.usesIsolatedGoldCollection?.()
+          ? await commit(request, confirmed) : commit(request, confirmed);
         message('Saved: ' + name + ' now has ' + fmt(outcome.balance) + ' Gold.');
         amountInput.value = '';
         noteInput.value = '';

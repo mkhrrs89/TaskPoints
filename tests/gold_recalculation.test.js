@@ -109,6 +109,23 @@ test('protected correction appends wallet adjustments, retains every saved row b
   assert.equal(h.getWrites(),1);
 });
 
+test('Gold recalculation refuses V2-owned scoring before creating a backup or writing the ledger',async()=>{
+  let owned=false,backups=0;
+  const h=install(state(),{core:{
+    usesIsolatedTaskScoring:()=>owned,
+    async createVerifiedGoldRepairBackup(){backups++;return {};}
+  }});
+  const before=h.localStorage.getItem('taskpoints_v1');
+  assert.ok(h.api.preview().changes.length);
+  owned=true;
+  assert.throws(()=>h.api.commit(),/V2 owns Task scoring/);
+  await assert.rejects(h.api.commitWithRecovery(),/V2 owns Task scoring/);
+  assert.throws(()=>h.api.preview(),/V2 owns Task scoring/);
+  assert.equal(backups,0);
+  assert.equal(h.getWrites(),0);
+  assert.equal(h.localStorage.getItem('taskpoints_v1'),before);
+});
+
 test('same-day provisional Gold transactions remain as-is until the day is finished',()=>{
   const s=state();
   s.goldLedger.push(

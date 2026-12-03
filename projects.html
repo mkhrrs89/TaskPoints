@@ -207,6 +207,7 @@ body.projects-compact .quickSetInput{
     <section id="summaryStats" class="mb-3"></section>
 
     <!-- List -->
+    <p id="projectStorageStatus" class="muted" role="status" hidden>Projects could not be verified. Reload to try again.</p>
     <section id="listWrap" class="grid gap-2"></section>
 
     <!-- Empty state -->
@@ -271,6 +272,109 @@ body.projects-compact .quickSetInput{
 const STORAGE_KEY = "tp_projects_v1";
 
 const $ = (id) => document.getElementById(id);
+const scopedProjects = (() => {
+  if (window.__TASKPOINTS_OWNED_TASK_SYNTHETIC__!==true
+    || !['localhost','127.0.0.1'].includes(location.hostname)
+    || location.pathname!=='/experiments/v2-home-plus-one-day/full/projects.html') return null;
+  try {
+    const selected=JSON.parse(localStorage.getItem('taskpoints_isolated_task_fixture_v1'));
+    if (selected?.syntheticOnly && selected.taskCollection && selected.projectsCollection) return 'v2';
+    if (JSON.parse(localStorage.getItem('taskpoints_isolated_collection_restore_receipt_v1'))?.projectsAuthority===1) return 'detached';
+  } catch (_) { return 'blocked'; }
+  return null;
+})();
+if (scopedProjects==='v2' || scopedProjects==='blocked') document.documentElement.dataset.tpProjectsOwner='v2';
+let projectProof, modalDraft, lastProjectJob, projectQueue=Promise.resolve(), projectRead=0;
+const projectInlineFields='[data-action="setInput"], [data-action="setRange"], [data-action="editSubText"], [data-action="notes"], [data-action="newSubText"]';
+const projectDrafts=new WeakMap();
+const sameBasis=(one,two)=>JSON.stringify(one)===JSON.stringify(two);
+
+function reflectProjects(proof) {
+  projectProof=proof;
+  state.projects=proof?.payload ?? [];
+  $('addProjectBtn').disabled=!proof;
+  $('saveBtn').disabled=!proof;
+  $('deleteBtn').disabled=!proof;
+  $('projectStorageStatus').hidden=Boolean(proof);
+  // Keep the live input attached until editing finishes. Its original basis
+  // stays bound to the input, even if a different tab publishes a new row.
+  if (!document.activeElement?.matches(projectInlineFields)) renderList();
+  else if (proof && document.activeElement.dataset.action==='setInput') {
+    const input=document.activeElement;
+    const project=state.projects.find(row=>row.id===input.dataset.id);
+    const card=input.closest('.glass');
+    if (project && card) {
+      const progress=clamp(project.done ?? 0,0,100);
+      card.querySelector('[data-project-percent]').textContent=progress+'%';
+      card.querySelector('[data-project-progress]').style.width=progress+'%';
+    }
+  }
+}
+
+async function refreshProjects() {
+  const attempt=++projectRead;
+  try {
+    const runtime=window.TaskPointsStateRuntimeV2;
+    const proof=scopedProjects==='v2' ? await runtime.readIsolatedProjectsCollection() : runtime.readDetachedProjectsCollection();
+    if (attempt===projectRead && !sameBasis(proof.basis,projectProof?.basis)) reflectProjects(proof);
+  } catch (error) {
+    if (attempt===projectRead) reflectProjects(null);
+    console.warn('Projects verification stopped:',error.message);
+  }
+}
+
+function changeProjects(action,edit,{after,basis,field,request}={}) {
+  if (!scopedProjects) {
+    edit(state.projects);
+    saveProjects();
+    after?.();
+    return;
+  }
+  if (!projectProof) return Promise.resolve(false);
+  const fixed=basis!==undefined;
+  const inputDraft=field && projectDrafts.get(field);
+  const expected=inputDraft ? inputDraft.basis : fixed ? basis : projectProof.basis;
+  const previous=lastProjectJob;
+  const job={expected};
+  lastProjectJob=job;
+  const ticket=projectQueue.then(async()=>{
+    const inherit=!fixed && previous?.verified && sameBasis(previous.expected,expected);
+    const applied=inherit ? previous.verified.basis : expected;
+    try {
+      const runtime=window.TaskPointsStateRuntimeV2;
+      const proof=scopedProjects==='v2'
+        ? await runtime.commitIsolatedProjectsCollection(edit,applied,request ?? {id:makeId(),action})
+        : await runtime.editDetachedProjectsCollection(applied,edit);
+      if (!proof.receipt || (proof.basis.revision===proof.receipt.revision
+        && proof.basis.taskRevision===proof.receipt.basis.taskRevision)) job.verified=proof;
+      if (job.verified && inputDraft && projectDrafts.get(field)===inputDraft) inputDraft.basis=proof.basis;
+      projectRead++;
+      reflectProjects(proof);
+      after?.();
+      return true;
+    } catch (error) {
+      console.warn('Projects update refused:',error.message);
+      // Keep the original editor text so it can be copied or retried.
+      alert('The Project change could not be verified. Review the latest Project before retrying.');
+      await refreshProjects();
+      return false;
+    }
+  });
+  projectQueue=ticket;
+  return ticket;
+}
+
+function updateProject(id,action,change,options) {
+  return changeProjects([id,...action],projects=>{
+    const project=projects.find(row=>row.id===id);
+    if (!project) {
+      if (scopedProjects) throw new Error('Project no longer exists.');
+      return;
+    }
+    change(project);
+    touch(project);
+  },options ?? {after:renderList});
+}
 
 function makeId(){
   if (window.crypto && typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -308,7 +412,7 @@ function titleCaseLoose(s){
 }
 
 const state = {
-  projects: loadProjects(),
+  projects: scopedProjects ? [] : loadProjects(),
   ui: {
     filterCat: "",
     search: "",
@@ -470,8 +574,8 @@ function renderList(){
         </div>
 
         <div class="flex gap-2 shrink-0">
-          <button class="btn btn-ghost btn-toolbar" data-action="toggle" data-id="${p.id}">${isOpen ? "Hide" : "Details"}</button>
-          <button class="btn btn-ghost btn-toolbar" data-action="edit" data-id="${p.id}">Edit</button>
+          <button class="btn btn-ghost btn-toolbar" data-action="toggle" data-id="${escapeHtml(p.id)}">${isOpen ? "Hide" : "Details"}</button>
+          <button class="btn btn-ghost btn-toolbar" data-action="edit" data-id="${escapeHtml(p.id)}">Edit</button>
         </div>
       </div>
 
@@ -480,10 +584,10 @@ function renderList(){
           <div class="sm:col-span-2">
             <div class="flex items-center justify-between">
               <div class="muted">Completion</div>
-              <div class="font-extrabold">${percent}%</div>
+              <div class="font-extrabold" data-project-percent>${percent}%</div>
             </div>
 <div class="today-breakdown-bar mt-1" aria-label="progress bar">
-  <div class="todayBreakdown-seg todayBreakdown-tasks" style="width:${percent}%"></div>
+  <div class="todayBreakdown-seg todayBreakdown-tasks" data-project-progress style="width:${percent}%"></div>
 </div>
 
           </div>
@@ -497,15 +601,15 @@ function renderList(){
 <div class="flex items-center gap-2 flex-nowrap">
   <div class="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap pr-1 flex-1 min-w-0">
     <span class="tag">Quick</span>
-    <button class="btn btn-ghost btn-toolbar" data-action="bump" data-id="${p.id}" data-delta="-10">-10</button>
-    <button class="btn btn-ghost btn-toolbar" data-action="bump" data-id="${p.id}" data-delta="-5">-5</button>
-    <button class="btn btn-ghost btn-toolbar" data-action="bump" data-id="${p.id}" data-delta="5">+5</button>
-    <button class="btn btn-ghost btn-toolbar" data-action="bump" data-id="${p.id}" data-delta="10">+10</button>
+    <button class="btn btn-ghost btn-toolbar" data-action="bump" data-id="${escapeHtml(p.id)}" data-delta="-10">-10</button>
+    <button class="btn btn-ghost btn-toolbar" data-action="bump" data-id="${escapeHtml(p.id)}" data-delta="-5">-5</button>
+    <button class="btn btn-ghost btn-toolbar" data-action="bump" data-id="${escapeHtml(p.id)}" data-delta="5">+5</button>
+    <button class="btn btn-ghost btn-toolbar" data-action="bump" data-id="${escapeHtml(p.id)}" data-delta="10">+10</button>
   </div>
 
   <div class="flex items-center gap-2 whitespace-nowrap shrink-0">
     <span class="muted">Set</span>
-    <input class="input quickSetInput" type="number" min="0" max="100" value="${percent}" data-action="setInput" data-id="${p.id}">
+    <input class="input quickSetInput" type="number" min="0" max="100" value="${percent}" data-action="setInput" data-id="${escapeHtml(p.id)}">
   </div>
 </div>
 
@@ -514,11 +618,11 @@ function renderList(){
 
       </div>
 
-      <div class="${isOpen ? "" : "hidden"} mt-3" data-open-panel="${p.id}">
+      <div class="${isOpen ? "" : "hidden"} mt-3" data-open-panel="${escapeHtml(p.id)}">
         <div class="grid sm:grid-cols-2 gap-2">
           <div class="sm:col-span-2">
             <label class="muted">Notes</label>
-            <textarea class="input w-full" rows="3" data-action="notes" data-id="${p.id}" placeholder="Add notes…">${escapeHtml(p.notes || "")}</textarea>
+            <textarea class="input w-full" rows="3" data-action="notes" data-id="${escapeHtml(p.id)}" placeholder="Add notes…">${escapeHtml(p.notes || "")}</textarea>
           </div>
 
           <div class="sm:col-span-2">
@@ -527,25 +631,25 @@ function renderList(){
               <div class="muted">${doneSubs}/${subtasks.length || 0} done</div>
             </div>
 
-            <div class="grid gap-1.5" data-subtasks="${p.id}">
+            <div class="grid gap-1.5" data-subtasks="${escapeHtml(p.id)}">
               ${subtasks.length ? subtasks.map(st => `
                 <div class="subtaskRow flex items-center gap-2">
-                  <input type="checkbox" ${st.done ? "checked" : ""} data-action="toggleSub" data-id="${p.id}" data-subid="${st.id}">
-                  <input class="input w-full" value="${escapeHtml(st.text || "")}" data-action="editSubText" data-id="${p.id}" data-subid="${st.id}" />
-                  <button class="btn btn-ghost" data-action="delSub" data-id="${p.id}" data-subid="${st.id}">✕</button>
+                  <input type="checkbox" ${st.done ? "checked" : ""} data-action="toggleSub" data-id="${escapeHtml(p.id)}" data-subid="${escapeHtml(st.id)}">
+                  <input class="input w-full" value="${escapeHtml(st.text || "")}" data-action="editSubText" data-id="${escapeHtml(p.id)}" data-subid="${escapeHtml(st.id)}" />
+                  <button class="btn btn-ghost" data-action="delSub" data-id="${escapeHtml(p.id)}" data-subid="${escapeHtml(st.id)}">✕</button>
                 </div>
               `).join("") : `<div class="muted">No subtasks yet. Add one below.</div>`}
             </div>
 
             <div class="flex gap-2 mt-2">
-              <input class="input w-full" placeholder="New subtask…" data-action="newSubText" data-id="${p.id}">
-              <button class="btn btn-warn btn-toolbar" data-action="addSub" data-id="${p.id}">Add</button>
+              <input class="input w-full" placeholder="New subtask…" data-action="newSubText" data-id="${escapeHtml(p.id)}">
+              <button class="btn btn-warn btn-toolbar" data-action="addSub" data-id="${escapeHtml(p.id)}">Add</button>
             </div>
           </div>
         </div>
 
         <div class="flex justify-end mt-3">
-          <button class="btn btn-danger" data-action="delete" data-id="${p.id}">Delete Project</button>
+          <button class="btn btn-danger" data-action="delete" data-id="${escapeHtml(p.id)}">Delete Project</button>
         </div>
       </div>
     `;
@@ -583,21 +687,12 @@ function touch(p){
 }
 
 function bumpProgress(id, delta){
-  const p = state.projects.find(x=>x.id===id);
-  if (!p) return;
-  p.done = clamp((p.done ?? 0) + delta, 0, 100);
-  touch(p);
-  saveProjects();
-  renderList();
+  return updateProject(id,['bump',delta],p=>{p.done=clamp((p.done ?? 0) + delta,0,100);});
 }
 
-function setProgress(id, value){
-  const p = state.projects.find(x=>x.id===id);
-  if (!p) return;
-  p.done = clamp(value, 0, 100);
-  touch(p);
-  saveProjects();
-  renderList();
+function setProgress(id, value, field){
+  return updateProject(id,['set-progress',value],p=>{p.done=clamp(value,0,100);},
+    scopedProjects ? {field} : undefined);
 }
 
 function toggleOpen(id){
@@ -609,6 +704,7 @@ function toggleOpen(id){
    Modal (Add/Edit)
 ------------------------------*/
 function openModal(mode, projectId=null){
+  if (scopedProjects && !projectProof) return;
   const modal = $("modal");
   modal.classList.add("show");
   modal.setAttribute("aria-hidden","false");
@@ -616,6 +712,7 @@ function openModal(mode, projectId=null){
 
   const isEdit = mode === "edit";
   state.ui.editingId = isEdit ? projectId : null;
+  if (scopedProjects) modalDraft={id:isEdit ? projectId : makeId(),basis:projectProof?.basis};
 
   $("modalTitle").textContent = isEdit ? "Edit Project" : "Add Project";
   $("deleteBtn").classList.toggle("hidden", !isEdit);
@@ -633,6 +730,8 @@ function openModal(mode, projectId=null){
 }
 
 function closeModal(){
+  if (modalDraft?.pending) return;
+  modalDraft=undefined;
   const modal = $("modal");
   modal.classList.remove("show");
   modal.setAttribute("aria-hidden","true");
@@ -649,109 +748,93 @@ function upsertFromModal(){
   const notes = $("projNotes").value || "";
 
   const rawLines = ($("projSubtasks").value || "").split("\n").map(x=>x.trim()).filter(Boolean);
-  const subtasks = rawLines.map(t => ({ id: makeId(), text: t, done: false }));
-
   const now = Date.now();
-
-  if (state.ui.editingId){
-    const p = state.projects.find(x=>x.id===state.ui.editingId);
-    if (!p) return;
-
-    // keep existing subtasks if user didn't supply lines? (we'll replace if they did)
-    // For now: if they typed anything, replace; if empty, keep current.
-    const replaceSubs = rawLines.length > 0;
-
-    p.name = name;
-    p.category = category;
-    p.done = done;
-    p.notes = notes;
-    if (replaceSubs) p.subtasks = subtasks;
-
-    p.updatedAt = now;
-
-  } else {
-    state.projects.unshift({
-      id: makeId(),
-      name,
-      category,
-      done,
-      notes,
-      subtasks,
-      createdAt: now,
-      updatedAt: now
-    });
+  const fields={name,category,done,notes};
+  const id=state.ui.editingId;
+  const draft=modalDraft;
+  if (draft?.pending) return;
+  const input=[id,fields,rawLines];
+  if (draft && !sameBasis(draft.input,input)) {
+    draft.input=input;
+    draft.request={id:makeId(),action:['save-project',draft.id,...input]};
   }
-
-  saveProjects();
-  closeModal();
-  renderList();
+  const newSubtasks=rawLines.map(t=>({id:makeId(),text:t,done:false}));
+  const edit=projects=>{
+    if (id) {
+      const project=projects.find(row=>row.id===id);
+      if (!project) {
+        if (scopedProjects) throw new Error('Project no longer exists.');
+        return;
+      }
+      if (rawLines.length) {
+        if (!scopedProjects) project.subtasks=newSubtasks;
+        else {
+          const remaining=(project.subtasks || []).slice();
+          // Unchanged lines keep their identities, completion and metadata,
+          // including when their line order changes in the existing editor.
+          project.subtasks=newSubtasks.map(row=>{
+            const index=remaining.findIndex(old=>old.text===row.text);
+            return index===-1 ? row : remaining.splice(index,1)[0];
+          });
+        }
+      }
+      Object.assign(project,fields,{updatedAt:now});
+    } else projects.unshift({id:draft?.id ?? makeId(),...fields,subtasks:newSubtasks,createdAt:now,updatedAt:now});
+  };
+  if (!scopedProjects) return changeProjects(input,edit,{after:()=>{closeModal();renderList();}});
+  if (!draft) return;
+  draft.pending=true;
+  $('saveBtn').disabled=true;
+  changeProjects(input,edit,{basis:draft.basis,request:draft.request}).then(saved=>{
+    draft.pending=false;
+    $('saveBtn').disabled=!projectProof;
+    if (saved) closeModal();
+  });
 }
 
-/* -----------------------------
-   Subtasks + notes inline
-------------------------------*/
+function updateSubtask(projectId,subId,action,edit,options) {
+  return updateProject(projectId,[...action,subId],project=>{
+    const sub=Array.isArray(project.subtasks) && project.subtasks.find(row=>row.id===subId);
+    if (sub) edit(sub);
+    else if (scopedProjects) throw new Error('Subtask no longer exists.');
+  },options);
+}
+
 function toggleSub(projectId, subId, checked){
-  const p = state.projects.find(x=>x.id===projectId);
-  if (!p || !Array.isArray(p.subtasks)) return;
-  const s = p.subtasks.find(x=>x.id===subId);
-  if (!s) return;
-  s.done = !!checked;
-  touch(p);
-  saveProjects();
-  renderList();
+  return updateSubtask(projectId,subId,['toggle-subtask',!!checked],sub=>{sub.done=!!checked;});
 }
 
-function editSubText(projectId, subId, text){
-  const p = state.projects.find(x=>x.id===projectId);
-  if (!p || !Array.isArray(p.subtasks)) return;
-  const s = p.subtasks.find(x=>x.id===subId);
-  if (!s) return;
-  s.text = text;
-  touch(p);
-  saveProjects();
-  // no full rerender needed, but keep simple:
-  // (still safe; list isn't huge)
-  renderList();
+function editSubText(projectId, subId, text, field){
+  return updateSubtask(projectId,subId,['edit-subtask',text],sub=>{sub.text=text;},scopedProjects ? {field} : undefined);
 }
 
 function delSub(projectId, subId){
-  const p = state.projects.find(x=>x.id===projectId);
-  if (!p || !Array.isArray(p.subtasks)) return;
-  p.subtasks = p.subtasks.filter(x=>x.id!==subId);
-  touch(p);
-  saveProjects();
-  renderList();
+  return updateProject(projectId,['delete-subtask',subId],project=>{
+    if (Array.isArray(project.subtasks)) project.subtasks=project.subtasks.filter(row=>row.id!==subId);
+  });
 }
 
 function addSub(projectId, text){
-  const p = state.projects.find(x=>x.id===projectId);
-  if (!p) return;
-  p.subtasks = Array.isArray(p.subtasks) ? p.subtasks : [];
-  p.subtasks.push({ id: makeId(), text: text.trim(), done: false });
-  touch(p);
-  saveProjects();
-  renderList();
+  const sub={id:makeId(),text:text.trim(),done:false};
+  return updateProject(projectId,['add-subtask',sub],project=>{
+    project.subtasks=Array.isArray(project.subtasks) ? project.subtasks : [];
+    project.subtasks.push(sub);
+  });
 }
 
-function saveNotes(projectId, notes){
-  const p = state.projects.find(x=>x.id===projectId);
-  if (!p) return;
-  p.notes = notes;
-  touch(p);
-  saveProjects();
-  // don't rerender while typing; blur saves
+function saveNotes(projectId, notes, field){
+  if (scopedProjects && projectDrafts.get(field)?.value===notes) return;
+  return updateProject(projectId,['update-notes',notes],project=>{project.notes=notes;},{field});
 }
 
-/* -----------------------------
-   Delete
-------------------------------*/
-function deleteProject(id){
-  const p = state.projects.find(x=>x.id===id);
-  const name = p?.name || "this project";
-  if (!confirm(`Delete "${name}"?`)) return;
-  state.projects = state.projects.filter(x=>x.id!==id);
-  saveProjects();
-  renderList();
+function deleteProject(id,basis){
+  const p=state.projects.find(row=>row.id===id);
+  if (!confirm(`Delete "${p?.name || "this project"}"?`)) return;
+  return changeProjects(['delete-project',id],projects=>{
+    const index=projects.findIndex(row=>row.id===id);
+    if (index>=0) projects.splice(index,1);
+    else if (scopedProjects) throw new Error('Project no longer exists.');
+  },{basis,after:renderList});
 }
 
 /* -----------------------------
@@ -774,10 +857,11 @@ document.addEventListener("click", (e) => {
   }
 
   if (action === "addSub") {
-    const input = btn.parentElement.querySelector('[data-action="newSubText"][data-id="'+id+'"]');
+    const input = btn.parentElement.querySelector('[data-action="newSubText"]');
     const text = input?.value || "";
     if (!text.trim()) return;
-    addSub(id, text);
+    const saved=addSub(id,text);
+    if (scopedProjects) saved?.then(ok=>{if (ok && input) input.value='';});
     return;
   }
 
@@ -812,8 +896,8 @@ document.addEventListener("input", (e) => {
   const id = el.getAttribute?.("data-id");
 
 
-  if (action === "setInput") return setProgress(id, el.value);
-  if (action === "setRange") return setProgress(id, el.value);
+  if (action === "setInput") return setProgress(id, el.value, el);
+  if (action === "setRange") return setProgress(id, el.value, el);
 
   if (action === "notes"){
     // save lazily on blur; no action here
@@ -822,7 +906,7 @@ document.addEventListener("input", (e) => {
 
   if (action === "editSubText"){
     const subid = el.getAttribute("data-subid");
-    return editSubText(id, subid, el.value || "");
+    return editSubText(id, subid, el.value || "", el);
   }
 });
 
@@ -833,8 +917,14 @@ document.addEventListener("change", (e) => {
 
   if (action === "toggleSub"){
     const subid = el.getAttribute("data-subid");
-    return toggleSub(id, subid, el.checked);
+    const checked=el.checked;
+    if (scopedProjects) el.checked=el.defaultChecked;
+    return toggleSub(id, subid, checked);
   }
+});
+
+if (scopedProjects) document.addEventListener('focusin',event=>{
+  if (event.target.matches(projectInlineFields)) projectDrafts.set(event.target,{basis:projectProof?.basis,value:event.target.value});
 });
 
 document.addEventListener("blur", (e) => {
@@ -842,7 +932,7 @@ document.addEventListener("blur", (e) => {
   const action = el.getAttribute?.("data-action");
   const id = el.getAttribute?.("data-id");
   if (action === "notes"){
-    return saveNotes(id, el.value || "");
+    saveNotes(id, el.value || "", el);
   }
 }, true);
 
@@ -856,8 +946,16 @@ $("saveBtn")?.addEventListener("click", upsertFromModal);
 
 $("deleteBtn")?.addEventListener("click", () => {
   const id = state.ui.editingId;
-  if (id) deleteProject(id);
-  closeModal();
+  if (!scopedProjects) {
+    if (id) deleteProject(id);
+    closeModal();
+    return;
+  }
+  if (!id || modalDraft?.pending) return;
+  const update=deleteProject(id,modalDraft?.basis);
+  if (!update) return;
+  modalDraft.pending=true;
+  update.then(saved=>{modalDraft.pending=false;if (saved) closeModal();});
 });
 
 // Close modal when clicking outside panel
@@ -903,7 +1001,38 @@ document.addEventListener("click", (e) => {
 /* Initial paint */
 (function init(){
   $("sortSelect").value = state.ui.sort;
-  renderList();
+if (!scopedProjects) renderList();
+else {
+  reflectProjects(null);
+  if (scopedProjects==='v2' || scopedProjects==='blocked') {
+    // This page starts its core bundle lazily. Capture the existing Export
+    // control before the secondary-page loader can fall back to V1 storage.
+    document.addEventListener('click',event=>{
+      if (!event.target.closest('[data-export-button]')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!projectProof || typeof window.downloadCollectionPackage!=='function') {
+        alert('The verified profile exporter is unavailable. Reload Projects to try again.');
+        return;
+      }
+      window.downloadCollectionPackage(false,true);
+    },true);
+  }
+  const script=document.createElement('script');
+  script.src='scoring_core.js';
+  script.onload=()=>{
+    refreshProjects();
+    if (typeof BroadcastChannel==='function') {
+      const channel=new BroadcastChannel('taskpoints-isolated-projects');
+      channel.onmessage=()=>refreshProjects();
+    }
+    window.addEventListener('focus',refreshProjects);
+    window.addEventListener('pageshow',event=>{if (event.persisted) refreshProjects();});
+    window.addEventListener('storage',event=>{if ([STORAGE_KEY,'taskpoints_isolated_task_fixture_v1','taskpoints_recovery_write_lock_v1'].includes(event.key)) refreshProjects();});
+    window.setInterval(()=>{if (!document.hidden) refreshProjects();},2500);
+  };
+  document.head.appendChild(script);
+}
 })();
 </script>
 

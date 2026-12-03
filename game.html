@@ -1027,6 +1027,12 @@ textarea{
 
 <div class="mb-6">
 
+<section id="ownedPlayersSimulation" class="card mb-6" hidden>
+  <button id="simulatePlayersToday" type="button" class="btn btn-teal btn-toolbar">Simulate today’s matchups</button>
+  <p id="playersSimulationStatus" role="status" aria-live="polite"></p>
+  <div id="simResults"></div>
+</section>
+
 <!-- Create player -->
 <section class="card mb-6">
   <button
@@ -1241,6 +1247,7 @@ textarea{
       </div>
 
       <!-- NOTE: we’ll control the grid classes from JS now -->
+      <p id="gamePhotoStatus" role="status"></p>
       <div id="playersList" class="grid gap-4 gallery-view"></div>
 
       <div id="noPlayersMsg" class="text-sm opacity-60 mt-3 hidden">
@@ -1320,6 +1327,7 @@ textarea{
   </div>
 
 <script src="/scoring_core.js"></script>
+<script src="/gold_season_interest.js?v=20261111-season-interest-1"></script>
 <script src="player_profile.js?v=20261106-player-journal-1"></script>
 <script>
 const STORAGE_KEY = "taskpoints_v1";
@@ -1535,7 +1543,8 @@ function saveState(nextState, options = {}) {
     if (saveFn) {
       const { state: merged, trimmed } = saveFn(nextState, {
         storageKey: STORAGE_KEY,
-        ...options
+        ...options,
+        ...window.TaskPointsCore?.verifiedScoringSaveOptions?.()
       });
 
       if (trimmed) {
@@ -1702,6 +1711,69 @@ async function saveImageFromDataUrl(dataUrl, existingImageId) {
   return imageId;
 }
 
+function usesVerifiedGamePhotos() {
+  return window.TaskPointsCore?.usesIsolatedGamePhoto?.() || usesVerifiedRoster();
+}
+
+function usesVerifiedRoster() {
+  return window.TaskPointsCore?.usesIsolatedRoster?.();
+}
+
+async function changeVerifiedRoster(request,dataUrl) {
+  if (savingGamePhoto) return;
+  const status=$("gamePhotoStatus");
+  savingGamePhoto=true;
+  status.textContent="Verifying the player change…";
+  try {
+    const blob=dataUrl ? TaskPointsCore.dataUrlToBlob(dataUrl) : null;
+    if (dataUrl && !blob) throw Error("The selected photo could not be read.");
+    const runtime=TaskPointsStateRuntimeV2;
+    const {basis}=await runtime.readIsolatedGameRoster();
+    const id=await runtime.startIsolatedGameRoster({...request,basis},blob,candidate=>{
+      ensureUpcomingSchedule(7,tomorrowDateKey(),true,candidate);
+      return candidate.schedule;
+    });
+    window.location.href="rollback.html?profile="+encodeURIComponent(id);
+  } catch (error) {
+    status.textContent="Player change paused. "+error.message;
+    const pending=await TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery("game").catch(()=>null);
+    if (pending) showPendingGamePhoto(pending);
+    alert(status.textContent);
+  } finally {savingGamePhoto=false;}
+}
+
+function showPendingGamePhoto(id) {
+  const status = $("gamePhotoStatus");
+  if (!status) return;
+  const link = document.createElement("a");
+  link.href = "rollback.html?profile=" + encodeURIComponent(id);
+  link.textContent = "Resume photo change";
+  status.replaceChildren(link);
+}
+
+let savingGamePhoto = false;
+async function changeVerifiedGamePhoto(playerId,beforeId,dataUrl) {
+  if (savingGamePhoto) return;
+  const status = $("gamePhotoStatus");
+  const blob = dataUrl === null ? null : TaskPointsCore.dataUrlToBlob(dataUrl);
+  if (dataUrl !== null && !blob) {
+    status.textContent = "The selected photo could not be read.";
+    return;
+  }
+  savingGamePhoto = true;
+  status.textContent = "Verifying the player photo…";
+  try {
+    const id = await TaskPointsStateRuntimeV2.startIsolatedGamePhoto(playerId,beforeId || "",blob);
+    window.location.href = "rollback.html?profile=" + encodeURIComponent(id);
+  } catch (error) {
+    status.textContent = "Photo change paused. " + error.message;
+    const pending = await TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery("game").catch(()=>null);
+    if (pending) showPendingGamePhoto(pending);
+  } finally {
+    savingGamePhoto = false;
+  }
+}
+
 async function deleteImageById(imageId) {
   if (!imageId) return;
   const { deleteImageBlob } = getImageHelper();
@@ -1732,7 +1804,7 @@ if (rebuildGameHistoryFromMatchupsIfNeeded()) {
 let editingPlayerId = null;
 let viewMode = "gallery"; // "card" | "gallery"
 const GALLERY_COLUMNS_STORAGE_KEY = "taskpoints_gallery_columns";
-let galleryColumns = loadGalleryColumns();
+let galleryColumns = usesOwnedGamePreferences() ? {portrait:2,landscape:3} : loadGalleryColumns();
 const PLAYER_SORT_STORAGE_KEY = "taskpoints_player_sort_mode";
 const GROUP_ACTIVE_PLAYERS_STORAGE_KEY = "taskpoints_group_active_players";
 const PLAYER_SORT_OPTIONS = [
@@ -1747,8 +1819,74 @@ const PLAYER_SORT_OPTIONS = [
   "created-desc",
   "created-asc"
 ];
-let playerSortMode = loadSortMode();
-let groupActivePlayers = loadGroupActivePlayers();
+let playerSortMode = usesOwnedGamePreferences() ? "name-asc" : loadSortMode();
+let groupActivePlayers = usesOwnedGamePreferences() ? false : loadGroupActivePlayers();
+let ownedGamePreferenceBasis = null;
+let pendingGamePreference = null;
+let gamePreferenceRead = 0;
+
+function usesOwnedGamePreferences() {
+  return window.TaskPointsCore?.usesIsolatedGamePreferences?.();
+}
+
+function renderOwnedGamePreferences({payload,basis}) {
+  ownedGamePreferenceBasis = basis;
+  galleryColumns = JSON.parse(payload[GALLERY_COLUMNS_STORAGE_KEY] || '{"portrait":2,"landscape":3}');
+  playerSortMode = payload[PLAYER_SORT_STORAGE_KEY] || "name-asc";
+  groupActivePlayers = payload[GROUP_ACTIVE_PLAYERS_STORAGE_KEY] === "true";
+  updateSortSelectUI();
+  updateGroupToggleUI();
+  updateGalleryColumnsControl();
+  renderPlayers();
+}
+
+async function refreshOwnedGamePreferences() {
+  if (!usesOwnedGamePreferences()) return;
+  const read = ++gamePreferenceRead;
+  try {
+    const proof = await window.TaskPointsStateRuntimeV2.readIsolatedGamePreferences();
+    if (read === gamePreferenceRead) renderOwnedGamePreferences(proof);
+  } catch (error) {
+    if (read !== gamePreferenceRead) return;
+    ownedGamePreferenceBasis = null;
+    setOwnedGamePreferenceControlsDisabled(true);
+    console.warn("Game preferences could not be verified.", error);
+  }
+}
+
+function setOwnedGamePreferenceControlsDisabled(disabled) {
+  for (const control of [playerSortSelect,groupActiveToggle,galleryColumnsSelect]) {
+    if (control) control.disabled = disabled;
+  }
+}
+
+async function saveOwnedGamePreference(key,value) {
+  if (!ownedGamePreferenceBasis) {
+    alert("Game preferences could not be verified. Reopen Players and try again.");
+    return;
+  }
+  if (pendingGamePreference?.saving) return;
+  const action = ["game-preference",key,value];
+  if (JSON.stringify(pendingGamePreference?.request.action)!==JSON.stringify(action)) {
+    pendingGamePreference = {basis:ownedGamePreferenceBasis,request:{id:crypto.randomUUID(),action}};
+  }
+  const pending = pendingGamePreference;
+  pending.saving = true;
+  ++gamePreferenceRead;
+  setOwnedGamePreferenceControlsDisabled(true);
+  try {
+    const proof = await window.TaskPointsStateRuntimeV2.commitIsolatedGamePreference(pending.basis,pending.request);
+    renderOwnedGamePreferences(proof);
+    pendingGamePreference = null;
+  } catch (error) {
+    if (/revision_conflict|action_conflict/.test(error.message)) pendingGamePreference = null;
+    alert("Game preferences could not be saved. Check the current setting and try again.");
+    await refreshOwnedGamePreferences();
+  } finally {
+    pending.saving = false;
+    setOwnedGamePreferenceControlsDisabled(!ownedGamePreferenceBasis);
+  }
+}
 
 function loadGalleryColumns() {
   try {
@@ -2059,14 +2197,14 @@ cropZoomEl.max = String(Math.round(minScale * 150)); // caps at 150% of minScale
     }
 
 // Compatibility wrapper. Final NPC scoring is centralized in scoring_core.js.
-function simulateAiScoreForPlayer(player, todayKey, context = {}){
+function simulateAiScoreForPlayer(player, todayKey, context = {}, source = state){
   if (typeof TaskPointsCore?.simulateAiScoreForPlayerCore !== "function") {
     console.error("simulateAiScoreForPlayerCore is missing. Check scoring_core.js script order.");
     return 0;
   }
   return TaskPointsCore.simulateAiScoreForPlayerCore(player, todayKey, {
     context,
-    state
+    state: source
   });
 }
 
@@ -2152,10 +2290,10 @@ function generateOpponentDripSchedule(dateKeyStr, playerId, totalPoints){
   return TaskPointsCore.generateOpponentDripScheduleCore(totalPoints, dateKeyStr, { playerId });
 }
 
-function ensureOpponentDripSchedule(dateKeyStr, playerId, totalPoints){
+function ensureOpponentDripSchedule(dateKeyStr, playerId, totalPoints, source = state){
   if (!dateKeyStr || !playerId) return null;
 
-  const list = Array.isArray(state.opponentDripSchedules) ? state.opponentDripSchedules : [];
+  const list = Array.isArray(source.opponentDripSchedules) ? source.opponentDripSchedules : [];
   const totalRounded = Math.max(0, Math.round((Number(totalPoints) || 0) * 10) / 10);
   const existingIdx = list.findIndex(s => s && s.date === dateKeyStr && s.playerId === playerId);
 
@@ -2170,29 +2308,35 @@ function ensureOpponentDripSchedule(dateKeyStr, playerId, totalPoints){
   const updated = list.filter(s => !(s && s.date === dateKeyStr && s.playerId === playerId));
   updated.push(next);
 
-  state.opponentDripSchedules = updated;
-  if (window.TaskPointsCore?.cleanupOpponentDripSchedules) {
-    state = TaskPointsCore.cleanupOpponentDripSchedules(state);
-  }
-  state = saveState(state);
+  source.opponentDripSchedules = updated;
+  const cleaned = window.TaskPointsCore?.cleanupOpponentDripSchedules?.(source) || source;
+  if (source === state) state = saveState(cleaned);
+  else source.opponentDripSchedules = cleaned.opponentDripSchedules;
   return next;
 }
 
 
 function simulateToday() {
-  const todayKey = getGameDayKey(new Date());
+  if (window.TaskPointsCore?.allowsIsolatedPlayersSimulationPage?.()) return runPlayersSimulation();
+  if (window.TaskPointsCore?.usesIsolatedTaskScoring?.())
+    return TaskPointsCore.runWithVerifiedTaskScoring(simulateTodayVerified);
+  return simulateTodayVerified();
+}
 
-  state.gameHistory = state.gameHistory || [];
-  state.matchups    = state.matchups    || [];
-  state.schedule    = state.schedule    || [];
+function projectPlayersSimulation(working, todayKey, legacy = false) {
 
-  ensureUpcomingSchedule();
+  working.gameHistory = working.gameHistory || [];
+  working.matchups    = working.matchups    || [];
+  working.schedule    = working.schedule    || [];
+
+  ensureUpcomingSchedule(7,null,false,working);
+  if (legacy) working=state;
 
   // Remove any existing scores + matchups for today so re-running is clean
-  state.gameHistory = state.gameHistory.filter(g => g.date !== todayKey);
-  state.matchups    = state.matchups.filter(m => m.date !== todayKey);
+  working.gameHistory = working.gameHistory.filter(g => g.date !== todayKey);
+  working.matchups    = working.matchups.filter(m => m.date !== todayKey);
 
-  const todaysSchedule = state.schedule.find(d => d && d.date === todayKey);
+  const todaysSchedule = working.schedule.find(d => d && d.date === todayKey);
   const todaysPairs = todaysSchedule && Array.isArray(todaysSchedule.matchups)
     ? todaysSchedule.matchups
     : [];
@@ -2202,27 +2346,15 @@ function simulateToday() {
 
   const namesById = {};
   const playerMap = new Map();
-  (state.players || []).forEach(p => {
+  (working.players || []).forEach(p => {
     if (!p || !p.id) return;
     playerMap.set(p.id, p);
     namesById[p.id] = p.name || "Unnamed";
   });
-  const youName = getYouName();
+  const youName = getYouName(working);
   namesById["YOU"] = youName;
 
-  if (!todaysPairs.length) {
-    state = saveState(state);
-    const byeText = byeIds.length
-      ? byeIds.map(id => `${namesById[id] || 'Unknown'} has no matchup scheduled.`).join('<br>')
-      : 'No matchups scheduled for today.';
-
-    if ($('simResults')) $('simResults').innerHTML = `
-      <h3 class="font-semibold mb-1">Matchups for ${todayKey}</h3>
-      <div>${byeText}</div>
-    `;
-    renderPlayers();
-    return;
-  }
+  if (!todaysPairs.length) return {state:working,todaysMatchups:[],byeIds,namesById,youName};
 
   const participantIds = Array.from(new Set(
     todaysPairs.flatMap(m => [m.playerAId, m.playerBId])
@@ -2231,7 +2363,7 @@ function simulateToday() {
   const scoresById = {};
   const effectsById = {};
 
-  const youScore = computeTodayPoints();
+  const youScore = computeTodayPoints(working,todayKey);
   if (participantIds.includes('YOU') && !isNaN(youScore)) {
     scoresById['YOU'] = youScore;
   }
@@ -2255,11 +2387,12 @@ participantIds.forEach(id => {
     captureEffects(effects) {
       capturedEffects = effects || null;
     }
-  });
+  },working);
   scoresById[id] = score;
   effectsById[id] = capturedEffects;
-  ensureOpponentDripSchedule(todayKey, id, score);
-  state.gameHistory.push({
+  ensureOpponentDripSchedule(todayKey, id, score, working);
+  if (legacy) working=state;
+  working.gameHistory.push({
     id: makeId(),
     date: todayKey,
     playerId: id,
@@ -2286,11 +2419,18 @@ participantIds.forEach(id => {
       playerBEffects: effectsById[pair.playerBId] ?? null
     };
 
-    state.matchups.push(matchup);
+    working.matchups.push(matchup);
     todaysMatchups.push(matchup);
   });
 
-  if (window.TaskPointsCore?.syncSeasonResultsFromDailyMatchups) {
+  return {state:working,todaysMatchups,byeIds,namesById,youName};
+}
+
+function simulateTodayVerified() {
+  const todayKey = getGameDayKey(new Date());
+  const projected=projectPlayersSimulation(state,todayKey,true);
+  state=projected.state;
+  if (projected.todaysMatchups.length && window.TaskPointsCore?.syncSeasonResultsFromDailyMatchups) {
     const seasonSync = TaskPointsCore.syncSeasonResultsFromDailyMatchups(state, todayKey);
     if (seasonSync.changed) state = seasonSync.state;
     (seasonSync.warnings || []).forEach((warning) => console.warn('Season result sync warning:', warning));
@@ -2299,6 +2439,18 @@ participantIds.forEach(id => {
 
   state = saveState(state);
 
+  renderPlayersSimulation(todayKey,projected);
+}
+
+function renderPlayersSimulation(todayKey,{todaysMatchups,byeIds,namesById,youName}) {
+  const heading=`<h3 class="font-semibold mb-1">Matchups for ${escapeHtml(todayKey)}</h3>`;
+  const byeLines=byeIds.map(id=>`${namesById[id] || 'Unknown'} has no matchup scheduled.`);
+  if (!todaysMatchups.length) {
+    const byeText=byeLines.length ? byeLines.map(escapeHtml).join('<br>') : 'No matchups scheduled for today.';
+    if ($('simResults')) $('simResults').innerHTML = `${heading}<div>${byeText}</div>`;
+    renderPlayers();
+    return;
+  }
   const lines = todaysMatchups.map(m => {
     const aId = m.playerAId;
     const bId = m.playerBId;
@@ -2345,17 +2497,8 @@ participantIds.forEach(id => {
     }).filter(Boolean);
     return descriptions.length ? `${line} • ${descriptions.join(' · ')}` : line;
   });
-  const byeLines = byeIds.map(id => `${namesById[id] || 'Unknown'} has no matchup scheduled.`);
-  const combined = [...linesWithStreaks, ...byeLines];
-
-  const outHtml = combined.length
-    ? combined.map(l => `<div>• ${l}</div>`).join("")
-    : `<div>No matchups created.</div>`;
-
-  if ($('simResults')) $('simResults').innerHTML = `
-    <h3 class="font-semibold mb-1">Matchups for ${todayKey}</h3>
-    ${outHtml}
-  `;
+  const linesHtml=[...linesWithStreaks,...byeLines].map(line=>`<div>• ${escapeHtml(line)}</div>`).join('');
+  if ($('simResults')) $('simResults').innerHTML = `${heading}${linesHtml}`;
 
   renderPlayers();
 }
@@ -2462,9 +2605,9 @@ function populateCreatePlayerRivalSelect(selectedRivalId = "") {
     : "";
 }
 
-function getAllParticipantIds(){
+function getAllParticipantIds(source = state){
   const ids = ['YOU'];
-  (state.players || []).forEach(p => {
+  (source.players || []).forEach(p => {
     if (p && p.id && isPlayerActive(p)) ids.push(p.id);
   });
   return ids;
@@ -2485,11 +2628,11 @@ function tomorrowDateKey(baseKey = getGameDayKey(new Date())) {
   return dateKey(baseDate);
 }
 
-function buildDailySchedule(dateKeyStr, participantIds, signature){
-  if (window.TaskPointsCore?.shouldUseSeasonMatchupControl && TaskPointsCore.shouldUseSeasonMatchupControl(state, dateKeyStr) && typeof TaskPointsCore.buildSeasonDailySlate === "function") {
-    const seasonSlate = TaskPointsCore.buildSeasonDailySlate(state, dateKeyStr);
+function buildDailySchedule(dateKeyStr, participantIds, signature, source = state){
+  if (window.TaskPointsCore?.shouldUseSeasonMatchupControl && TaskPointsCore.shouldUseSeasonMatchupControl(source, dateKeyStr) && typeof TaskPointsCore.buildSeasonDailySlate === "function") {
+    const seasonSlate = TaskPointsCore.buildSeasonDailySlate(source, dateKeyStr);
     if (seasonSlate.ok) {
-      if (seasonSlate.updatedSeason) state.currentSeason = seasonSlate.updatedSeason;
+      if (seasonSlate.updatedSeason) source.currentSeason = seasonSlate.updatedSeason;
       return {
         date: dateKeyStr,
         dateKey: dateKeyStr,
@@ -2497,7 +2640,7 @@ function buildDailySchedule(dateKeyStr, participantIds, signature){
         byeIds: [],
         participantSignature: signature,
         seasonMatchupControl: true,
-        seasonScheduleSignature: window.TaskPointsCore?.getSeasonScheduleSignature ? TaskPointsCore.getSeasonScheduleSignature(state, dateKeyStr) : '',
+        seasonScheduleSignature: window.TaskPointsCore?.getSeasonScheduleSignature ? TaskPointsCore.getSeasonScheduleSignature(source, dateKeyStr) : '',
         seasonWarnings: seasonSlate.warnings || []
       };
     }
@@ -2545,23 +2688,24 @@ function buildDayFromExisting(dateKeyStr, participantIds, signature, matchups){
   };
 }
 
-function ensureUpcomingSchedule(days = 7, startDateKey = null, forceRebuildFromStart = false){
+function ensureUpcomingSchedule(days = 7, startDateKey = null, forceRebuildFromStart = false, source = state){
   const today = new Date();
   today.setHours(0,0,0,0);
   const todayKey = dateKey(today);
   const regenFromKey = startDateKey || todayKey;
   let changed = false;
 
-  if (window.TaskPointsCore?.repairSeasonControlledScheduleFromSyncedSeason) {
+  if (source === state && window.TaskPointsCore?.repairSeasonControlledScheduleFromSyncedSeason) {
     const repaired = TaskPointsCore.repairSeasonControlledScheduleFromSyncedSeason(state, { todayDateKey: todayKey, nowISO: `${todayKey}T12:00:00.000Z` });
     if (repaired?.state) state = repaired.state;
+    source = state;
     if (repaired?.changed) changed = true;
   }
 
-  const participants = getAllParticipantIds();
+  const participants = getAllParticipantIds(source);
   const signature = participantSignature(participants);
-  const existingSchedule = Array.isArray(state.schedule)
-    ? state.schedule.filter(d => d && typeof d.date === 'string')
+  const existingSchedule = Array.isArray(source.schedule)
+    ? source.schedule.filter(d => d && typeof d.date === 'string')
     : [];
   const existingByDate = new Map();
   existingSchedule.forEach((day) => {
@@ -2577,7 +2721,7 @@ function ensureUpcomingSchedule(days = 7, startDateKey = null, forceRebuildFromS
   const neededDateSet = new Set(neededDates);
 
   const existingMatchupsByDate = new Map();
-  (state.matchups || []).forEach((m) => {
+  (source.matchups || []).forEach((m) => {
     const key = getMatchupDateKey(m);
     if (!key) return;
     if (!existingMatchupsByDate.has(key)) existingMatchupsByDate.set(key, []);
@@ -2610,8 +2754,8 @@ const rebuiltNeeded = neededDates.map((key) => {
     }
   }
 
-  const seasonControlApplies = window.TaskPointsCore?.shouldUseSeasonMatchupControl && TaskPointsCore.shouldUseSeasonMatchupControl(state, key);
-  const existingSeasonControlledValid = seasonControlApplies && window.TaskPointsCore?.isValidSeasonControlledScheduleDay && TaskPointsCore.isValidSeasonControlledScheduleDay(state, key, existing);
+  const seasonControlApplies = window.TaskPointsCore?.shouldUseSeasonMatchupControl && TaskPointsCore.shouldUseSeasonMatchupControl(source, key);
+  const existingSeasonControlledValid = seasonControlApplies && window.TaskPointsCore?.isValidSeasonControlledScheduleDay && TaskPointsCore.isValidSeasonControlledScheduleDay(source, key, existing);
 
   if (existing && key < regenFromKey) {
     if (!seasonControlApplies || existingSeasonControlledValid) return existing;
@@ -2620,7 +2764,7 @@ const rebuiltNeeded = neededDates.map((key) => {
   if (key < regenFromKey) {
     if (existing && (!seasonControlApplies || existingSeasonControlledValid)) return existing;
     changed = true;
-    return buildDailySchedule(key, participants, signature);
+    return buildDailySchedule(key, participants, signature, source);
   }
 
   if (!forceRebuildFromStart && existing && existing.participantSignature === signature) {
@@ -2628,11 +2772,11 @@ const rebuiltNeeded = neededDates.map((key) => {
   }
 
   changed = true;
-  return buildDailySchedule(key, participants, signature);
+  return buildDailySchedule(key, participants, signature, source);
 });
 
   const untouchedOutsideWindow = existingSchedule.filter((day) => !neededDateSet.has(day.date));
-  state.schedule = [...untouchedOutsideWindow, ...rebuiltNeeded]
+  source.schedule = [...untouchedOutsideWindow, ...rebuiltNeeded]
     .sort((a, b) => String(a.date).localeCompare(String(b.date)));
   return changed;
 }
@@ -2644,18 +2788,15 @@ function refreshScheduleAfterRosterChange(){
   }
 }
 
-function computeTodayPoints() {
-  const today = new Date();
-  today.setHours(0,0,0,0);
-  const todayKey = dateKey(today);
+function computeTodayPoints(source = state, todayKey = getGameDayKey(new Date())) {
 
   if (window.TaskPointsCore && typeof TaskPointsCore.buildDaySnapshot === "function" && typeof TaskPointsCore.computeDayTotals === "function") {
-    const snapshot = TaskPointsCore.buildDaySnapshot(todayKey, state);
+    const snapshot = TaskPointsCore.buildDaySnapshot(todayKey, source);
     const totals = TaskPointsCore.computeDayTotals(snapshot);
     return Number((totals.total || 0).toFixed(1));
   }
 
-  const comps = Array.isArray(state.completions) ? state.completions : [];
+  const comps = Array.isArray(source.completions) ? source.completions : [];
   if (!comps.length) return 0;
 
   let total = 0;
@@ -2666,7 +2807,7 @@ function computeTodayPoints() {
     const dk = dateKey(c.completedAtISO);
     if (dk === todayKey) {
 const pts = window.TaskPointsCore?.pointsForCompletion
-  ? TaskPointsCore.pointsForCompletion(c, state)
+  ? TaskPointsCore.pointsForCompletion(c, source)
   : Number(c.points || 0);
 total += pts;
     }
@@ -2700,11 +2841,13 @@ function buildPlayerHistoryStats() {
 
 
 function calcYouStats() {
+  const core = window.TaskPointsCore;
+  const scoreState = core?.usesIsolatedTaskScoring?.() ? core.syncYouMatchups(state).state : state;
   const record = window.TaskPointsCore?.computeRecord
-    ? TaskPointsCore.computeRecord(state, "YOU", { includeToday: false, allowFallback: false })
+    ? TaskPointsCore.computeRecord(scoreState, "YOU", { includeToday: false, allowFallback: false })
     : { wins: 0, losses: 0, ties: 0, games: 0, source: "unknown" };
 
-  const comps = state.completions || [];
+  const comps = core?.readScoringCompletions?.(scoreState.completions || []) ?? scoreState.completions ?? [];
   if (!comps.length && record.source !== "matchups") {
     return {
       record: "0-0",
@@ -2716,7 +2859,7 @@ function calcYouStats() {
   }
 
   if (record.source === "matchups") {
-    const matchups = Array.isArray(state.matchups) ? state.matchups : [];
+    const matchups = Array.isArray(scoreState.matchups) ? scoreState.matchups : [];
     const youGames = matchups.filter(m => m && (m.playerAId === "YOU" || m.playerBId === "YOU"));
     let totalPoints = 0;
     let games = 0;
@@ -2811,6 +2954,21 @@ function wireViewCardProfileLinks(card, playerId, playerName) {
 async function renderPlayers() {
   const container = $("playersList");
   if (!container) return;
+  if (window.TaskPointsCore?.usesIsolatedTaskScoring?.() && !await TaskPointsCore.refreshIsolatedTaskScoring()) {
+    container.textContent = 'Verified Task score unavailable.';
+    return;
+  }
+  if (usesVerifiedRoster()) {
+    try {
+      const {payload}=await TaskPointsStateRuntimeV2.readIsolatedGameRoster();
+      state=TaskPointsCore.preserveOwnedRoster({...state},payload);
+      state.players ??= [];
+    } catch (error) {
+      container.textContent='Verified player roster unavailable.';
+      console.warn('The player roster could not be verified.',error);
+      return;
+    }
+  }
 
   updateSortSelectUI();
   container.innerHTML = "";
@@ -3698,6 +3856,10 @@ function wirePlayerColorEditors(root = document) {
         if (!dataUrl) return;
 
         const previousImageId = state.youImageId || "";
+        if (usesVerifiedGamePhotos()) {
+          await changeVerifiedGamePhoto("YOU",previousImageId,dataUrl);
+          return;
+        }
         youImagePreviewUrl = dataUrl;
 
         const nextImageId = await saveImageFromDataUrl(dataUrl, previousImageId);
@@ -3760,6 +3922,10 @@ function wirePlayerColorEditors(root = document) {
           return;
         }
 
+        if (usesVerifiedRoster()) {
+          await changeVerifiedRoster({mode:"edit",playerId:id,fields:{},pid:input.value});
+          return;
+        }
         state = saveState(result.state);
         openPlayerEditor(id);
         renderPlayers();
@@ -3768,8 +3934,33 @@ function wirePlayerColorEditors(root = document) {
 
       if (act === "delete"){
         const player = state.players.find(p => p.id === id);
+        if (!usesVerifiedRoster() && usesVerifiedGamePhotos() && player?.imageId) {
+          alert("Removing a player and their photo together needs review.");
+          return;
+        }
         const name = player && player.name ? `"${player.name}"` : "this player";
         if (!confirm(`Delete ${name}? This cannot be undone.`)) return;
+        if (usesVerifiedRoster()) {
+          await changeVerifiedRoster({mode:"delete",playerId:id});
+          return;
+        }
+        if (window.TaskPointsCore?.usesDetachedGameRoster?.()) {
+          try {
+            await TaskPointsStateRuntimeV2.runDetachedPlayerDeletion(id,candidate=>{
+              ensureUpcomingSchedule(7,tomorrowDateKey(),true,candidate);
+              return candidate.schedule;
+            });
+            invalidatePageStateCache();
+            state=loadState();
+            if (playerProfiles?.activeId()===id) playerProfiles.close({immediate:true});
+            editingPlayerId=null;
+            closePlayerEditor();
+            renderPlayers();
+          } catch (error) {
+            alert("The player deletion is paused. "+error.message);
+          }
+          return;
+        }
         const idx = state.players.findIndex(p => p.id === id);
         if (idx !== -1){
           const lastKnownName = player && player.name ? player.name : "Unnamed";
@@ -3793,12 +3984,17 @@ function wirePlayerColorEditors(root = document) {
       if (act === "recrop"){
         const player = state.players.find(p => p.id === id);
         if (!player || !player.imageId) return;
+        const previousImageId = player.imageId;
         const { getImageBlob } = getImageHelper();
         if (typeof getImageBlob !== "function") return;
         const blob = await getImageBlob(player.imageId);
         if (!blob) return;
         openImageCropperFromBlob(blob, async (dataUrl)=>{
           if (dataUrl){
+            if (usesVerifiedGamePhotos()) {
+              await changeVerifiedGamePhoto(id,previousImageId,dataUrl);
+              return;
+            }
             const nextImageId = await saveImageFromDataUrl(dataUrl, player.imageId);
             player.imageId = nextImageId || "";
             state = saveState(state);
@@ -3820,6 +4016,10 @@ function wirePlayerColorEditors(root = document) {
         if (!player || !player.imageId) return;
 
         if (!confirm("Remove this player's photo? You can add a new one later.")) return;
+        if (usesVerifiedGamePhotos()) {
+          await changeVerifiedGamePhoto(id,player.imageId,null);
+          return;
+        }
 
         await deleteImageById(player.imageId);
         player.imageId = "";
@@ -3834,6 +4034,10 @@ function wirePlayerColorEditors(root = document) {
 
   // --- Clear YOU photo ---
 if (act === "clear-you-photo") {
+  if (usesVerifiedGamePhotos()) {
+    await changeVerifiedGamePhoto("YOU",state.youImageId,null);
+    return;
+  }
   await deleteImageById(state.youImageId);
   state.youImageId = "";
   youImagePreviewUrl = "";
@@ -3856,6 +4060,11 @@ if (act === "clear-you-photo") {
     const youColors = getYouPlayerColors();
     const nextPrimaryColor = normalizePlayerColor(primaryColorInput ? primaryColorInput.value : youColors.primaryColor, DEFAULT_PRIMARY_COLOR);
     const nextSecondaryColor = normalizePlayerColor(secondaryColorInput ? secondaryColorInput.value : youColors.secondaryColor, DEFAULT_SECONDARY_COLOR);
+    if (usesVerifiedRoster()) {
+      await changeVerifiedRoster({mode:"edit",playerId:"YOU",fields:{youName:nextName,
+        youRivalId:validRival ? nextRivalId : "",youPrimaryColor:nextPrimaryColor,youSecondaryColor:nextSecondaryColor}});
+      return;
+    }
     state.youName = nextName;
     state.youRivalId = validRival ? nextRivalId : "";
     state.youPrimaryColor = nextPrimaryColor;
@@ -3889,8 +4098,9 @@ const rivalInput     = card.querySelector('select[data-field="rivalId"]');
   const primaryColorInput = card.querySelector('input[data-field="primaryColor"]');
   const secondaryColorInput = card.querySelector('input[data-field="secondaryColor"]');
 
-        const player = state.players.find(p => p.id === id);
-        if (!player) return;
+        const existingPlayer = state.players.find(p => p.id === id);
+        if (!existingPlayer) return;
+        const player = usesVerifiedRoster() ? {...existingPlayer} : existingPlayer;
 
         const wasActive = isPlayerActive(player);
 
@@ -3976,6 +4186,14 @@ player.rivalId = rivalId && rivalId !== player.id ? rivalId : "";
     player.primaryColor = primaryColor;
     player.secondaryColor = secondaryColor;
 
+    if (usesVerifiedRoster()) {
+      const fields={name:player.name,notes:player.notes,active:player.active,baseline:player.baseline,variance:player.variance,
+        varianceTilt:player.varianceTilt,momentum:player.momentum,risky:player.risky,intimidation:player.intimidation,
+        poise:player.poise,greed:player.greed,streaky:player.streaky,style:player.style,rivalId:player.rivalId,
+        primaryColor:player.primaryColor,secondaryColor:player.secondaryColor};
+      await changeVerifiedRoster({mode:"edit",playerId:id,fields},imageData);
+      return;
+    }
     if (imageData){
       const nextImageId = await saveImageFromDataUrl(imageData, player.imageId);
       player.imageId = nextImageId || "";
@@ -3996,6 +4214,10 @@ player.rivalId = rivalId && rivalId !== player.id ? rivalId : "";
 
         const file = fileInput.files && fileInput.files[0];
         if (file){
+if (usesVerifiedGamePhotos() && !usesVerifiedRoster()) {
+  alert("Saving player details and a new photo together needs review.");
+  return;
+}
 openImageCropperFromFile(file, async (dataUrl) => {
   await applyUpdate(dataUrl);
 }, {
@@ -4032,6 +4254,10 @@ $("createPlayerForm").addEventListener("submit", (e)=>{
   const name = ($("playerName").value || "").trim();
   const notes = ($("playerNotes").value || "").trim();
   const file = $("playerImage").files && $("playerImage").files[0];
+  if (file && usesVerifiedGamePhotos() && !usesVerifiedRoster()) {
+    alert("Creating a player with a photo needs review.");
+    return;
+  }
   const isActive = $("playerActive").checked;
   const rivalId = String($("playerRivalId")?.value || "").trim();
 
@@ -4059,15 +4285,9 @@ const streaky = Number($("playerStreaky").value || 50);
   }
 
   const addPlayer = async (imageData) => {
-    const imageId = imageData ? await saveImageFromDataUrl(imageData) : "";
-
-    state.players.push({
-      id: makeId(),
-      pid: "",
+    const fields = {
       name,
       notes,
-      imageId: imageId || "",
-      createdAtISO: new Date().toISOString(),
       active: isActive,
       rivalId,
 
@@ -4087,8 +4307,13 @@ streaky: Math.min(100, Math.max(1, !Number.isFinite(streaky) || streaky === 0 ? 
 style: style || "balanced",
 primaryColor,
 secondaryColor
-
-    });
+    };
+    if (usesVerifiedRoster()) {
+      await changeVerifiedRoster({mode:"create",fields},imageData);
+      return;
+    }
+    const imageId = imageData ? await saveImageFromDataUrl(imageData) : "";
+    state.players.push({id:makeId(),pid:"",...fields,imageId:imageId || "",createdAtISO:new Date().toISOString()});
     refreshScheduleAfterRosterChange();
     state = saveState(state);
     $("playerName").value = "";
@@ -4139,6 +4364,11 @@ if (playerSortSelect) {
   playerSortSelect.addEventListener("change", (e) => {
     const mode = e.target.value;
     if (!PLAYER_SORT_OPTIONS.includes(mode)) return;
+    if (usesOwnedGamePreferences()) {
+      updateSortSelectUI();
+      void saveOwnedGamePreference(PLAYER_SORT_STORAGE_KEY,mode);
+      return;
+    }
     persistSortMode(mode);
     renderPlayers();
   });
@@ -4147,6 +4377,37 @@ if (playerSortSelect) {
 
 // Auto-sim once per day after 8am, then render
 renderPlayers(); // always render even if auto-sim dies
+window.TaskPointsCore?.watchIsolatedTaskDone?.(renderPlayers);
+
+async function runPlayersSimulation() {
+  const button=$('simulatePlayersToday'), status=$('playersSimulationStatus');
+  const runtime=window.TaskPointsStateRuntimeV2;
+  if (button.disabled) return;
+  button.disabled=true;
+  status.textContent='Verifying matchups and Gold…';
+  $('simResults').replaceChildren();
+  try {
+    const today=getGameDayKey(new Date());
+    const result=await runtime.runIsolatedSeasonMaintenance('players',today,projectPlayersSimulation);
+    invalidatePageStateCache();
+    state=loadState();
+    const day=result.receipt?.intent.profile.season.day || today;
+    const scheduled=state.schedule.find(row=>(row.dateKey || row.date)===day);
+    const namesById=Object.fromEntries(state.players.map(player=>[player.id,player.name]));
+    namesById.YOU=getYouName();
+    renderPlayersSimulation(day,{todaysMatchups:state.matchups.filter(row=>getMatchupDateKey(row)===day),
+      byeIds:scheduled?.byeIds || [],namesById,youName:namesById.YOU});
+    status.textContent=result.confirmedDurable ? 'Matchups and Gold verified.' : 'Today’s saved matchups are already verified.';
+  } catch (error) {
+    status.textContent='Simulation paused. '+error.message;
+  } finally {button.disabled=false;}
+}
+if (window.TaskPointsCore?.allowsIsolatedPlayersSimulationPage?.()) {
+  $('ownedPlayersSimulation').hidden=false;
+  $('simulatePlayersToday').addEventListener('click',simulateToday);
+  TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery('season').then(id=>{if(id) return runPlayersSimulation();})
+    .catch(error=>{$('playersSimulationStatus').textContent='Simulation recovery paused. '+error.message;});
+}
 
 
 // ----- View mode toggle (Card vs Gallery) -----
@@ -4227,6 +4488,12 @@ if (viewGalleryBtn) {
 
 if (groupActiveToggle) {
   groupActiveToggle.addEventListener("change", (e) => {
+    if (usesOwnedGamePreferences()) {
+      const group = e.target.checked;
+      updateGroupToggleUI();
+      void saveOwnedGamePreference(GROUP_ACTIVE_PLAYERS_STORAGE_KEY,group);
+      return;
+    }
     persistGroupActivePlayers(e.target.checked);
     renderPlayers();
   });
@@ -4236,6 +4503,11 @@ if (galleryColumnsSelect) {
   galleryColumnsSelect.addEventListener("change", (e) => {
     const value = Number(e.target.value);
     const orientation = getGalleryOrientation();
+    if (usesOwnedGamePreferences()) {
+      updateGalleryColumnsControl();
+      void saveOwnedGamePreference(GALLERY_COLUMNS_STORAGE_KEY,[orientation,value]);
+      return;
+    }
     if (orientation === "portrait" && (value === 2 || value === 3)) {
       persistGalleryColumns({ ...galleryColumns, portrait: value });
     }
@@ -4259,6 +4531,19 @@ galleryOrientationQuery.addEventListener("change", () => {
 // Initialize toggle styling
 updateViewToggleUI();
 updateGroupToggleUI();
+if (usesOwnedGamePreferences()) setOwnedGamePreferenceControlsDisabled(true);
+const refreshGamePreferences = async () => {
+  if (!usesOwnedGamePreferences() || pendingGamePreference?.saving) return;
+  await refreshOwnedGamePreferences();
+  setOwnedGamePreferenceControlsDisabled(!ownedGamePreferenceBasis);
+};
+if (typeof BroadcastChannel === "function" && window.__TASKPOINTS_OWNED_TASK_SYNTHETIC__ === true) {
+  const channel = new BroadcastChannel("taskpoints-isolated-gamePreferences");
+  channel.addEventListener("message", refreshGamePreferences);
+}
+window.addEventListener("focus", refreshGamePreferences);
+window.addEventListener("pageshow", refreshGamePreferences);
+void refreshGamePreferences();
 
 // ----- Create Player modal -----
 function setupPlayerEditorModal() {
@@ -4342,6 +4627,7 @@ function setupMobileCollapsibles() {
 const playerProfiles = window.TaskPointsPlayerProfiles.create({
   getState: () => state,
   save: (updated, options) => { state = saveState(updated, options); return state; },
+  saveOwnedRoster: usesVerifiedRoster() ? changeVerifiedRoster : null,
   renderRoster: () => renderPlayers(),
   getYouName,
   getYouColors: () => getYouPlayerColors(),
@@ -4374,6 +4660,10 @@ playerProfiles.init();
 setupPlayerEditorModal();
 setupCreatePlayerModal();
 setupMobileCollapsibles();
+if (usesVerifiedGamePhotos() || usesVerifiedRoster())
+  TaskPointsStateRuntimeV2.readIsolatedFullProfileRecovery("game")
+    .then(id=>{ if (id) showPendingGamePhoto(id); })
+    .catch(error=>{ $("gamePhotoStatus").textContent = "Photo recovery could not be verified. " + error.message; });
 
 
 async function fileToDataUrl(file) {
