@@ -1755,6 +1755,7 @@ Nothing visible on the page is built here. === -->
 
   <div id="habitsWeekWrap" class="weekSwapWrap">
     <div class="grid gap-2 text-sm muted mb-2" id="habitWeekLabels"></div>
+    <p id="habitOrderSaveStatus" class="muted text-sm" role="status" hidden></p>
     <div id="habitsList" class="grid gap-2 habitsList--rail-layout"></div>
   </div>
   <div id="habitsEmpty" class="text-sm muted hidden">No habits yet.</div>
@@ -2426,9 +2427,18 @@ function getHabitGroupStyleAttr(tag) {
 function getViceSortMode() { return $('vicesSortSelect')?.value || localStorage.getItem('taskpoints_vices_sort') || 'custom'; }
 function initViceSortControl() {
   const sel = $('vicesSortSelect'); if (!sel) return;
-  const saved = localStorage.getItem('taskpoints_vices_sort');
+  const saved = window.TaskPointsCore?.usesIsolatedHabitOrder?.()
+    ? window.TaskPointsHabitReorderJournalFastPath?.getVerifiedGroupOrder?.('taskpoints_vices_sort')
+    : localStorage.getItem('taskpoints_vices_sort');
   if (saved && Array.from(sel.options).some(o => o.value === saved)) sel.value = saved;
-  sel.addEventListener('change', () => { localStorage.setItem('taskpoints_vices_sort', sel.value); renderVices(); });
+  sel.addEventListener('change', () => {
+    if (window.TaskPointsCore?.usesIsolatedHabitOrder?.()) {
+      void window.TaskPointsHabitReorderJournalFastPath?.saveVerifiedSort?.('taskpoints_vices_sort',sel);
+      return;
+    }
+    localStorage.setItem('taskpoints_vices_sort', sel.value);
+    renderVices();
+  });
 }
 function getHabitSortMode(){
   return ($('habitsSortSelect')?.value)
@@ -2440,12 +2450,18 @@ function initHabitSortControl(){
   const sel = $('habitsSortSelect');
   if(!sel) return;
 
-  const saved = localStorage.getItem(HABITS_SORT_KEY);
+  const saved = window.TaskPointsCore?.usesIsolatedHabitOrder?.()
+    ? window.TaskPointsHabitReorderJournalFastPath?.getVerifiedGroupOrder?.(HABITS_SORT_KEY)
+    : localStorage.getItem(HABITS_SORT_KEY);
   if(saved && Array.from(sel.options).some(o => o.value === saved)){
     sel.value = saved;
   }
 
   sel.addEventListener('change', () => {
+    if (window.TaskPointsCore?.usesIsolatedHabitOrder?.()) {
+      void window.TaskPointsHabitReorderJournalFastPath?.saveVerifiedSort?.(HABITS_SORT_KEY,sel);
+      return;
+    }
     localStorage.setItem(HABITS_SORT_KEY, sel.value);
     renderHabits();
   });
@@ -9671,7 +9687,9 @@ function buildHabitRenderEntries(habits, sortMode) {
     });
     const orderKey = isTimeOfDay ? 'taskpoints_time_of_day_group_order' : 'taskpoints_tag_group_order';
     let saved = [];
-    try { saved = JSON.parse(localStorage.getItem(orderKey) || '[]'); } catch (_) {}
+    const ownedOrder=globalThis.TaskPointsCore?.usesIsolatedHabitOrder?.();
+    try { saved = JSON.parse((ownedOrder ? globalThis.TaskPointsHabitReorderJournalFastPath?.getVerifiedGroupOrder?.(orderKey)
+      : localStorage.getItem(orderKey)) || '[]'); } catch (_) {}
     if (!Array.isArray(saved)) saved = [];
     const savedKeys = isTimeOfDay ? saved.map(timeOfDayGroupKey) : saved;
     const keys = [...groups.keys()].sort((a,b) => {
@@ -10342,6 +10360,7 @@ let viceTapHandlerBound = false;
 let activeHabitPointerGesture = null;
 
 function renderHabits(){
+  globalThis.TaskPointsHabitReorderJournalFastPath?.projectVerifiedOrder?.(state.habits);
   scheduleHomeStreaksAtRiskRender();
   const wrap  = $('habitsList');
   const empty = $('habitsEmpty');
@@ -10504,7 +10523,7 @@ function renderHabits(){
       renderVices();
     };
   });
-  wrap.querySelectorAll('[data-act="habit-delete"]').forEach(btn => {
+  wrap.querySelectorAll('[data-act="habit-delete"][data-id]').forEach(btn => {
     btn.onclick = () => deleteHabit(btn.getAttribute('data-id'));
   });
 
@@ -10624,6 +10643,7 @@ if (!habitTapHandlerBound) {
 }
 
 function renderVices(){
+  globalThis.TaskPointsHabitReorderJournalFastPath?.projectVerifiedOrder?.(state.habits);
   scheduleHomeStreaksAtRiskRender();
   const wrap  = $('vicesList');
   const empty = $('vicesEmpty');
@@ -10863,7 +10883,7 @@ const nameHtml = `
       renderVices();
     };
   });
-  wrap.querySelectorAll('[data-act="habit-delete"]').forEach(btn => {
+  wrap.querySelectorAll('[data-act="habit-delete"][data-id]').forEach(btn => {
     btn.onclick = () => deleteHabit(btn.getAttribute('data-id'));
   });
 
@@ -10936,6 +10956,7 @@ function addHabit(){
   if(!name) return alert('Enter a habit name');
 
   // Find the current max order among non-retired HABITS
+  globalThis.TaskPointsHabitReorderJournalFastPath?.projectVerifiedOrder?.(state.habits);
   const maxOrder = state.habits
     .filter(x => !x.retired && (x.category || 'habit') === 'habit')
     .reduce((max, x) =>
@@ -10981,6 +11002,7 @@ function addVice(){
   if(!name) return alert('Enter a vice name');
 
   // Find the current max order among non-retired VICES
+  globalThis.TaskPointsHabitReorderJournalFastPath?.projectVerifiedOrder?.(state.habits);
   const maxOrder = state.habits
     .filter(x => !x.retired && (x.category || 'habit') === 'vice')
     .reduce((max, x) =>
@@ -11175,13 +11197,15 @@ function retireHabit(id){
   renderVices();
   renderStats();
 }
-function moveHabit(id, delta){
-  const h = state.habits.find(x => x.id === id);
+function moveHabit(id, delta, projection){
+  if (!projection && globalThis.TaskPointsCore?.usesIsolatedHabitOrder?.()) return;
+  const habits = projection?.habits ?? state.habits;
+  const h = habits.find(x => x.id === id);
   if (!h) return;
   const category = h.category || 'habit';
 
   // All active items in the same category (habits or vices)
-  const siblings = state.habits
+  const siblings = habits
     .filter(x => !x.retired && (x.category || 'habit') === category)
     .slice()
     .sort((a,b) => {
@@ -11210,6 +11234,7 @@ function moveHabit(id, delta){
   a.order = b.order;
   b.order = tmp;
 
+  if (projection) return;
   h.updatedAtISO = new Date().toISOString();
   if (b) b.updatedAtISO = new Date().toISOString();
   save();
@@ -11217,11 +11242,13 @@ function moveHabit(id, delta){
   renderVices();
 }
 
-function moveHabitWithinGroup(id, tag, delta) {
+function moveHabitWithinGroup(id, tag, delta, projection) {
+  if (!projection && globalThis.TaskPointsCore?.usesIsolatedHabitOrder?.()) return;
   const groupTag = (tag || '').trim();
   if (!id || !groupTag) return;
 
-  const h = state.habits.find(x => x.id === id);
+  const habits = projection?.habits ?? state.habits;
+  const h = habits.find(x => x.id === id);
   if (!h || h.retired) return;
 
   const category = h.category || 'habit';
@@ -11233,7 +11260,7 @@ function moveHabitWithinGroup(id, tag, delta) {
   if (category === 'vice') return;
   if ((isTimeOfDay ? timeOfDayGroupKey(currentTag) : currentTag) !== groupKey) return;
 
-  const siblings = state.habits
+  const siblings = habits
     .filter(x =>
       !x.retired &&
       (x.category || 'habit') !== 'vice' &&
@@ -11265,6 +11292,7 @@ function moveHabitWithinGroup(id, tag, delta) {
   a.order = b.order;
   b.order = tmp;
 
+  if (projection) return;
   a.updatedAtISO = new Date().toISOString();
   b.updatedAtISO = new Date().toISOString();
 
@@ -11273,14 +11301,16 @@ function moveHabitWithinGroup(id, tag, delta) {
   renderVices();
 }
   
-function moveHabitGroup(tag, delta) {
+function moveHabitGroup(tag, delta, projection) {
+  if (!projection && globalThis.TaskPointsCore?.usesIsolatedHabitOrder?.()) return;
+  const habits=projection?.habits ?? state.habits;
   const mode = getHabitSortMode();
   if (mode === 'timeOfDay' || mode === 'tag') {
     const isTimeOfDay = mode === 'timeOfDay';
     const field = isTimeOfDay ? 'timeOfDay' : 'tag';
     const groupKey = name => isTimeOfDay ? timeOfDayGroupKey(name) : name;
     const groups = new Map();
-    state.habits.filter(h => !h.retired && (h.category || 'habit') !== 'vice').forEach(h => {
+    habits.filter(h => !h.retired && (h.category || 'habit') !== 'vice').forEach(h => {
       const name = String(h[field] || '').trim();
       if (!name) return;
       const identity = groupKey(name);
@@ -11288,7 +11318,7 @@ function moveHabitGroup(tag, delta) {
     });
     const key = isTimeOfDay ? 'taskpoints_time_of_day_group_order' : 'taskpoints_tag_group_order';
     let saved = [];
-    try { saved = JSON.parse(localStorage.getItem(key) || '[]'); } catch (_) {}
+    try { saved = JSON.parse((projection ? projection.values[key] : localStorage.getItem(key)) || '[]'); } catch (_) {}
     if (!Array.isArray(saved)) saved = [];
     const savedKeys = isTimeOfDay ? saved.map(groupKey) : saved;
     const names = [...groups.keys()].sort((a,b) => {
@@ -11299,14 +11329,19 @@ function moveHabitGroup(tag, delta) {
     const index = names.indexOf(groupKey(String(tag || '').trim())), target = index + delta;
     if (index < 0 || target < 0 || target >= names.length) return;
     [names[index], names[target]] = [names[target], names[index]];
-    localStorage.setItem(key, JSON.stringify(names.map(name => groups.get(name))));
+    const order=names.map(name => groups.get(name));
+    if (projection) {
+      projection.groupEdit=[key,order];
+      return;
+    }
+    localStorage.setItem(key, JSON.stringify(order));
     renderHabits();
     return;
   }
   const groupTag = (tag || '').trim();
   if (!groupTag) return;
 
-  const activeHabits = state.habits
+  const activeHabits = habits
     .filter(h => (h.category || 'habit') !== 'vice')
     .filter(h => !h.retired)
     .slice();
@@ -11365,6 +11400,7 @@ function moveHabitGroup(tag, delta) {
     h.order = index + 1;
   });
 
+  if (projection) return;
   save();
   renderHabits();
   renderVices();
@@ -12789,6 +12825,7 @@ function calculateHomeMissedTakeHome(remainingHours, hourlyWage, takeHomeTaxPerc
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+let verifiedHomePayChannel;
 function renderHomeWorkHours() {
   const now = new Date();
   // Visibility is strictly presentational. Sunday hours still count toward
@@ -12807,16 +12844,29 @@ function renderHomeWorkHours() {
   const missedEl = $('homeWorkMissedTakeHome');
   const summary = calculateHomeWeeklyWorkHours(getDerived().workEntries, now);
   if (missedEl) {
-    const payState = typeof state === 'undefined' ? null : state;
-    const missedPay = typeof calculateHomeMissedTakeHome === 'function'
-      ? calculateHomeMissedTakeHome(summary.remaining, payState?.hourlyWage, payState?.takeHomeTaxPercent)
-      : null;
-    missedEl.textContent = missedPay === null ? '—' : missedPay.toLocaleString('en-US', {
-      style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2
-    });
-    missedEl.setAttribute('aria-label', missedPay === null
-      ? 'Missed take-home estimate unavailable; enter hourly wage and tax withholding in Settings'
-      : 'Estimated missed take-home pay this week: ' + missedEl.textContent);
+    const showMissedPay=payState=>{
+      const missedPay = typeof calculateHomeMissedTakeHome === 'function'
+        ? calculateHomeMissedTakeHome(summary.remaining, payState?.hourlyWage, payState?.takeHomeTaxPercent)
+        : null;
+      missedEl.textContent = missedPay === null ? '—' : missedPay.toLocaleString('en-US', {
+        style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2
+      });
+      missedEl.setAttribute('aria-label', missedPay === null
+        ? 'Missed take-home estimate unavailable; enter hourly wage and tax withholding in Settings'
+        : 'Estimated missed take-home pay this week: ' + missedEl.textContent);
+    };
+    if (globalThis.TaskPointsCore?.usesIsolatedPaySettings?.()) {
+      const request={};
+      missedEl.__verifiedPayRequest=request;
+      showMissedPay(null);
+      globalThis.TaskPointsStateRuntimeV2?.readIsolatedPaySettings?.().then(({payload})=>{
+        if (missedEl.__verifiedPayRequest===request) showMissedPay(payload);
+      }).catch(()=>{});
+      if (!verifiedHomePayChannel && typeof BroadcastChannel==='function') {
+        verifiedHomePayChannel=new BroadcastChannel('taskpoints-isolated-paySettings');
+        verifiedHomePayChannel.onmessage=()=>renderHomeWorkHours();
+      }
+    } else showMissedPay(typeof state === 'undefined' ? null : state);
   }
   const dateOptions = { month: 'short', day: 'numeric' };
   const startText = summary.weekStart.toLocaleDateString(undefined, dateOptions);

@@ -7567,9 +7567,9 @@ test('V2 standalone concurrent legacy admissions keep one independent calorie en
 
 const collectionFixtureKey='taskpoints_isolated_task_fixture_v1';
 const collectionJournalKey='taskpoints_pending_task_mutations_v1';
-async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos=false,gameRoster=false,gameSeasonWriters=false,goldCollection=false}={}) {
+async function stageTaskCollection(t,context,{large=false,withMatchups=false,resettable=false,automaticNativeBackups=false,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos=false,gameRoster=false,gameSeasonWriters=false,goldCollection=false,habitOrder,paySettings}={}) {
   const result=await fixture(t,context);
-  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos,gameRoster,gameSeasonWriters,goldCollection})=>{
+  const seed=await result.page.evaluate(({quietDate,large,withMatchups,resettable,automaticNativeBackups,marker,journalKey,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos,gameRoster,gameSeasonWriters,goldCollection,habitOrder,paySettings})=>{
     const core=TaskPointsCore,snapshot=core.readTaskPointsStoredState();
     const reward=(id,taskId,title,points,completedAtISO='2026-11-16T17:00:00.000Z')=>
       ({id,taskId,title,points,completedAtISO,unknownReward:{keep:id}});
@@ -7621,6 +7621,8 @@ async function stageTaskCollection(t,context,{large=false,withMatchups=false,res
     if (projectsSeed) snapshot.tasks[0].projectId='project-a';
     if (settlementSeed) Object.assign(snapshot,settlementSeed);
     if (gamePhotos) snapshot.youImageId='synthetic-image';
+    if (habitOrder) snapshot.habits=habitOrder.habits;
+    if (paySettings) Object.assign(snapshot,paySettings);
     if (notesSeed) snapshot.notes=notesSeed.snapshot;
     if (notesSeed?.moodNote) snapshot.completions.push({id:'owned-mood-notes',taskId:'alpha',title:'Mood Score (6)',points:6,
       completedAtISO:quietDate+'T17:00:00.000Z',moodNotes:notesSeed.moodNote});
@@ -7664,13 +7666,417 @@ async function stageTaskCollection(t,context,{large=false,withMatchups=false,res
       fixture.gamePreferencesCollection=true;
       for (const [key,value] of Object.entries(gamePreferences)) localStorage.setItem(key,value);
     }
+    if (habitOrder) {
+      fixture.habitOrderCollection=true;
+      for (const [key,value] of Object.entries(habitOrder.keys)) localStorage.setItem(key,value);
+    }
+    if (paySettings) fixture.paySettingsCollection=true;
     localStorage.setItem('taskpoints_isolated_task_scoring_read_v1',fixture.id);
     localStorage.setItem(marker,JSON.stringify(fixture));
     return {fixture,journal};
-  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos,gameRoster,gameSeasonWriters,goldCollection});
+  },{quietDate,large,withMatchups,resettable,automaticNativeBackups,marker:collectionFixtureKey,journalKey:collectionJournalKey,todaySeed,projectsSeed,notesSeed,gamePreferences,settlementSeed,gamePhotos,gameRoster,gameSeasonWriters,goldCollection,habitOrder,paySettings});
   return {...result,...seed};
 }
 const admitCollection=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.initializeIsolatedTaskCollection());
+
+const m08Overlay='taskpoints_habit_order_overlay_v1';
+const m08Group='taskpoints_tag_group_order';
+const habitOrderProof=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedHabitOrder());
+const paySettingsProof=page=>page.evaluate(()=>TaskPointsStateRuntimeV2.readIsolatedPaySettings());
+const habitNameOrder=page=>page.locator('#habitsList [data-act="habit-edit"]').evaluateAll(rows=>rows.map(row=>row.dataset.id));
+const habitOrderStatus=page=>page.locator('#habitOrderSaveStatus');
+async function expectHabitOrderStatus(page,message) {
+  await page.waitForFunction(text=>document.getElementById('habitOrderSaveStatus').textContent.includes(text),message)
+    .catch(async error=>{throw Error(JSON.stringify({status:await habitOrderStatus(page).textContent(),
+      trace:await page.evaluate(()=>window.habitOrderTestError),order:await habitNameOrder(page)}),{cause:error});});
+}
+function habitOrderFixture() {
+  const habit=(id,name,order,tag='',category='habit')=>({id,name,order,tag,category,pointsPerDay:3,doneKeys:[],failedKeys:[],
+    timeOfDay:tag==='AM' ? 'Morning' : tag==='PM' ? 'Evening' : '',
+    createdAtISO:'2026-11-01T17:00:00.000Z',unknownHabit:{keep:id}});
+  return {habits:[habit('m08-a','Synthetic Habit A',3,'AM'),habit('m08-b','Synthetic Habit B',9,'AM'),
+    habit('m08-c','Synthetic Habit C',1,'PM'),habit('m08-d','Synthetic Habit D',5,'PM'),
+    habit('m08-v1','Synthetic Vice A',1,'','vice'),habit('m08-v2','Synthetic Vice B',2,'','vice')],keys:{
+    [m08Overlay]:JSON.stringify({version:1,orders:{'m08-a':1,'m08-c':3},unknownOverlay:{keep:true}}),
+    [m08Group]:JSON.stringify(['PM','AM']),taskpoints_habits_sort:'custom'}};
+}
+
+async function openHabitOrderHome(context,stamp) {
+  const page=stamp ? await openSeasonDay(context,'index.html',stamp) : await openScoringPage(context,'index.html');
+  await waitCollectionHome(page);
+  await habitOrderStatus(page).waitFor({state:'hidden'});
+  await page.evaluate(()=>{
+    const commit=TaskPointsStateRuntimeV2.commitIsolatedHabitOrder;
+    TaskPointsStateRuntimeV2.commitIsolatedHabitOrder=async(...args)=>{
+      try {return await commit(...args);}
+      catch (error) {window.habitOrderTestError=String(error);throw error;}
+    };
+  });
+  return page;
+}
+
+test('M08 real Habit controls preserve pending rewards, custom positions and group moves across restart',async t=>{
+  const profile=await completionProfile(t), seed=habitOrderFixture();
+  const {context,page}=await stageTaskCollection(t,profile.context,{habitOrder:seed});
+  await page.evaluate(()=>TaskPointsCore.writePendingHabitDelta({habitId:'m08-a',dayKey:'2026-11-15',source:'habit',
+    done:true,status:'full',completionPoints:3,completedAtISO:'2026-11-15T17:00:00.000Z',updatedAtISO:'2026-11-15T17:00:00.000Z'}));
+  await admitCollection(page);
+  await page.close();
+  const home=await openHabitOrderHome(context);
+  assert.deepEqual(await habitNameOrder(home),['m08-a','m08-b','m08-c','m08-d']);
+  assert.deepEqual(JSON.parse((await habitOrderProof(home)).payload[m08Overlay]).orders,
+    {'m08-a':1,'m08-b':9,'m08-c':3,'m08-d':5,'m08-v1':1,'m08-v2':2});
+  await home.locator('#habitsList [data-act="habit-group-item-down"][data-id="m08-a"]').click();
+  await expectHabitOrderStatus(home,'Habit order saved.');
+  assert.deepEqual(await habitNameOrder(home),['m08-b','m08-a','m08-c','m08-d']);
+  await home.locator('#habitsList [data-act="habit-group-down"][data-tag="AM"]').click();
+  await expectHabitOrderStatus(home,'Habit order saved.');
+  assert.deepEqual(await habitNameOrder(home),['m08-c','m08-d','m08-b','m08-a']);
+  await home.locator('#vicesList [data-act="habit-up"][data-id="m08-v2"]').click();
+  await home.waitForFunction(async key=>JSON.parse((await TaskPointsStateRuntimeV2.readIsolatedHabitOrder()).payload[key]).orders['m08-v2']===1,m08Overlay);
+  const verified=await habitOrderProof(home);
+  assert.deepEqual(JSON.parse(verified.payload[m08Overlay]).unknownOverlay,{keep:true});
+  assert.equal(await home.evaluate(key=>localStorage.getItem(key),m08Overlay),seed.keys[m08Overlay]);
+  assert.equal(await home.evaluate(()=>TaskPointsCore.readTaskPointsStoredState().completions
+    .filter(row=>row.habitId==='m08-a' && row.dayKey==='2026-11-15').length),1);
+  await home.locator(`#habitsList .habitDay[data-habit="m08-c"][data-day="${quietDate}"]`).click();
+  await home.waitForFunction(day=>TaskPointsCore.readTaskPointsStoredState().completions
+    .filter(row=>row.habitId==='m08-c' && row.dayKey===day).length===1,quietDate);
+
+  await home.locator('#habitsList [data-act="habit-edit"][data-id="m08-d"]').click();
+  await home.locator('#habitsList input[data-field="name"]').fill('Synthetic Habit renamed');
+  await home.locator('#habitsList [data-act="habit-save"]').click();
+  assert.equal((await canonicalSnapshot(home)).habits.find(row=>row.id==='m08-d').name,'Synthetic Habit renamed');
+  const errors=[];
+  home.on('console',message=>{if (message.type()==='error') errors.push(message.text().split('\n')[0]);});
+  home.on('pageerror',error=>errors.push(error.message));
+  await home.locator('#addHabitBtn').click();
+  await home.locator('#habitName').fill('Synthetic Habit added');
+  await home.locator('#habitName').press('Enter');
+  await home.waitForFunction(()=>TaskPointsCore.readTaskPointsStoredState().habits.some(row=>row.name==='Synthetic Habit Added'))
+    .catch(async error=>{throw Error(JSON.stringify({errors,shown:await habitNameOrder(home),saved:(await canonicalSnapshot(home)).habits.map(row=>row.name)}),{cause:error});});
+  const created=(await canonicalSnapshot(home)).habits.find(row=>row.name==='Synthetic Habit Added');
+  assert.ok(created);
+  allowRecoveryDialogs(home);
+  await home.locator(`#habitsList [data-act="habit-edit"][data-id="${created.id}"]`).click();
+  await home.locator('#habitsList [data-act="habit-delete"]').click();
+  await home.waitForFunction(id=>!TaskPointsCore.readTaskPointsStoredState().habits.some(row=>row.id===id),created.id);
+  assert.equal((await canonicalSnapshot(home)).habits.some(row=>row.id===created.id),false);
+  await home.locator('#habitsList [data-act="habit-edit"][data-id="m08-d"]').click();
+  await home.locator('#habitsList [data-act="habit-retire"]').click();
+  await home.waitForFunction(()=>TaskPointsCore.readTaskPointsStoredState().habits.find(row=>row.id==='m08-d')?.retired===true);
+  assert.equal((await canonicalSnapshot(home)).habits.find(row=>row.id==='m08-d').retired,true);
+  assert.deepEqual((await habitOrderProof(home)).payload,verified.payload);
+  assert.deepEqual(await habitNameOrder(home),['m08-c','m08-b','m08-a']);
+  await home.goto(origin+prefix+'notes.html');
+  await home.goto(origin+prefix+'index.html');
+  await habitOrderStatus(home).waitFor({state:'hidden'});
+  assert.deepEqual(await habitNameOrder(home),['m08-c','m08-b','m08-a']);
+  const fresh=await openHabitOrderHome(await profile.restart());
+  assert.deepEqual(await habitNameOrder(fresh),['m08-c','m08-b','m08-a']);
+  assert.deepEqual((await habitOrderProof(fresh)).payload,verified.payload);
+});
+
+test('M08 Habit ordering holds malformed evidence and recovers a lost response after a quota refusal',async t=>{
+  const malformed=habitOrderFixture();
+  malformed.keys[m08Overlay]='{"orders":';
+  const broken=await stageTaskCollection(t,undefined,{habitOrder:malformed});
+  await assert.rejects(admitCollection(broken.page),/owned_habit_order_source_unverified/);
+  assert.equal(await broken.page.evaluate(key=>localStorage.getItem(key),m08Overlay),malformed.keys[m08Overlay]);
+  const profile=await completionProfile(t),seed=habitOrderFixture();
+  const {context,page}=await stageTaskCollection(t,profile.context,{habitOrder:seed});
+  await admitCollection(page);
+  await page.close();
+  const home=await openHabitOrderHome(context), before=await habitOrderProof(home);
+  await home.evaluate(()=>{
+    const add=IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add=function(row){
+      if (this.name==='mutations' && row?.type==='isolated-habitOrder-change' && window.failHabitOrder)
+        throw new DOMException('Synthetic Habit order quota','QuotaExceededError');
+      return add.apply(this,arguments);
+    };
+    window.failHabitOrder=true;
+  });
+  const move=home.locator('#habitsList [data-act="habit-group-item-down"][data-id="m08-a"]');
+  await move.click();
+  await expectHabitOrderStatus(home,'could not be confirmed');
+  assert.deepEqual(await habitOrderProof(home),before);
+  assert.deepEqual(await habitNameOrder(home),['m08-a','m08-b','m08-c','m08-d']);
+  await home.evaluate(()=>{
+    window.failHabitOrder=false;
+    const original=TaskPointsStateRuntimeV2.commitIsolatedHabitOrder;
+    TaskPointsStateRuntimeV2.commitIsolatedHabitOrder=async(...args)=>{
+      const result=await original(...args);
+      window.lostHabitOrder={args,receipt:result.receipt};
+      throw Error('Synthetic lost Habit order response');
+    };
+  });
+  await move.click();
+  await home.waitForFunction(async revision=>(await TaskPointsStateRuntimeV2.readIsolatedHabitOrder()).basis.revision===revision+1,before.basis.revision);
+  await expectHabitOrderStatus(home,'could not be confirmed');
+  const lost=await home.evaluate(()=>window.lostHabitOrder);
+  assert.ok(lost.receipt);
+  const restarted=await openHabitOrderHome(await profile.restart());
+  assert.deepEqual(await habitNameOrder(restarted),['m08-b','m08-a','m08-c','m08-d']);
+  assert.equal((await habitOrderProof(restarted)).basis.revision,before.basis.revision+1);
+  const replay=await restarted.evaluate(args=>TaskPointsStateRuntimeV2.commitIsolatedHabitOrder(...args),lost.args);
+  assert.deepEqual(replay.receipt,lost.receipt);
+  assert.equal((await habitOrderProof(restarted)).basis.revision,before.basis.revision+1);
+  await assert.rejects(restarted.evaluate(key=>localStorage.removeItem(key),m08Overlay),/verified detached rollback/);
+  await restarted.evaluate(()=>new Promise((resolve,reject)=>{
+    const request=indexedDB.open(TaskPointsStateRuntimeV2.DB_NAME);
+    request.onerror=()=>reject(request.error);
+    request.onsuccess=()=>{
+      const db=request.result,tx=db.transaction('meta','readwrite');
+      tx.objectStore('meta').delete('isolated-habitOrder-owner-v1');
+      tx.oncomplete=()=>{db.close();resolve();};
+      tx.onerror=()=>{db.close();reject(tx.error);};
+    };
+  }));
+  await restarted.reload();
+  await expectHabitOrderStatus(restarted,'Habit ordering is paused');
+  await assert.rejects(habitOrderProof(restarted),/owned_habitOrder_authority_unverified/);
+  assert.equal(await restarted.evaluate(key=>localStorage.getItem(key),m08Overlay),seed.keys[m08Overlay]);
+});
+
+test('M08 real Habit sorting and group preferences fence a competing Habit move and preserve Notes',async t=>{
+  const profile=await completionProfile(t), seed=habitOrderFixture();
+  const {context,page}=await stageTaskCollection(t,profile.context,{habitOrder:seed,
+    notesSeed:{snapshot:'Synthetic before Habit change',cache:null,dirty:null,authority:null}});
+  await admitCollection(page);
+  await page.close();
+  const home=await openHabitOrderHome(context), peer=await openHabitOrderHome(context);
+  await peer.evaluate(()=>{
+    const original=TaskPointsStateRuntimeV2.commitIsolatedHabitOrder;
+    TaskPointsStateRuntimeV2.commitIsolatedHabitOrder=async(...args)=>{
+      await new Promise(resolve=>{window.releaseHabitMove=resolve;});
+      return original(...args);
+    };
+  });
+  await peer.locator('#habitsList [data-act="habit-group-item-down"][data-id="m08-a"]').click();
+  await peer.waitForFunction(()=>typeof window.releaseHabitMove==='function');
+  await home.locator('#habitsSortSelect').selectOption('tag');
+  await home.waitForFunction(async()=> (await TaskPointsStateRuntimeV2.readIsolatedHabitOrder()).payload.taskpoints_habits_sort==='tag');
+  await expectHabitOrderStatus(home,'Habit order saved.');
+  assert.deepEqual(await habitNameOrder(home),['m08-c','m08-d','m08-a','m08-b']);
+  const sorted=await habitOrderProof(home);
+  await peer.evaluate(()=>window.releaseHabitMove());
+  await expectHabitOrderStatus(peer,'Habit order changed');
+  assert.deepEqual(await habitOrderProof(home),sorted);
+  await home.locator('#habitsList [data-act="habit-group-down"][data-tag="PM"]').click();
+  await home.waitForFunction(async key=>JSON.parse((await TaskPointsStateRuntimeV2.readIsolatedHabitOrder()).payload[key]).join(',')==='AM,PM',m08Group);
+  await expectHabitOrderStatus(home,'Habit order saved.');
+  await home.locator('#habitsSortSelect').selectOption('timeOfDay');
+  await home.waitForFunction(async()=> (await TaskPointsStateRuntimeV2.readIsolatedHabitOrder()).payload.taskpoints_habits_sort==='timeOfDay');
+  await home.locator('#habitsList [data-act="habit-group-down"][data-tag="Evening"]').click();
+  await home.waitForFunction(async()=>JSON.parse((await TaskPointsStateRuntimeV2.readIsolatedHabitOrder()).payload.taskpoints_time_of_day_group_order || '[]').join(',')==='Morning,Evening');
+  await home.locator('#habitsSortSelect').selectOption('tag');
+  await home.waitForFunction(async()=> (await TaskPointsStateRuntimeV2.readIsolatedHabitOrder()).payload.taskpoints_habits_sort==='tag');
+  await home.locator('#vicesSortSelect').selectOption('timeOfDay');
+  await home.waitForFunction(async()=> (await TaskPointsStateRuntimeV2.readIsolatedHabitOrder()).payload.taskpoints_vices_sort==='timeOfDay');
+  const settled=await habitOrderProof(home);
+  await peer.close();
+  const notes=await openOwnedNotes(context);
+  await editNotes(notes,'Synthetic Notes while Habit order is owned');
+  await notes.close();
+  const reopened=await openHabitOrderHome(await profile.restart());
+  assert.deepEqual((await habitOrderProof(reopened)).payload,settled.payload);
+  assert.equal(await reopened.locator('#habitsSortSelect').inputValue(),'tag');
+  assert.equal(await reopened.locator('#vicesSortSelect').inputValue(),'timeOfDay');
+  assert.deepEqual(await habitNameOrder(reopened),['m08-a','m08-b','m08-c','m08-d']);
+  assert.equal((await notesProof(reopened)).text,'Synthetic Notes while Habit order is owned');
+});
+
+test('M08 native recovery and signed detached readmission carry verified Habit ordering',async t=>{
+  const profile=await completionProfile(t),seed=habitOrderFixture();
+  const {context,page}=await stageTaskCollection(t,profile.context,{habitOrder:seed,paySettings:{hourlyWage:'22.40',takeHomeTaxPercent:0}});
+  await admitCollection(page);
+  await page.close();
+  const home=await openHabitOrderHome(context);
+  await home.locator('#habitsList [data-act="habit-group-item-down"][data-id="m08-a"]').click();
+  await expectHabitOrderStatus(home,'Habit order saved.');
+  const verified=await habitOrderProof(home);
+  await settleRollbackSourceMirror(home);
+  await home.close();
+  const payEditor=await openScoringPage(context,'settings.html');
+  await payEditor.locator('#hourlyWageSettingsSection summary').click();
+  await payEditor.locator('#hourlyWageInput').fill('29.75');
+  await payEditor.locator('#hourlyWageSaveBtn').click();
+  await payEditor.locator('#hourlyWageStatus').getByText(/Hourly wage saved/).waitFor();
+  await settleRollbackSourceMirror(payEditor);
+  await payEditor.close();
+
+  const native=await rollbackLoader(context);
+  await native.evaluate(()=>{
+    const core=TaskPointsCore,state=core.parseTaskPointsStorageJson(localStorage.getItem(core.STORAGE_KEY));
+    localStorage.setItem('taskpoints_backup_latest',JSON.stringify({timestamp:new Date().toISOString(),reason:'Synthetic Habit order',
+      storageKey:core.STORAGE_KEY,summary:{tasks:state.tasks.length,completions:state.completions.length},state}));
+  });
+  const sealed=await native.evaluate(()=>TaskPointsStateRuntimeV2.captureIsolatedNativeProfileBackup('rolling:latest'))
+    .catch(async error=>{throw Error(JSON.stringify(await native.evaluate(()=>{
+      const raw=localStorage.getItem(TaskPointsCore.STORAGE_KEY), slot=JSON.parse(localStorage.getItem('taskpoints_backup_latest'));
+      const live=TaskPointsCore.parseTaskPointsStorageJson(raw);
+      return {changedKeys:Object.keys(live).filter(key=>JSON.stringify(live[key])!==JSON.stringify(slot?.state?.[key])),
+        slot:slot?.reason,summary:slot?.summary};
+    })),{cause:error});});
+  assert.equal(sealed.verified,true);
+  const id=await native.evaluate(async()=>{
+    const runtime=TaskPointsStateRuntimeV2,backup=await runtime.readIsolatedNativeProfileBackup('rolling:latest');
+    return runtime.startIsolatedNativeProfileRecovery('rolling:latest',backup.checksum);
+  });
+  assert.equal((await fullProfileResume(native,id)).confirmedDurable,true);
+  await native.close();
+  const source=await openHabitOrderHome(context);
+  assert.deepEqual((await habitOrderProof(source)).payload,verified.payload);
+  await source.close();
+  const settings=await openScoringPage(context,'settings.html');
+  await settleRollbackSourceMirror(settings);
+  const frozen=await settings.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));
+  assert.equal(frozen.snapshot.habits.find(row=>row.id==='m08-a').order,9);
+  assert.deepEqual([frozen.snapshot.hourlyWage,frozen.snapshot.takeHomeTaxPercent],[29.75,0]);
+  const target=await completionProfile(t);
+  await configureContext(target.context);
+  const loader=await rollbackLoader(target.context);
+  assert.equal((await restoreCompletionCheckpoint(loader,frozen)).verified,true);
+  assert.equal((await canonicalSnapshot(loader)).habits.find(row=>row.id==='m08-a').order,9);
+  assert.equal((await canonicalSnapshot(loader)).hourlyWage,29.75);
+  const detached=await openScoringPage(target.context,'index.html');
+  await detached.locator('#habitsList [data-act="habit-group-item-down"][data-id="m08-b"]').click();
+  await detached.waitForFunction(key=>JSON.parse(localStorage.getItem(key))?.orders['m08-a']===1,m08Overlay);
+  await detached.close();
+  const destination=await loader.evaluate(data=>TaskPointsStateRuntimeV2.getIsolatedCollectionDestination(data),frozen);
+  const authorization=await settings.evaluate(value=>TaskPointsStateRuntimeV2.authorizeIsolatedCollectionDestination(value),destination);
+  assert.equal((await loader.evaluate(([data,grant])=>
+    TaskPointsStateRuntimeV2.readmitIsolatedDetachedCollection(data,grant),[frozen,authorization])).confirmedDurable,true);
+  const readmitted=await openHabitOrderHome(await target.restart());
+  assert.deepEqual(await habitNameOrder(readmitted),['m08-a','m08-b','m08-c','m08-d']);
+  assert.equal(JSON.parse((await habitOrderProof(readmitted)).payload[m08Overlay]).orders['m08-a'],1);
+  assert.deepEqual((await paySettingsProof(readmitted)).payload,{hourlyWage:29.75,takeHomeTaxPercent:0});
+});
+
+test('M08 real Work Hours pay settings reject stale and quota-interrupted saves and preserve explicit clearing',async t=>{
+  const profile=await completionProfile(t);
+  const {context,page}=await stageTaskCollection(t,profile.context,{paySettings:{hourlyWage:0,takeHomeTaxPercent:0}});
+  await admitCollection(page);
+  await page.close();
+  const left=await openScoringPage(context,'settings.html'),right=await openScoringPage(context,'settings.html');
+  for (const tab of [left,right]) {
+    await tab.locator('#hourlyWageSettingsSection summary').click();
+    await tab.waitForFunction(()=>document.getElementById('hourlyWageInput').value==='0.00');
+    assert.equal(await tab.locator('#takeHomeTaxPercentInput').inputValue(),'0.00');
+  }
+  await left.locator('#takeHomeTaxPercentInput').fill('17.25');
+  await left.locator('#takeHomeTaxPercentSaveBtn').click();
+  await left.locator('#takeHomeTaxPercentStatus').getByText(/saved: 17.25%/).waitFor();
+  await right.locator('#takeHomeTaxPercentInput').fill('26');
+  await right.locator('#takeHomeTaxPercentSaveBtn').click();
+  await right.locator('#takeHomeTaxPercentStatus').getByText(/Could not verify/).waitFor();
+  const baseline=await paySettingsProof(left);
+  await right.evaluate(()=>{
+    const add=IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add=function(row){
+      if (this.name==='mutations' && row?.type==='isolated-paySettings-change')
+        throw new DOMException('Synthetic pay settings quota','QuotaExceededError');
+      return add.apply(this,arguments);
+    };
+  });
+  await right.locator('#hourlyWageInput').fill('45');
+  await right.locator('#hourlyWageSaveBtn').click();
+  await right.locator('#hourlyWageStatus').getByText(/Could not verify/).waitFor();
+  assert.deepEqual(await paySettingsProof(left),baseline);
+  await left.locator('#takeHomeTaxPercentInput').fill('');
+  await left.locator('#takeHomeTaxPercentSaveBtn').click();
+  await left.locator('#takeHomeTaxPercentStatus').getByText(/withholding cleared/).waitFor();
+  const contextAfter=await profile.restart();
+  const opened=await openScoringPage(contextAfter,'settings.html');
+  assert.deepEqual((await paySettingsProof(opened)).payload,{hourlyWage:0,takeHomeTaxPercent:null});
+  assert.equal((await canonicalSnapshot(opened)).takeHomeTaxPercent,0);
+});
+
+test('M09 interleaved Home, Today, Notes, Projects, Game, Gold and Settings preserve verified writes after restart',async t=>{
+  const profile=await completionProfile(t),habitOrder=habitOrderFixture();
+  const {context,page}=await stageTaskCollection(t,profile.context,{habitOrder,todaySeed:m03TodaySeed(),projectsSeed,
+    notesSeed:{snapshot:'Synthetic prior Notes',cache:null,authority:null,dirty:null},gamePreferences:gamePreferenceSeed,
+    settlementSeed:settlementFixture(),goldCollection:true,paySettings:{hourlyWage:21,takeHomeTaxPercent:null}});
+  await page.evaluate(()=>TaskPointsCore.writePendingHabitDelta({habitId:'m08-a',dayKey:'2026-11-15',source:'habit',
+    done:true,status:'full',completionPoints:3,completedAtISO:'2026-11-15T17:00:00.000Z',updatedAtISO:'2026-11-15T17:00:00.000Z'}));
+  await admitCollection(page);
+  await page.close();
+
+  // Open Home before its morning settlement. The deliberate Gold write below
+  // then tests one controlled generation transition across all the sidecars.
+  const home=await openHabitOrderHome(context,quietDate+'T09:55:00Z');
+  const today=await openScoringPage(context,'today.html');
+  const settings=await openScoringPage(context,'settings.html');
+  await home.locator('#habitsList [data-act="habit-group-item-down"][data-id="m08-a"]').click();
+  await expectHabitOrderStatus(home,'Habit order saved.');
+  const edit=await openCreatedEditor(home,'alpha');
+  await edit.locator('[data-field="title"]').fill('Synthetic shared Task edit');
+  await edit.locator('[data-task-action="task-save"]').click();
+  await home.waitForFunction(async()=>(await TaskPointsStateRuntimeV2.readIsolatedOwnedTasks()).tasks
+    .some(row=>row.id==='alpha' && row.title==='Synthetic shared Task edit'));
+  await addTodayNote(today,'Synthetic shared Today note');
+  const notes=await openOwnedNotes(context);
+  await editNotes(notes,'Synthetic shared Notes edit');
+  await notes.close();
+  const projects=await openScoringPage(context,'projects.html');
+  await addProject(projects,'Synthetic shared Project');
+  await projects.close();
+  const game=await openScoringPage(context,'game.html');
+  await gamePreferenceRevision(game,0);
+  await game.locator('#playerSort').selectOption('name-desc');
+  await gamePreferenceRevision(game,1);
+  await game.close();
+  // The Settings form was opened before the other pages changed their state.
+  await settings.locator('#hourlyWageSettingsSection summary').click();
+  await settings.evaluate(()=>{
+    const add=IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add=function(row){
+      if (this.name==='mutations' && row?.type==='isolated-paySettings-change') {
+        IDBObjectStore.prototype.add=add;
+        throw new DOMException('Synthetic interleaved pay save quota','QuotaExceededError');
+      }
+      return add.apply(this,arguments);
+    };
+  });
+  await settings.locator('#hourlyWageInput').fill('41.25');
+  await settings.locator('#hourlyWageSaveBtn').click();
+  await settings.locator('#hourlyWageStatus').getByText(/Could not verify/).waitFor();
+  assert.deepEqual((await paySettingsProof(settings)).payload,{hourlyWage:21,takeHomeTaxPercent:null});
+  await settings.locator('#hourlyWageSaveBtn').click();
+  await settings.locator('#hourlyWageStatus').getByText(/Hourly wage saved/).waitFor();
+  await settings.locator('#takeHomeTaxPercentInput').fill('20');
+  await settings.locator('#takeHomeTaxPercentSaveBtn').click();
+  await settings.locator('#takeHomeTaxPercentStatus').getByText(/Tax withholding saved/).waitFor();
+  const estimate=await home.evaluate(()=>{
+    const remaining=calculateHomeWeeklyWorkHours(getDerived().workEntries,new Date()).remaining;
+    return calculateHomeMissedTakeHome(remaining,41.25,20).toLocaleString('en-US',{style:'currency',currency:'USD'});
+  });
+  assert.notEqual(estimate,'$0.00');
+  await home.locator('#homeWorkMissedTakeHome').getByText(estimate,{exact:true}).waitFor();
+  await Promise.all([home.close(),today.close(),settings.close()]);
+
+  const ledger=await openScoringPage(context,'gold_ledger.html');
+  const previous=(await goldProof(ledger)).payload.goldLedger;
+  await useGoldAdjustment(ledger,'add','1.2','Synthetic shared Gold adjustment');
+  const current=(await goldProof(ledger)).payload.goldLedger;
+  assert.deepEqual(current.slice(0,-1),previous);
+  assert.equal(current.at(-1).amount,1.2);
+
+  const reopened=await openHabitOrderHome(await profile.restart());
+  assert.deepEqual(await habitNameOrder(reopened),['m08-b','m08-a','m08-c','m08-d']);
+  assert.equal(collectionTask(await owned(reopened),'alpha').title,'Synthetic shared Task edit');
+  assert.ok((await readToday(reopened)).payload.notesByDay[quietDate].some(row=>row.text==='Synthetic shared Today note'));
+  assert.equal((await notesProof(reopened)).text,'Synthetic shared Notes edit');
+  assert.ok((await readProjects(reopened)).payload.some(row=>row.name==='Synthetic shared Project'));
+  assert.equal((await gamePreferenceProof(reopened)).payload[gameSort],'name-desc');
+  assert.deepEqual((await goldProof(reopened)).payload.goldLedger,current);
+  const snapshot=await canonicalSnapshot(reopened);
+  assert.deepEqual([snapshot.hourlyWage,snapshot.takeHomeTaxPercent],[21,null]);
+  assert.deepEqual((await paySettingsProof(reopened)).payload,{hourlyWage:41.25,takeHomeTaxPercent:20});
+  assert.equal(await reopened.evaluate(()=>TaskPointsCore.readTaskPointsStoredState().completions
+    .filter(row=>row.habitId==='m08-a' && row.dayKey==='2026-11-15').length),1);
+});
 
 test('V2 collection seals a large real-format legacy collection and replays pending journal evidence',async t=>{
   const {page,journal}=await stageTaskCollection(t,undefined,{large:true});
@@ -9962,7 +10368,8 @@ test('M04 full-profile JSON and ZIP, native backup and Reset All carry Projects 
   await jsonProjects.locator('[data-import-input]').setInputFiles({name:'checkpoint.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(secondJson))});
   await jsonProjects.waitForURL(/rollback\.html\?profile=/)
     .catch(error=>assert.fail([error.message,...importReports].join('\n')));
-  await fullProfileStatus(jsonProjects).getByText('Full profile verified.').waitFor();
+  await fullProfileStatus(jsonProjects).getByText('Full profile verified.').waitFor()
+    .catch(async error=>{throw Error(await fullProfileStatus(jsonProjects).innerText(),{cause:error});});
   const afterJson=await openScoringPage(resumedContext,'projects.html');
   assert.deepEqual((await readProjects(afterJson)).payload,saved.payload);
   const finalHome=await openScoringPage(resumedContext,'index.html');
@@ -12974,6 +13381,9 @@ test('M07 Home links Season scores and sequential Greed payouts through quota an
   };
   assert.equal(replay.unchanged,true,JSON.stringify(changed(state,afterReplay).slice(0,18)));
   assert.deepEqual(await goldProof(reopened),proof);
+  // Freeze the profile after closing Home and its automatic maintenance.
+  // The detached reader still has to match the verified ledger and results.
+  await reopened.close();
   const settings=await openScoringPage(nextContext,'settings.html');
   await settleRollbackSourceMirror(settings);
   const checkpoint=await settings.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));

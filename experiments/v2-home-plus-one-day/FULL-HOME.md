@@ -1833,3 +1833,72 @@ TODO**.
 Physical iPhone handoff, old-client retirement and whole-app qualification
 remain separate from these synthetic results. Detached manual Gold work
 and remaining Gold displays stay with the independent review.
+
+### M08 Habit ordering and Work Hours settings
+
+- [x] Admission seals existing Habit and Vice positions and replays the
+  legacy order overlay over the saved positions. The real move buttons
+  cover individual Vice moves, Habit moves inside groups, custom group
+  moves, and tag and time-of-day group positions. The Habit and Vice sort
+  selectors write verified preferences without replacing manual order.
+- [x] Reorders leave pending Habit reward journals, existing completions,
+  and ordinary Habit creation, editing, retirement and deletion paths
+  intact. The starting revision's Habit editor overwrote its own Delete
+  handler with a listener missing the ID. The browser reproduced that on
+  the baseline. Binding only controls with an ID leaves the original
+  editor handler in place and restores the expected deletion behavior.
+- [x] Competing edits, a malformed overlay, a quota abort, lost response,
+  replay of the original receipt, reload, and Chromium restart preserve
+  the verified order. An owned reorder never writes or compacts the
+  original V1 overlay or a Habit completion journal.
+- [x] Existing hourly wage and tax withholding controls use one V2 pay
+  settings sidecar in eligible synthetic profiles. The existing numeric
+  validation still applies. Home's Work Hours estimate reads verified
+  values; zero and an explicit clear stay distinct. Competing edits to
+  the same field and quota-aborted submissions leave the prior value.
+- [x] Native rolling recovery and detached V1 restore carry the verified
+  order and pay values. Signed readmission accepts an intentional
+  detached V1 Habit move and preserves the pay values.
+- [ ] Habit creation, retirement, edits and completion data retain their
+  existing V1 writers. A newly created item's initial position uses the
+  existing add rule over verified positions. The next verified move can
+  claim that position. Habit and Flex reward ownership and the remaining
+  auxiliary families still require their own admission evidence.
+
+The [writer handoff matrix](../../docs/state-runtime-v2-writer-handoff-matrix.md#m08-auxiliary-writer-inventory)
+lists Today settings, persistent appearance and reporting preferences,
+Settings fields, journals, caches and session state. Caches and temporary
+UI state are candidates for regeneration. Recovery state and pending
+journals keep their existing protections.
+
+### M09 Cross-page durability
+
+- [x] One synthetic sequence uses the real Home Task and Habit controls,
+  Today write-ins, Notes, Projects, Players sort, Settings pay forms and a
+  live Gold adjustment. A pending Habit journal produces one earned
+  record. Each domain is read back after the Gold generation transition
+  and Chromium restart. The Settings tab was opened before the changes on
+  the other pages. A quota-aborted wage edit leaves the previous value and
+  succeeds on retry without overwriting changes from the other pages. The
+  scenario opens Home before its morning settlement so the later real
+  Gold adjustment supplies the controlled generation transition.
+- [ ] Extend the combined test to interrupted saves in more domains,
+  cross-page lifecycle events on an actual iPhone, and remaining writer
+  families. Whole-app qualification and the controlled iPhone and
+  older-client handoff are separate from synthetic progress.
+
+M06 and M07 remain Working. Missing historical fixture evidence,
+decided-bracket reversals, dependent Gold restoration, remaining Admin and
+Audit writers, and remaining display and detached-edit qualification
+remain open. The independent detached Gold work remains separate.
+
+Node passed **3,166** tests, including the separate maintenance and display
+checks, with the same **19 failures by name** and **one TODO** as
+`cf4c41b2`. Chromium passed **67/67** on that baseline. The expanded
+candidate run passed **72/73**, including all **six** new cases. The one
+failure was an M07 `rollback_revision_conflict` while freezing from
+Settings with Home maintenance still open. That case passed focused tests
+on both revisions and again after the test closed Home before freezing.
+The detached result and ledger assertions are unchanged. An earlier
+Projects JSON recovery timeout passed both focused and the final expanded
+run, with its failure diagnostic retained.

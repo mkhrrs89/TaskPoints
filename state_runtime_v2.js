@@ -20354,7 +20354,9 @@
           const sourceEntries=new Map(source);
           for (const sidecar of sidecars) {
             const raw=readSidecarRaw(sidecar,sourceEntries);
-            writeOwnedSidecar(sidecar,stores,fixture,generation,null,sidecar.parse(raw),raw,global.crypto.randomUUID(),'admit',null,raw!==null);
+            const payload=sidecar===OWNED_HABIT_ORDER ? admitOwnedHabitOrder(raw,canonical.habits) : sidecar.parse(raw);
+            const present=sidecar===OWNED_HABIT_ORDER ? Boolean(Object.keys(payload).length) : raw!==null;
+            writeOwnedSidecar(sidecar,stores,fixture,generation,null,payload,raw,global.crypto.randomUUID(),'admit',null,present);
           }
           stores.objectStore('meta').add(seed);
         },sidecarReads(stores,sidecars));
@@ -21575,6 +21577,11 @@
     keys:GAME_PREFERENCE_KEYS, empty:()=>({}), parse:parseOwnedGamePreferences,
     rows:ownedGamePreferencesRows, payload:ownedGamePreferencesPayload
   };
+  const OWNED_HABIT_ORDER={name:'habitOrder',flag:'habitOrderCollection',store:'meta',recordId:'isolated-habit-order-v1',
+    keys:core.ISOLATED_HABIT_ORDER_KEYS,empty:()=>({}),parse:parseOwnedHabitOrder,
+    rows:ownedHabitOrderRows,payload:ownedHabitOrderPayload};
+  const OWNED_PAY={name:'paySettings',flag:'paySettingsCollection',store:'meta',recordId:'isolated-pay-settings-v1',
+    empty:()=>({}),parse:parseOwnedPaySettings,rows:ownedPayRows,payload:ownedPayPayload};
   const OWNED_ROSTER = {
     name:'gameRoster',flag:'gameRosterCollection',store:'meta',recordId:'isolated-game-roster-v1',
     empty:()=>({}), parse:parseOwnedRoster, rows:ownedRosterRows, payload:ownedRosterPayload
@@ -21583,7 +21590,7 @@
     name:'gold',flag:'goldCollection',store:'goldLedger',empty:()=>({}),
     parse:raw=>raw===null ? {} : JSON.parse(raw),rows:ownedGoldRows,payload:ownedGoldPayload
   };
-  const OWNED_SIDECARS=[OWNED_TODAY,OWNED_PROJECTS,OWNED_NOTES,OWNED_GAME_PREFERENCES,OWNED_ROSTER,OWNED_GOLD];
+  const OWNED_SIDECARS=[OWNED_TODAY,OWNED_PROJECTS,OWNED_NOTES,OWNED_GAME_PREFERENCES,OWNED_ROSTER,OWNED_GOLD,OWNED_HABIT_ORDER,OWNED_PAY];
   const PLAYER_JOURNAL_KEY='taskpoints_pending_player_edits_v1';
   const NOTES_KEYS=['taskpoints_notes_v1','taskpoints_notes_dirty_v1','taskpoints_notes_authoritative_v1'];
   const NOTES_DRAFT_PREFIX='taskpoints_isolated_notes_draft_v1:';
@@ -21591,6 +21598,12 @@
   function readSidecarRaw(sidecar,source=global.localStorage) {
     if (sidecar===OWNED_NOTES) return ownedNotesSource(source);
     const get=key=>(source.getItem ? source.getItem(key) : source.get(key)) ?? null;
+    if (sidecar===OWNED_PAY) {
+      const state=core.parseTaskPointsStorageJson(get(core.STORAGE_KEY) ?? '{}',null);
+      if (!state) throw Error('owned_pay_settings_source_unverified');
+      const fields=core.paySettingsProjection(state);
+      return Object.keys(fields).length ? stableJson(fields) : null;
+    }
     if (sidecar===OWNED_GOLD) {
       const raw=get(core.STORAGE_KEY), state=raw===null ? {} : core.parseTaskPointsStorageJson(raw,null);
       if (!state) throw Error('owned_gold_source_unverified');
@@ -21806,6 +21819,103 @@
     return values;
   }
 
+  function validHabitGroupOrder(labels) {
+    return Array.isArray(labels) && labels.length<=1024 && new Set(labels).size===labels.length
+      && labels.every(label=>typeof label==='string' && label.trim().length>0 && label.length<=1024);
+  }
+
+  function validPayValue(key,value,legacy=false) {
+    if (value===null || (legacy && value==='')) return true;
+    const amount=legacy && typeof value==='string' && value.trim() ? Number(value) : value;
+    const cents=Math.round(amount*100);
+    return Number.isFinite(amount) && amount>=0 && (key!=='takeHomeTaxPercent' || amount<=100)
+      && Number.isSafeInteger(cents) && (legacy || cents/100===amount);
+  }
+
+  function parseOwnedPaySettings(raw) {
+    const values=raw===null ? {} : JSON.parse(raw);
+    if (!values || typeof values!=='object' || Array.isArray(values) || Object.entries(values)
+      .some(([key,value])=>!core.ISOLATED_PAY_FIELDS.includes(key) || !validPayValue(key,value,true)))
+      throw Error('owned_pay_settings_source_unverified');
+    return values;
+  }
+
+  function ownedPayRows(values) {
+    const data=parseOwnedPaySettings(JSON.stringify(values));
+    return Object.keys(data).length ? [{id:OWNED_PAY.recordId,value:data}] : [];
+  }
+
+  function ownedPayPayload(rows) {
+    if (!rows.length) return {};
+    if (rows.length!==1 || stableJson(rows)!==stableJson(ownedPayRows(rows[0]?.value))) throw Error('owned_pay_settings_rows_unverified');
+    return rows[0].value;
+  }
+
+  function applyOwnedPaySetting(values,action) {
+    const [operation,key,value]=Array.isArray(action) ? action : [];
+    if (operation!=='pay-setting' || action.length!==3 || !core.ISOLATED_PAY_FIELDS.includes(key) || !validPayValue(key,value))
+      throw Error('owned_pay_settings_action_invalid');
+    values[key]=value;
+    return values;
+  }
+
+  function parseOwnedHabitOrder(raw) {
+    const values=raw===null ? {} : JSON.parse(raw);
+    const [overlay,tagOrder,timeOrder]=OWNED_HABIT_ORDER.keys;
+    if (!values || typeof values!=='object' || Array.isArray(values)
+      || Object.entries(values).some(([key,value])=>!OWNED_HABIT_ORDER.keys.includes(key) || typeof value!=='string')
+      || projectHabitOrderPreviewRows(values[overlay] ?? null).reason
+      || [tagOrder,timeOrder].some(key=>Object.hasOwn(values,key) && !validHabitGroupOrder(JSON.parse(values[key]))))
+      throw Error('owned_habit_order_source_unverified');
+    return values;
+  }
+
+  function ownedHabitOrderRows(values) {
+    const data=parseOwnedHabitOrder(JSON.stringify(values));
+    return Object.keys(data).length ? [{id:OWNED_HABIT_ORDER.recordId,value:data}] : [];
+  }
+
+  function admitOwnedHabitOrder(raw,habits) {
+    const values=parseOwnedHabitOrder(raw), [overlay]=OWNED_HABIT_ORDER.keys;
+    const rows=core.isolatedHabitOrderInputs(habits ?? []);
+    const orders=Object.fromEntries(rows.filter(row=>row.order!==null).map(row=>[row.id,row.order]));
+    if (Object.keys(orders).length) {
+      const existing=values[overlay] ? JSON.parse(values[overlay]) : {version:1,orders:{}};
+      values[overlay]=JSON.stringify({...existing,orders:{...orders,...existing.orders}});
+    }
+    return values;
+  }
+
+  function ownedHabitOrderPayload(rows) {
+    if (!rows.length) return {};
+    if (rows.length!==1 || stableJson(rows)!==stableJson(ownedHabitOrderRows(rows[0]?.value)))
+      throw Error('owned_habit_order_bundle_unverified');
+    return rows[0].value;
+  }
+
+  function applyOwnedHabitOrder(values,action) {
+    const [kind,patch,groups]=Array.isArray(action) ? action : [];
+    const [overlay,tagOrder,timeOrder,habitSort,viceSort]=OWNED_HABIT_ORDER.keys;
+    if (kind==='habit-sort') {
+      const modes=['custom','tag','timeOfDay',...(patch===habitSort ? ['points','streak','completion'] : [])];
+      if (action.length!==3 || ![habitSort,viceSort].includes(patch) || !modes.includes(groups))
+        throw Error('owned_habit_sort_action_invalid');
+      values[patch]=groups;
+      return values;
+    }
+    if (kind!=='habit-order' || action.length!==3 || !Array.isArray(patch)
+      || patch.length>1024 || new Set(patch.map(row=>row?.[0])).size!==patch.length
+      || patch.some(row=>!Array.isArray(row) || row.length!==2 || typeof row[0]!=='string' || !row[0] || !Number.isFinite(row[1]))
+      || (groups!==null && (!Array.isArray(groups) || groups.length!==2 || ![tagOrder,timeOrder].includes(groups[0]) || !validHabitGroupOrder(groups[1]))))
+      throw Error('owned_habit_order_action_invalid');
+    if (patch.length) {
+      const existing=values[overlay] ? JSON.parse(values[overlay]) : {version:1,orders:{}};
+      values[overlay]=JSON.stringify({...existing,orders:{...existing.orders,...Object.fromEntries(patch)}});
+    }
+    if (groups) values[groups[0]]=JSON.stringify(groups[1]);
+    return values;
+  }
+
   // The live Notes row uses the preview bundle's content and source fields.
   // The shared sidecar journal supplies generation and byte-for-byte lineage.
   function ownedNotesSource(source) {
@@ -21905,6 +22015,10 @@
         verifiedSource=entry.sourceRaw;
       }
       const preferenceEdit=sidecar===OWNED_GAME_PREFERENCES && revision>0 && !transition;
+      const orderEdit=sidecar===OWNED_HABIT_ORDER && revision>0 && !transition;
+      const beforeOrder=orderEdit ? clone(sidecar.payload([...expected.values()])) : null;
+      const payEdit=sidecar===OWNED_PAY && revision>0 && !transition;
+      const beforePay=payEdit ? clone(sidecar.payload([...expected.values()])) : null;
       const beforePreferences=preferenceEdit ? clone(sidecar.payload([...expected.values()])) : null;
       for (const {id,before,after} of entry.changes) {
         if (stableJson(expected.get(id) ?? null)!==stableJson(before) || (after && after.id!==id))
@@ -21919,6 +22033,10 @@
       }
       if (preferenceEdit && (!entry.present || stableJson(applyOwnedGamePreference(beforePreferences,entry.action))
         !==stableJson(sidecar.payload([...expected.values()])))) throw error('receipt_unverified');
+      if (orderEdit && (!entry.present || stableJson(applyOwnedHabitOrder(beforeOrder,entry.action))
+        !==stableJson(sidecar.payload([...expected.values()])))) throw error('receipt_unverified');
+      if (payEdit && (!entry.present || stableJson(applyOwnedPaySetting(beforePay,entry.action))
+        !==stableJson(sidecar.payload([...expected.values()])))) throw error('receipt_unverified');
       if (sidecar===OWNED_NOTES && revision>0 && !transition) {
         const [operation,editor,text,submitted]=Array.isArray(entry.action) ? entry.action : [];
         if (!validNotesBasis(submitted) || submitted.generation!==entry.generation || submitted.revision>entry.basis.revision
@@ -21932,7 +22050,7 @@
       throw error('rows_unverified');
     const payload=sidecar.payload(rows);
     if (!owner.present && stableJson(payload)!==stableJson(sidecar.empty())) throw error('absence_unverified');
-    if (sidecar===OWNED_GAME_PREFERENCES && owner.present!==Boolean(Object.keys(payload).length))
+    if ([OWNED_GAME_PREFERENCES,OWNED_HABIT_ORDER,OWNED_PAY].includes(sidecar) && owner.present!==Boolean(Object.keys(payload).length))
       throw error('presence_unverified');
     return {owner,rows,journal,payload,retired,basis:{generation:task.meta.generation,taskRevision:task.meta.revision,revision:owner.revision}};
   }
@@ -22065,11 +22183,22 @@
           if (expected.generation!==current.basis.generation || expected.revision>current.basis.revision
             || intervening.some(row=>row.generation!==expected.generation || row.action?.[0]!=='notes-edit' || row.action[1]!==action[1]))
             throw error('revision_conflict');
-        } else if (expected!==undefined && stableJson(expected)!==stableJson(current.basis)) throw error('revision_conflict');
+        } else if (expected!==undefined && ([OWNED_HABIT_ORDER,OWNED_PAY].includes(sidecar)
+          ? expected.generation!==current.basis.generation || expected.revision!==current.basis.revision
+          : stableJson(expected)!==stableJson(current.basis))) throw error('revision_conflict');
         let payload=action==='clear-all' ? sidecar.empty() : clone(current.payload);
         if (sidecar===OWNED_NOTES) payload=parseOwnedNotes(JSON.stringify([action[2],action[2],null,'1']));
         else if (sidecar===OWNED_GAME_PREFERENCES) {
           applyOwnedGamePreference(payload,action);
+          if (stableJson(payload)===stableJson(current.payload)) return null;
+        }
+        else if (sidecar===OWNED_HABIT_ORDER) {
+          edit(payload);
+          applyOwnedHabitOrder(payload,action);
+          if (stableJson(payload)===stableJson(current.payload)) return null;
+        }
+        else if (sidecar===OWNED_PAY) {
+          applyOwnedPaySetting(payload,action);
           if (stableJson(payload)===stableJson(current.payload)) return null;
         }
         else if (edit) edit(payload,clone(task.completionRewards));
@@ -22106,6 +22235,63 @@
   async function readIsolatedSidecar(sidecar) {
     const {payload,basis,owner}=await accessIsolatedSidecar(sidecar,null,undefined,undefined,true);
     return {payload,basis,present:owner.present};
+  }
+
+  async function commitIsolatedHabitOrder(rendered,expected,request) {
+    if (!global.location.pathname.endsWith('/index.html')) throw Error('owned_habit_order_page_unverified');
+    const {payload,basis,receipt}=await commitIsolatedSidecar(OWNED_HABIT_ORDER,values=>{
+      if (request?.action?.[0]==='habit-sort') return;
+      const habits=core.readTaskPointsStoredState()?.habits;
+      core.applyIsolatedHabitOrder(habits,values);
+      const live=core.isolatedHabitOrderInputs(habits);
+      if (stableJson(rendered)!==stableJson(live)) throw Error('owned_habit_order_membership_conflict');
+      if (!Array.isArray(request?.action?.[1]) || request.action[1].some(([id])=>!live.some(row=>row.id===id && !row.retired)))
+        throw Error('owned_habit_order_member_unverified');
+    },expected,request);
+    return {payload,basis,receipt};
+  }
+
+  async function commitIsolatedPaySetting(expected,request) {
+    if (!global.location.pathname.endsWith('/settings.html')) throw Error('owned_pay_settings_page_unverified');
+    const {payload,basis,receipt}=await commitIsolatedSidecar(OWNED_PAY,null,expected,request);
+    return {payload,basis,receipt};
+  }
+
+  function bindIsolatedPaySetting({field,input,form,parse,read,status,invalid,saved}) {
+    let rendered, pending=false;
+    const valueIn=payload=>[Object.hasOwn(payload,field),payload[field]];
+    const show=value=>{input.value=value===null ? '' : value.toFixed(2);};
+    const load=async()=>{
+      input.disabled=true;
+      try {
+        const proof=await readIsolatedSidecar(OWNED_PAY);
+        show(read(proof.payload));
+        rendered=valueIn(proof.payload);
+        status('');
+      } catch (_) { status('Saved pay settings could not be verified.',true); }
+      finally {input.disabled=false;}
+    };
+    void load();
+    input.addEventListener('input',()=>status(''));
+    form.addEventListener('submit',async event=>{
+      event.preventDefault();
+      if (pending) return;
+      const {valid,value}=parse(input.value);
+      if (!valid) {status(invalid,true);return;}
+      if (!rendered) {status('Reload and verify saved pay settings before editing.',true);return;}
+      pending=true;
+      try {
+        const current=await readIsolatedSidecar(OWNED_PAY);
+        if (stableJson(valueIn(current.payload))!==stableJson(rendered)) throw Error('owned_pay_settings_field_conflict');
+        const proof=await commitIsolatedPaySetting(current.basis,{id:global.crypto.randomUUID(),action:['pay-setting',field,value]});
+        if (read(proof.payload)!==value) throw Error('owned_pay_settings_readback_unverified');
+        rendered=valueIn(proof.payload);
+        show(value);
+        status(saved(value));
+      } catch (_) {status('Could not verify the pay setting. Reload and review the saved value.',true);}
+      finally {pending=false;}
+    });
+    return true;
   }
 
   async function commitIsolatedProjectsCollection(edit,expected,request) {
@@ -23907,6 +24093,17 @@
           || effectiveOwnedNotes(projected)!==payload.expected.notes) throw Error('owned_notes_checkpoint_unverified');
       } else if (sidecar===OWNED_GAME_PREFERENCES) {
         if (owner.present!==Boolean(Object.keys(projected).length)) throw Error('owned_game_preferences_checkpoint_unverified');
+      } else if (sidecar===OWNED_HABIT_ORDER) {
+        if (owner.present!==Boolean(Object.keys(projected).length)) throw Error('owned_habit_order_checkpoint_unverified');
+        for (const state of [payload.snapshot,payload.expected]) {
+          const original=state.habits || [], habits=clone(original);
+          core.applyIsolatedHabitOrder(habits,projected);
+          if (stableJson(habits)!==stableJson(original)) throw Error('owned_habit_order_checkpoint_unverified');
+        }
+      } else if (sidecar===OWNED_PAY) {
+        if (stableJson(core.paySettingsProjection(payload.snapshot))!==stableJson(projected)
+          || stableJson(core.paySettingsProjection(payload.expected))!==stableJson(projected))
+          throw Error('owned_pay_settings_checkpoint_unverified');
       } else if (sidecar===OWNED_ROSTER) {
         if (stableJson(core.gameRosterProjection(payload.snapshot))!==stableJson(projected)
           || stableJson(core.gameRosterProjection(payload.expected))!==stableJson(projected))
@@ -23993,6 +24190,15 @@
       snapshot.projects=ownedProjectsPayload(archives.projects.rows);
       expected.projects=clone(snapshot.projects);
     }
+    if (archives.habitOrder) {
+      const values=ownedHabitOrderPayload(archives.habitOrder.rows);
+      for (const state of [snapshot,expected]) if (Array.isArray(state.habits)) {
+        state.habits=state.habits.map(row=>({...row}));
+        core.applyIsolatedHabitOrder(state.habits,values);
+      }
+    }
+    if (archives.paySettings) for (const state of [snapshot,expected])
+      core.preserveOwnedPaySettings(state,ownedPayPayload(archives.paySettings.rows));
     const todayRaw = legacyEntries.get(core.ISOLATED_TODAY_LIST_KEY);
     let todayAfterTrash;
     const statusReceipts = journal.filter(row=>row.type===OWNED_TASK_STATUS);
@@ -26285,7 +26491,8 @@
         } finally {db.close();}
       }
       const nextSidecars=new Map(sidecars.map(sidecar=>{
-        const raw=readSidecarRaw(sidecar), data=sidecar.parse(raw);
+        const raw=readSidecarRaw(sidecar);
+        const data=sidecar===OWNED_HABIT_ORDER ? admitOwnedHabitOrder(raw,core.readTaskPointsStoredState()?.habits) : sidecar.parse(raw);
         const archived=sidecarSources.get(sidecar);
         if (sidecar===OWNED_ROSTER) {
           const existing=archived.payload.isolatedRetiredPlayerIds || [];
@@ -26308,7 +26515,8 @@
           }
           for (const id of frozenIds) if (!ids.has(id)) retired.add(id);
         }
-        return [sidecar,{raw,data,retired:[...retired].sort()}];
+        const present=sidecar===OWNED_HABIT_ORDER ? Boolean(Object.keys(data).length) : raw!==null;
+        return [sidecar,{raw,data,present,retired:[...retired].sort()}];
       }));
       const marker=storage.getItem(OWNED_TASK_FIXTURE);
       const lock=storage.getItem(ROLLBACK_HOLD);
@@ -26401,7 +26609,8 @@
         const receiptId='isolated-collection-recovery:'+intent.actionId;
         const result=await withOwnedRecords(tx,(existing,tasks,receipts,rewards,...values)=>{
           assertNotesDraftsSettled(fixture);
-          for (const [sidecar,{raw}] of nextSidecars) if (readSidecarRaw(sidecar)!==raw)
+          for (const [sidecar,{raw,data}] of nextSidecars) if (readSidecarRaw(sidecar)!==raw
+            || (sidecar===OWNED_HABIT_ORDER && stableJson(data)!==stableJson(admitOwnedHabitOrder(raw,core.readTaskPointsStoredState()?.habits))))
             throw new Error('owned_'+sidecar.name+'_source_changed');
           if (ownedTaskSourceConflict(nextMeta)) throw new Error('collection_handoff_destination_changed');
           if (existing) {
@@ -26425,8 +26634,8 @@
           for (const row of original.rewardLedger.rows.values()) tx.objectStore('completions').add(row);
           for (const row of [...payload.receipts,receipt]) tx.objectStore('mutations').add(row);
           tx.objectStore('meta').add({...nextMeta,generation:receipt.nextGeneration,revision:receipt.revision});
-          for (const [sidecar,{raw,data,retired}] of nextSidecars) writeOwnedSidecar(sidecar,tx,destinationFixture,receipt.nextGeneration,null,
-            data,raw,actionId,'admit',null,raw!==null,retired);
+          for (const [sidecar,{raw,data,present,retired}] of nextSidecars) writeOwnedSidecar(sidecar,tx,destinationFixture,receipt.nextGeneration,null,
+            data,raw,actionId,'admit',null,present,retired);
           return receipt;
         },sidecarReads(tx,sidecars));
         const verified=await withOwnedRecords(db.transaction(OWNED_TASK_STORES,'readonly'),
@@ -26484,7 +26693,7 @@
           entries.push([NOTES_KEYS[0],effectiveOwnedNotes(sidecar.payload(rows))],[NOTES_KEYS[1],'1'],[NOTES_KEYS[2],'1']);
         } else if (sidecar.keys) {
           entries.push(...Object.entries(sidecar.payload(rows)));
-        } else if (owner.present && sidecar!==OWNED_ROSTER && sidecar!==OWNED_GOLD) {
+        } else if (owner.present && ![OWNED_ROSTER,OWNED_GOLD,OWNED_PAY].includes(sidecar)) {
           entries.push([sidecar.key,sidecar===OWNED_TODAY ? payload.todayAfterTrash : JSON.stringify(sidecar.payload(rows))]);
         }
       }
@@ -26686,6 +26895,10 @@
     commitIsolatedTodayCollection,
     readIsolatedProjectsCollection:()=>readIsolatedSidecar(OWNED_PROJECTS),
     readIsolatedGamePreferences:()=>readIsolatedSidecar(OWNED_GAME_PREFERENCES),
+    readIsolatedHabitOrder:()=>readIsolatedSidecar(OWNED_HABIT_ORDER),
+    commitIsolatedHabitOrder,
+    readIsolatedPaySettings:()=>readIsolatedSidecar(OWNED_PAY),
+    bindIsolatedPaySetting,
     commitIsolatedGamePreference,
     commitIsolatedProjectsCollection,
     readIsolatedNotesCollection,

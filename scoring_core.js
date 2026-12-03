@@ -29,6 +29,8 @@
   let isolatedProjectsSelected = false;
   let isolatedNotesSelected = false;
   let isolatedGamePreferencesSelected = false;
+  let isolatedHabitOrderSelected = false;
+  let isolatedPaySettingsSelected = false;
   let isolatedMatchupCorrectionSelected = false;
   let isolatedGamePhotoSelected = false;
   let isolatedRosterSelected = false;
@@ -121,6 +123,66 @@
         && fixture.gamePreferencesCollection===true;
     } catch (_) { /* Retain the owner if an already-observed marker is damaged. */ }
     return isolatedGamePreferencesSelected;
+  }
+
+  const ISOLATED_HABIT_ORDER_KEYS=['taskpoints_habit_order_overlay_v1','taskpoints_tag_group_order','taskpoints_time_of_day_group_order',
+    'taskpoints_habits_sort','taskpoints_vices_sort'];
+  function usesIsolatedHabitOrder() {
+    if (!isolatedCompletionOrigin) return false;
+    try {
+      const fixture=JSON.parse(global.localStorage.getItem(ISOLATED_TASK_FIXTURE_KEY));
+      isolatedHabitOrderSelected ||= fixture?.syntheticOnly===true && fixture.taskCollection===true && fixture.habitOrderCollection===true;
+    } catch (_) { /* Keep the owner already observed by this page. */ }
+    return isolatedHabitOrderSelected;
+  }
+
+  function isolatedHabitOrderInputs(habits) {
+    if (!Array.isArray(habits)) throw Error('Habit ordering source is unreadable.');
+    const members=habits.map(row=>{
+      if (typeof row?.id!=='string' || !row.id) throw Error('Habit ordering identity is unreadable.');
+      return {id:row.id,category:row.category || 'habit',retired:Boolean(row.retired),
+        tag:typeof row.tag==='string' ? row.tag.trim() : '',timeOfDay:typeof row.timeOfDay==='string' ? row.timeOfDay.trim() : '',
+        createdAtISO:row.createdAtISO || '',order:Number.isFinite(row.order) ? row.order : null};
+    });
+    if (new Set(members.map(row=>row.id)).size!==members.length) throw Error('Habit ordering identities conflict.');
+    return members;
+  }
+
+  function applyIsolatedHabitOrder(habits,values) {
+    const [overlayKey]=ISOLATED_HABIT_ORDER_KEYS;
+    const orders=values[overlayKey] ? JSON.parse(values[overlayKey]).orders : {};
+    for (const row of habits) if (Object.hasOwn(orders,row.id)) row.order=Number(orders[row.id]);
+  }
+
+  function preserveIsolatedLegacyHabitOrder(latest,habits) {
+    const saved=new Map((latest?.habits || []).map(row=>[row.id,row]));
+    return habits.map(row=>{
+      const previous=saved.get(row.id);
+      if (!previous) return row;
+      const {order:_order,...fields}=row;
+      return Object.hasOwn(previous,'order') ? {...fields,order:previous.order} : fields;
+    });
+  }
+
+  const ISOLATED_PAY_FIELDS=['hourlyWage','takeHomeTaxPercent'];
+  function usesIsolatedPaySettings() {
+    if (!isolatedCompletionOrigin) return false;
+    try {
+      const fixture=JSON.parse(global.localStorage.getItem(ISOLATED_TASK_FIXTURE_KEY));
+      isolatedPaySettingsSelected ||= fixture?.syntheticOnly===true && fixture.taskCollection===true && fixture.paySettingsCollection===true;
+    } catch (_) { /* Keep the owner already observed by this page. */ }
+    return isolatedPaySettingsSelected;
+  }
+
+  function paySettingsProjection(state) {
+    return Object.fromEntries(ISOLATED_PAY_FIELDS.filter(key=>Object.hasOwn(state,key)).map(key=>[key,state[key]]));
+  }
+
+  function preserveOwnedPaySettings(state,values) {
+    for (const key of ISOLATED_PAY_FIELDS) {
+      if (Object.hasOwn(values,key)) state[key]=values[key];
+      else delete state[key];
+    }
   }
 
   function usesIsolatedMatchupCorrection() {
@@ -329,6 +391,7 @@
       if (this===storage && isolatedProjectsWriteBlocked(key)) throw refused();
       if (this===storage && isolatedNotesWriteBlocked(key)) throw refused();
       if (this===storage && isolatedGamePreferenceWriteBlocked(key)) throw refused();
+      if (this===storage && !checkedProfileWrite && ISOLATED_HABIT_ORDER_KEYS.includes(String(key)) && usesIsolatedHabitOrder()) throw refused();
       if (this===storage && String(key)==='taskpoints_pending_player_edits_v1' && !checkedProfileWrite && usesIsolatedRoster()) throw refused();
       if (this===storage && String(key)===TODAY_LIST_KEY && !checkedProfileWrite && usesIsolatedTodayCollection()) throw refused();
       if (this===storage && String(key)===STORAGE_KEY && !checkedProfileWrite && isDetachedCollectionRecoveryPending()) throw refused();
@@ -344,6 +407,7 @@
         (String(key)===STORAGE_KEY && isIsolatedCollectionRecoveryHeld())
         || (String(key)===TODAY_LIST_KEY && usesIsolatedTodayCollection()) || isolatedProjectsWriteBlocked(key)
         || isolatedNotesWriteBlocked(key) || isolatedGamePreferenceWriteBlocked(key)
+        || (ISOLATED_HABIT_ORDER_KEYS.includes(String(key)) && usesIsolatedHabitOrder())
         || (String(key)==='taskpoints_pending_player_edits_v1' && usesIsolatedRoster()))))) throw refused();
       return removeItem.call(this,key);
     };
@@ -1875,6 +1939,19 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
         const after=parseTaskPointsStorageJson(serializedCandidate,null);
         if (!before || !after || Object.hasOwn(before,'notes')!==Object.hasOwn(after,'notes') || before.notes!==after.notes)
           throw new Error('The legacy save cannot change the reserved Notes snapshot.');
+      }
+      if (usesIsolatedHabitOrder()) {
+        const before=parseTaskPointsStorageJson(localStorage.getItem(STORAGE_KEY),null);
+        const after=parseTaskPointsStorageJson(serializedCandidate,null);
+        if (!before || !after || (Array.isArray(after.habits)
+          && !deepEqual(preserveIsolatedLegacyHabitOrder(before,after.habits),after.habits)))
+          throw Error('The legacy save cannot change verified Habit ordering.');
+      }
+      if (usesIsolatedPaySettings()) {
+        const before=parseTaskPointsStorageJson(localStorage.getItem(STORAGE_KEY),null);
+        const after=parseTaskPointsStorageJson(serializedCandidate,null);
+        if (!before || !after || !deepEqual(paySettingsProjection(before),paySettingsProjection(after)))
+          throw Error('The legacy save cannot change verified Work Hours pay settings.');
       }
       const guard = isolatedRollbackTombstones();
       if (guard) {
@@ -9031,6 +9108,9 @@ return { state: merged, storageKey };
         else delete next[key];
       }
     }
+    if (storageKey===STORAGE_KEY && latest && usesIsolatedHabitOrder() && Array.isArray(next.habits))
+      next.habits=preserveIsolatedLegacyHabitOrder(latest,next.habits);
+    if (storageKey===STORAGE_KEY && latest && usesIsolatedPaySettings()) preserveOwnedPaySettings(next,latest);
     if (storageKey===STORAGE_KEY && latest && usesIsolatedGoldCollection()) {
       if (/^(gold-manual-adjustment$|gold-recalculation$|gold-season-interest-|greed-gold-economy-reconcile$)/.test(options.savePath || ''))
         throw Error('Use a verified Gold transition before replacing the ledger.');
@@ -12438,6 +12518,14 @@ return Number(cappedScore.toFixed(1));
     usesDetachedProjectsCollection,
     usesIsolatedNotesCollection,
     usesIsolatedGamePreferences,
+    usesIsolatedHabitOrder,
+    ISOLATED_HABIT_ORDER_KEYS,
+    isolatedHabitOrderInputs,
+    applyIsolatedHabitOrder,
+    usesIsolatedPaySettings,
+    ISOLATED_PAY_FIELDS,
+    paySettingsProjection,
+    preserveOwnedPaySettings,
     usesIsolatedMatchupCorrection,
     usesIsolatedGamePhoto,
     usesIsolatedRoster,

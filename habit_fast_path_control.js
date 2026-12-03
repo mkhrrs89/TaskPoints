@@ -548,6 +548,58 @@
   let compactionGeneration = 0;
   let lastReorderAt = 0;
   let lastReason = 'not_installed';
+  let ownedOrder=null, ownedRefreshToken=0, ownedWritePending=false, ownedOrderChannel;
+
+  const ownsOrder=()=>global.TaskPointsCore?.usesIsolatedHabitOrder?.()===true;
+
+  function setOwnedOrderStatus(message) {
+    const status=global.document?.getElementById?.('habitOrderSaveStatus');
+    if (!status) return;
+    status.textContent=message;
+    status.hidden=!message;
+  }
+
+  function projectVerifiedOrder(habits) {
+    if (ownedOrder && ownsOrder() && Array.isArray(habits)) global.TaskPointsCore.applyIsolatedHabitOrder(habits,ownedOrder.payload);
+  }
+
+  function displayVerifiedOrder(proof) {
+    ownedOrder=proof;
+    for (const [id,key] of [['habitsSortSelect','taskpoints_habits_sort'],['vicesSortSelect','taskpoints_vices_sort']]) {
+      const control=global.document?.getElementById?.(id), mode=proof.payload[key];
+      if (control) control.value=Array.from(control.options).some(option=>option.value===mode) ? mode : 'custom';
+    }
+    const habits=getHabits();
+    if (!habits) return;
+    const saved=new Map((global.TaskPointsCore.readTaskPointsStoredState()?.habits || []).map(habit=>[habit.id,habit]));
+    for (const habit of habits) {
+      const row=saved.get(habit.id);
+      if (!row) continue;
+      if (Object.hasOwn(row,'order')) habit.order=row.order;
+      else delete habit.order;
+    }
+    global.renderHabits?.();
+    global.renderVices?.();
+  }
+
+  async function refreshOwnedOrder(report=true) {
+    const token=++ownedRefreshToken;
+    try {
+      const proof=await global.TaskPointsStateRuntimeV2.readIsolatedHabitOrder();
+      if (token===ownedRefreshToken && !ownedWritePending) {
+        const previous=ownedOrder?.basis;
+        if (!previous || previous.generation!==proof.basis.generation || previous.revision!==proof.basis.revision)
+          displayVerifiedOrder(proof);
+        else ownedOrder=proof;
+        if (report && global.document?.getElementById?.('habitOrderSaveStatus')?.textContent.startsWith('Verifying'))
+          setOwnedOrderStatus('');
+      }
+    } catch (_) {
+      if (token!==ownedRefreshToken || ownedWritePending) return;
+      ownedOrder=null;
+      if (report) setOwnedOrderStatus('Habit ordering is paused until the saved order can be verified.');
+    }
+  }
 
   function mark(name, detail = {}) {
     try { global.TaskPointsPerf?.mark?.(name, detail); } catch (_) {}
@@ -648,6 +700,10 @@
   }
 
   function applyOverlay() {
+    if (ownsOrder()) {
+      void refreshOwnedOrder();
+      return 0;
+    }
     const overlay = readOverlay();
     const habits = getHabits();
     if (!overlay || !Array.isArray(habits)) return 0;
@@ -756,6 +812,64 @@
     compactionTimer = global.setTimeout?.(() => attemptCompaction(generation), RETRY_MS) || 0;
   }
 
+  function runExistingMove(action,button,projection) {
+    if (action === 'habit-up' || action === 'habit-down') {
+      global.moveHabit?.(button.getAttribute('data-id'),action === 'habit-up' ? -1 : 1,projection);
+    } else if (action === 'habit-group-item-up' || action === 'habit-group-item-down') {
+      global.moveHabitWithinGroup?.(button.getAttribute('data-id'),button.getAttribute('data-group-tag'),
+        action === 'habit-group-item-up' ? -1 : 1,projection);
+    } else if (action === 'habit-group-up' || action === 'habit-group-down') {
+      global.moveHabitGroup?.(button.getAttribute('data-tag'),action === 'habit-group-up' ? -1 : 1,projection);
+    }
+  }
+
+  async function commitOwnedOrderAction(build) {
+    if (ownedWritePending) return;
+    if (!ownedOrder) {
+      setOwnedOrderStatus('Verifying the saved Habit order. Try the move again once it loads.');
+      void refreshOwnedOrder();
+      return;
+    }
+    const core=global.TaskPointsCore;
+    try {
+      const live=getHabits();
+      projectVerifiedOrder(live);
+      const rendered=core.isolatedHabitOrderInputs(live);
+      const action=build(live);
+      if (!action) return;
+      ownedWritePending=true;
+      ++ownedRefreshToken;
+      setOwnedOrderStatus('Saving Habit order…');
+      const request={id:global.crypto.randomUUID(),action};
+      const saved=await global.TaskPointsStateRuntimeV2.commitIsolatedHabitOrder(rendered,ownedOrder.basis,request);
+      if (!saved.receipt) { setOwnedOrderStatus(''); return; }
+      displayVerifiedOrder(saved);
+      setOwnedOrderStatus('Habit order saved.');
+    } catch (error) {
+      const message=String(error?.message || error);
+      setOwnedOrderStatus(/conflict|stale/.test(message) ? 'Habit order changed. Review the latest order and try the move again.'
+        : 'Habit order could not be confirmed. Review the saved order before trying again.');
+    } finally {
+      ownedWritePending=false;
+      void refreshOwnedOrder(false);
+    }
+  }
+
+  function commitOwnedMove(action,button) {
+    return commitOwnedOrderAction(live=>{
+      const projection={habits:live.map(habit=>({...habit})),values:ownedOrder.payload,groupEdit:null};
+      runExistingMove(action,button,projection);
+      const patch=projection.habits.flatMap((row,index)=>row.order===live[index].order ? [] : [[row.id,row.order]]);
+      return patch.length || projection.groupEdit ? ['habit-order',patch,projection.groupEdit] : null;
+    });
+  }
+
+  function saveVerifiedSort(key,control) {
+    const value=control.value, previous=ownedOrder?.payload[key];
+    control.value=Array.from(control.options).some(option=>option.value===previous) ? previous : 'custom';
+    return commitOwnedOrderAction(()=>['habit-sort',key,value]);
+  }
+
   function invokeExistingMove(action, button) {
     const before = getOrderMap();
     const originalSave = global.save;
@@ -774,23 +888,7 @@
     };
 
     try {
-      if (action === 'habit-up' || action === 'habit-down') {
-        global.moveHabit?.(
-          button.getAttribute('data-id'),
-          action === 'habit-up' ? -1 : 1
-        );
-      } else if (action === 'habit-group-item-up' || action === 'habit-group-item-down') {
-        global.moveHabitWithinGroup?.(
-          button.getAttribute('data-id'),
-          button.getAttribute('data-group-tag'),
-          action === 'habit-group-item-up' ? -1 : 1
-        );
-      } else if (action === 'habit-group-up' || action === 'habit-group-down') {
-        global.moveHabitGroup?.(
-          button.getAttribute('data-tag'),
-          action === 'habit-group-up' ? -1 : 1
-        );
-      }
+      runExistingMove(action,button);
     } finally {
       global.save = originalSave;
     }
@@ -825,7 +923,8 @@
 
     event.preventDefault?.();
     event.stopPropagation?.();
-    invokeExistingMove(action, button);
+    if (ownsOrder()) void commitOwnedMove(action,button);
+    else invokeExistingMove(action, button);
   }
 
   function getStatus() {
@@ -857,6 +956,15 @@
     }
 
     global.document.addEventListener('click', onCaptureClick, true);
+    if (ownsOrder()) {
+      setOwnedOrderStatus('Verifying Habit order…');
+      global.addEventListener?.('pageshow',()=>void refreshOwnedOrder());
+      global.addEventListener?.('focus',()=>void refreshOwnedOrder());
+      if (typeof global.BroadcastChannel==='function') {
+        ownedOrderChannel=new global.BroadcastChannel('taskpoints-isolated-habitOrder');
+        ownedOrderChannel.onmessage=()=>void refreshOwnedOrder();
+      }
+    }
     installed = true;
     lastReason = 'installed';
     applyOverlay();
@@ -869,6 +977,9 @@
     OVERLAY_KEY,
     install,
     applyOverlay,
+    projectVerifiedOrder,
+    getVerifiedGroupOrder:key=>ownedOrder?.payload[key],
+    saveVerifiedSort,
     getStatus
   };
 
