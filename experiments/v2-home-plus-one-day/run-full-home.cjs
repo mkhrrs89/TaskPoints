@@ -11649,6 +11649,50 @@ test('M07 refuses a contradictory legacy running balance without editing Gold ev
   assert.deepEqual((await canonicalSnapshot(incomplete.page)).goldLedger,unmatched.goldLedger);
 });
 
+test('M07 Gold restore holds a repair after a later paid game used the repaired wallet',async t=>{
+  const seed=settlementFixture(),day=quietDate;
+  seed.goldLedger=structuredClone(seed.goldLedger);
+  seed.goldLedger[2].amount=2;
+  seed.goldLedger[2].balanceAfter=12;
+  seed.goldLedger[4].balanceAfter=14;
+  Object.assign(seed.players[0],{baseline:30,variance:0});
+  Object.assign(seed.players[1],{baseline:70,variance:0,greed:100});
+  const fixtureId='synthetic-dependent-gold-'+day;
+  seed.schedule.push({date:day,participantSignature:'GP-A|GP-B|YOU',byeIds:['YOU'],
+    matchups:[{id:fixtureId,playerAId:'GP-A',playerBId:'GP-B'}]});
+  const {context,page}=await stageTaskCollection(t,undefined,{goldCollection:true,gameSeasonWriters:true,settlementSeed:seed});
+  await admitCollection(page);
+  await page.close();
+  const ledger=await openSeasonDay(context,'gold_ledger.html',day+'T17:00:00Z');
+  allowRecoveryDialogs(ledger);
+  await ledger.locator('#goldRecalcSection summary').click();
+  await ledger.locator('#goldRecalcPreviewButton').click();
+  await ledger.locator('#goldRecalcApplyButton').click();
+  await ledger.locator('#goldRecalcStatus').getByText(/Verified: 1 corrections saved/).waitFor();
+  const backupHash=await ledger.evaluate(async()=>(await TaskPointsCore.readVerifiedGoldRepairBackup()).rawHash);
+  const repaired=(await goldProof(ledger)).payload.goldLedger;
+  assert.equal(goldWallet(repaired,'GP-A'),13);
+  await ledger.close();
+
+  const players=await openSeasonDay(context,'game.html',day+'T17:00:00Z');
+  await players.locator('#simulatePlayersToday').click();
+  await players.getByText('Matchups and Gold verified.',{exact:true}).waitFor();
+  const played=await canonicalSnapshot(players),game=played.matchups.find(row=>row.id===fixtureId);
+  assert.equal(game.playerBEffects.opponentGold,13);
+  assert.equal(game.goldOutcome.loserPregameGold,13);
+  assert.equal(played.goldLedger.some(row=>row.matchupId===fixtureId && row.type==='matchup_margin'),true);
+  await players.close();
+
+  const restore=await openSeasonDay(context,'gold_ledger.html',day+'T18:00:00Z');
+  allowRecoveryDialogs(restore);
+  await restore.locator('#goldRecalcSection summary').click();
+  await restore.locator('#goldRecalcRestoreBackupButton').click();
+  await restore.locator('#goldRecalcStatus').getByText(/does not match an undisturbed recalculation/).waitFor();
+  assert.deepEqual((await canonicalSnapshot(restore)).matchups,played.matchups);
+  assert.deepEqual((await goldProof(restore)).payload.goldLedger,played.goldLedger);
+  assert.equal(await restore.evaluate(async()=>(await TaskPointsCore.readVerifiedGoldRepairBackup()).rawHash),backupHash);
+});
+
 test('M07 serializes two Gold tabs and replays a quota-interrupted transaction after restart',async t=>{
   const profile=await completionProfile(t);
   const {context,ledger}=await ownedGoldPage(t,{profile});
@@ -12074,6 +12118,47 @@ test('M06 saved future Season slate waits for its date and recovers its exact ga
   assert.deepEqual((await goldProof(late)).payload.goldLedger,seed.goldLedger);
 });
 
+test('M06 delayed startup resumes an unplayed fixture with a verified plan before the next cutoff',async t=>{
+  const profile=await completionProfile(t),seed=linkedSeasonFixture(),day=quietDate;
+  const season=seed.currentSeason;
+  const fixtures=Object.values(season.series).map(series=>({
+    id:day+'_'+series.id+'_g1',date:day,dateKey:day,playerAId:series.playerAId,playerBId:series.playerBId,
+    seasonId:season.id,seriesId:series.id,seriesGameNumber:1,roundId:series.roundId,matchupType:'tournament'
+  }));
+  seed.schedule=[{date:day,dateKey:day,seasonMatchupControl:true,matchups:fixtures}];
+  const {context,page}=await stageTaskCollection(t,profile.context,{goldCollection:true,gameSeasonWriters:true,settlementSeed:seed});
+  await admitCollection(page);
+  await page.close();
+  await context.addInitScript(()=>{
+    const set=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(key,value){
+      if (this===localStorage && key==='taskpoints_v1' && JSON.parse(this.getItem('taskpoints_recovery_write_lock_v1'))?.seasonMaintenance)
+        throw new DOMException('Synthetic Season snapshot quota before the first game','QuotaExceededError');
+      return set.call(this,key,value);
+    };
+  });
+  const home=await openSeasonDay(context,'index.html',day+'T18:00:00Z');
+  await home.locator('#homeSeasonRecoveryStatus').getByText(/quota before the first game/).waitFor()
+    .catch(async error=>{throw Error(JSON.stringify(await seasonEvidence(home)),{cause:error});});
+  const before=await canonicalSnapshot(home);
+  assert.deepEqual(before.matchups,[]);
+  assert.deepEqual(before.goldLedger,seed.goldLedger);
+  await assert.rejects(goldProof(home),/recovery_evidence_blocks_task_write/);
+
+  const resumed=await openSeasonDay(await profile.restart(),'index.html','2026-11-19T09:50:00Z');
+  await resumed.waitForFunction(()=>localStorage.getItem('taskpoints_recovery_write_lock_v1')===null);
+  const committed=await canonicalSnapshot(resumed), receipts=await seasonOperations(resumed);
+  assert.equal(receipts.length,1);
+  assert.equal(receipts[0].intent.profile.season.day,day);
+  assert.deepEqual(committed.matchups.map(row=>row.id).sort(),fixtures.map(row=>row.id).sort());
+  assert.ok(committed.matchups.every(row=>row.date===day && Number.isFinite(row.scoreA) && Number.isFinite(row.scoreB)));
+  assert.deepEqual((await goldProof(resumed)).payload.goldLedger,committed.goldLedger);
+  assert.equal(new Set(committed.goldLedger.map(row=>row.id)).size,committed.goldLedger.length);
+  const reopened=await openSeasonDay(await profile.restart(),'index.html','2026-11-19T09:55:00Z');
+  assert.deepEqual(await seasonOperations(reopened),receipts);
+  assert.deepEqual((await goldProof(reopened)).payload.goldLedger,committed.goldLedger);
+});
+
 test('M06 automatic Season 3 rollover restarts from a durable plan across the month boundary',async t=>{
   const profile=await completionProfile(t), day='2026-10-01', seed=linkedSeasonFixture();
   const prior=recordedFinalsFixture(), priorDay='2026-09-30';
@@ -12106,6 +12191,13 @@ test('M06 automatic Season 3 rollover restarts from a durable plan across the mo
   await context.addInitScript(()=>{
     const add=IDBObjectStore.prototype.add;
     IDBObjectStore.prototype.add=function(row){
+      if (this.name==='meta' && row?.intent?.profile?.season?.kind==='rollover') {
+        (window.rolloverStagingIds ||= []).push(row.intent.actionId);
+        if (window.rolloverStagingIds.length===1) {
+          const key='taskpoints_storage_data_loss_guard_v1', diagnostic=JSON.parse(localStorage.getItem(key)) || {};
+          localStorage.setItem(key,JSON.stringify({...diagnostic,syntheticConcurrentRolloverDiagnostic:row.intent.actionId}));
+        }
+      }
       if (this.name==='mutations' && row?.intent?.profile?.season?.kind==='rollover')
         throw new DOMException('Synthetic rollover receipt quota','QuotaExceededError');
       return add.apply(this,arguments);
@@ -12114,6 +12206,9 @@ test('M06 automatic Season 3 rollover restarts from a durable plan across the mo
   const first=await openSeasonDay(context,'index.html',day+'T14:00:00Z');
   await first.locator('#homeSeasonRecoveryStatus').getByText(/Synthetic rollover receipt quota/).waitFor()
     .catch(async error=>{throw Error(JSON.stringify(await seasonEvidence(first)),{cause:error});});
+  const stagedIds=await first.evaluate(()=>window.rolloverStagingIds);
+  assert.equal(stagedIds.length,2);
+  assert.equal(stagedIds[0],stagedIds[1]);
   const staged=await canonicalSnapshot(first);
   assert.equal(staged.currentSeason.seeds.length,60);
   assert.equal(Object.values(staged.currentSeason.series).filter(row=>row.roundId==='play_in').length,12);
@@ -12130,7 +12225,16 @@ test('M06 automatic Season 3 rollover restarts from a durable plan across the mo
   const receipts=await seasonOperations(saved);
   assert.equal(receipts.length,1);
   assert.equal(receipts[0].intent.profile.season.kind,'rollover');
+  assert.equal(receipts[0].intent.actionId,stagedIds[0]);
+  assert.equal(await saved.evaluate(()=>JSON.parse(localStorage.getItem('taskpoints_storage_data_loss_guard_v1')).syntheticConcurrentRolloverDiagnostic),stagedIds[0]);
   assert.equal(receipts[0].intent.profile.season.rollover.payoutId,champion.id);
+  const forecast=receipts[0].intent.profile.forecast?.rows;
+  assert.equal(forecast?.length,6);
+  for (const row of forecast) {
+    assert.ok(row.date>day && row.matchups.every(game=>game.seasonId===staged.currentSeason.id));
+    assert.deepEqual(staged.schedule.find(saved=>saved.date===row.date),row);
+  }
+  assert.equal(forecast[0].date,'2026-10-02');
   assert.deepEqual(await canonicalSnapshot(saved),staged);
   assert.deepEqual((await goldProof(saved)).payload,gold);
 });
@@ -12254,6 +12358,9 @@ test('M06 recorded Play-In results advance the original winner into the next pla
   assert.equal(caught.currentSeason.series['owned-play-in'].winnerId,'A');
   assert.equal(caught.matchups.some(row=>row.seriesId==='owned-r32'),false);
   assert.equal(caught.goldLedger.filter(row=>row.type==='matchup_margin').length,2);
+  const forecast=caught.schedule.find(row=>row.date==='2026-11-19');
+  assert.equal(forecast?.forecastStatus,'preview');
+  assert.deepEqual(forecast.matchups.filter(row=>row.seriesId==='owned-r32').map(row=>[row.playerAId,row.playerBId]),[['C','A']]);
   assert.equal((await seasonOperations(tournament)).length,1);
   await tournament.close();
   const home=await openSeasonDay(context,'index.html','2026-11-19T19:00:00Z');
@@ -12262,8 +12369,60 @@ test('M06 recorded Play-In results advance the original winner into the next pla
     .catch(async error=>{throw Error(JSON.stringify(await seasonEvidence(home)),{cause:error});});
   const played=await canonicalSnapshot(home), next=played.matchups.find(row=>row.seriesId==='owned-r32');
   assert.deepEqual([next.playerAId,next.playerBId,next.dateKey,next.seriesGameNumber],['C','A','2026-11-19',1]);
+  assert.equal(played.schedule.find(row=>row.date==='2026-11-19')?.isolatedSeasonForecast,undefined);
   assert.deepEqual(played.goldLedger.slice(0,caught.goldLedger.length),caught.goldLedger);
   assert.equal(played.goldLedger.filter(row=>row.matchupId===next.id && row.type==='matchup_margin').length,1);
+});
+
+test('M06 real Season slot repair admits only the recorded winner and rejects a stale tab',async t=>{
+  const profile=await completionProfile(t),seed=structuredClone(settlementFixture()),day=quietDate;
+  const season=linkedSeasonFixture().currentSeason,seasonId=season.id;
+  seed.currentSeason=season;
+  seed.players.push({id:'C',name:'C',active:true,baseline:40,variance:0});
+  season.seeds=seed.players.map((player,index)=>({playerId:player.id,playerName:player.name,seed:index+1}));
+  season.meta={...season.meta,adminMode:true,roundStartDateKeys:{quarterfinals:'2026-11-19'}};
+  season.dateWindows=[{id:'quarterfinals',startDate:'2026-11-19',endDate:'2026-11-22',bestOf:3}];
+  const original=seed.matchups[0];
+  Object.assign(original,{seasonId,seriesId:'recorded-predecessor',roundId:'round_of_16',seriesGameNumber:1,matchupType:'tournament'});
+  const successor='verify-empty-quarterfinal';
+  season.series={
+    'recorded-predecessor':{id:'recorded-predecessor',seasonId,roundId:'round_of_16',roundIndex:0,seriesIndex:1,
+      playerAId:original.playerAId,playerBId:original.playerBId,winnerId:original.playerAId,loserId:original.playerBId,
+      bestOf:1,winsNeeded:1,status:'complete',winsA:1,winsB:0,nextSeriesId:successor,nextSlot:'B',
+      gameResults:[{matchupId:original.id,dateKey:settledDay,winnerId:original.playerAId,playerAScore:50,playerBScore:40}]},
+    [successor]:{id:successor,seasonId,roundId:'quarterfinals',roundIndex:1,seriesIndex:1,playerAId:'C',playerBId:'',
+      bestOf:3,winsNeeded:2,status:'pending',winsA:0,winsB:0,gameResults:[],customMetadata:{keep:true}}
+  };
+  const {context,page}=await stageTaskCollection(t,profile.context,{goldCollection:true,gameSeasonWriters:true,settlementSeed:seed});
+  await admitCollection(page);
+  await page.close();
+  const admin=await openSeasonDay(context,'season.html',day+'T17:00:00Z');
+  const peer=await openSeasonDay(context,'season.html',day+'T17:00:00Z');
+  admin.removeAllListeners('dialog');
+  peer.removeAllListeners('dialog');
+  const assigns=async(tab,id)=>{
+    await tab.locator(`[data-admin-slot-player="${successor}"][data-slot="B"]`).selectOption(id);
+    const message=tab.waitForEvent('dialog').then(async dialog=>{const result=dialog.message();await dialog.dismiss();return result;});
+    await tab.locator(`[data-season-action="admin-assign-slot"][data-series-id="${successor}"][data-slot="B"]`).click();
+    return message;
+  };
+  assert.match(await assigns(admin,'GP-B'),/Only an empty bracket slot with a verified recorded winner/);
+  assert.equal((await seasonOperations(admin)).length,0);
+  assert.match(await assigns(admin,'GP-A'),/recorded winner was verified/);
+  assert.match(await assigns(peer,'GP-A'),/Season changed/);
+  const updated=await canonicalSnapshot(admin),receipts=await seasonOperations(admin);
+  assert.equal(receipts.length,1);
+  assert.equal(receipts[0].intent.profile.season.assignment.predecessorId,'recorded-predecessor');
+  assert.deepEqual(updated.currentSeason.series['recorded-predecessor'],season.series['recorded-predecessor']);
+  assert.equal(updated.currentSeason.series[successor].playerBId,'GP-A');
+  assert.deepEqual(updated.currentSeason.series[successor].customMetadata,{keep:true});
+  assert.deepEqual(updated.goldLedger,seed.goldLedger);
+  const restarted=await profile.restart();
+  const schedule=await openSeasonDay(restarted,'schedule.html',day+'T19:00:00Z');
+  await schedule.locator('#scheduleContainer').getByText(/C vs Synthetic Gold Alpha/).first().waitFor();
+  assert.deepEqual((await canonicalSnapshot(schedule)).matchups,updated.matchups);
+  const checked=await openSeasonDay(restarted,'season.html',day+'T19:00:00Z');
+  assert.deepEqual(await seasonOperations(checked),receipts);
 });
 
 function linkedPlayersFixture() {
@@ -12277,6 +12436,183 @@ function linkedPlayersFixture() {
     {...schedule('2026-11-27',[['A','D'],['B','C']]),futureField:'preserve outside rolling window'}];
   return seed;
 }
+
+test('M06 roster retirement refreshes only verified future Season forecasts',async t=>{
+  const profile=await completionProfile(t),seed=linkedSeasonFixture();
+  seed.players.push({id:'forecast-bench-a',name:'Synthetic bench A',active:true,baseline:42},
+    {id:'forecast-bench-b',name:'Synthetic bench B',active:true,baseline:42},
+    {id:'forecast-retired',name:'Synthetic bench inactive',active:false,baseline:42});
+  seed.currentSeason.dateWindows[0].endDate='2026-11-22';
+  const savedDay={date:'2026-11-17',matchups:[],byeIds:[],unknownFixture:{keep:true}};
+  seed.schedule=[savedDay];
+  const originalSeason=structuredClone(seed.currentSeason);
+  const {context,page}=await stageTaskCollection(t,profile.context,{gameRoster:true,goldCollection:true,
+    gameSeasonWriters:true,settlementSeed:seed});
+  await admitCollection(page);
+  await page.close();
+  const edit=async(target,id)=>{
+    await target.locator('#viewCardBtn').click();
+    await target.locator(`[data-act="edit"][data-id="${id}"]`).click();
+    return target.locator('#playerEditorContent');
+  };
+  const first=await rosterGamePage(context);
+  allowRecoveryDialogs(first);
+  await settleRollbackSourceMirror(first);
+  await (await edit(first,'forecast-retired')).locator('[data-act="delete"]').click();
+  await playerChangeVerified(first);
+  const projected=await canonicalSnapshot(first);
+  const forecasts=projected.schedule.filter(row=>row.isolatedSeasonForecast===1);
+  assert.ok(forecasts.length>0);
+  assert.ok(forecasts.every(row=>row.date>quietDate && row.forecastStatus==='preview' && row.matchups.length===4));
+  assert.ok(forecasts.every(row=>row.matchups.some(game=>[game.playerAId,game.playerBId].includes('forecast-bench-a'))));
+  assert.deepEqual(projected.currentSeason,originalSeason);
+  assert.deepEqual(projected.matchups,seed.matchups);
+  assert.deepEqual(projected.goldLedger,seed.goldLedger);
+  assert.deepEqual(projected.schedule.find(row=>row.date===savedDay.date),savedDay);
+  const schedule=await openScoringPage(context,'schedule.html');
+  await schedule.getByText('Projected pairings. The slate is confirmed on game day.').first().waitFor();
+  await schedule.close();
+  await first.close();
+  const nextContext=await profile.restart();
+  const retirement=await rosterGamePage(nextContext);
+  allowRecoveryDialogs(retirement);
+  const panel=await edit(retirement,'forecast-bench-a');
+  await panel.locator('[data-field="active"]').uncheck();
+  await panel.locator('[data-act="save"]').click();
+  await playerChangeVerified(retirement);
+  const held=(await canonicalSnapshot(retirement)).schedule.filter(row=>row.isolatedSeasonForecast===1);
+  assert.ok(held.length>0 && held.every(row=>row.forecastStatus==='waiting' && row.matchups.length===0));
+  await retirement.close();
+  const removal=await rosterGamePage(nextContext);
+  allowRecoveryDialogs(removal);
+  await (await edit(removal,'forecast-bench-b')).locator('[data-act="delete"]').click();
+  await playerChangeVerified(removal);
+  const current=await canonicalSnapshot(removal);
+  assert.ok(current.isolatedRetiredPlayerIds.includes('forecast-bench-b'));
+  assert.ok(current.schedule.filter(row=>row.isolatedSeasonForecast===1).every(row=>row.matchups.length===3
+    && row.matchups.every(game=>![game.playerAId,game.playerBId].some(id=>id.startsWith('forecast-bench-')))));
+  assert.deepEqual(current.currentSeason,originalSeason);
+  assert.deepEqual(current.matchups,projected.matchups);
+  assert.deepEqual(current.goldLedger,projected.goldLedger);
+  await removal.close();
+  const refusal=await rosterGamePage(nextContext),alerts=[];
+  allowRecoveryDialogs(refusal,alerts);
+  await (await edit(refusal,'A')).locator('[data-act="delete"]').click();
+  await refusal.locator('#gamePhotoStatus').getByText(/assigned to an undecided Season series/).waitFor();
+  assert.ok(alerts.some(message=>/assigned to an undecided Season series/.test(message)));
+  assert.deepEqual((await canonicalSnapshot(refusal)).schedule,current.schedule);
+});
+
+test('M07 real Matchups applies a late Task score correction as one net Gold adjustment',async t=>{
+  const profile=await completionProfile(t),seed=linkedPlayersFixture(),day=quietDate;
+  seed.schedule[0].matchups[1].playerBId='YOU';
+  seed.schedule[0].byeIds=['D'];
+  const reward={id:'synthetic-after-payout-correction',taskId:'done-row',title:'Synthetic earned correction',
+    points:65,completedAtISO:'2026-11-16T18:00:00Z'};
+  seed.completions.push(reward);
+  const {context,page}=await stageTaskCollection(t,profile.context,{goldCollection:true,gameSeasonWriters:true,settlementSeed:seed});
+  await admitCollection(page);
+  await page.close();
+  const players=await openSeasonDay(context,'game.html',day+'T17:00:00Z');
+  await players.locator('#simulatePlayersToday').click();
+  await players.getByText('Matchups and Gold verified.',{exact:true}).waitFor();
+  const saved=(await canonicalSnapshot(players)).matchups.find(row=>row.playerBId==='YOU');
+  assert.equal(saved.scoreB,17);
+  await players.close();
+  const ledger=await openSeasonDay(context,'gold_ledger.html','2026-11-19T17:00:00Z');
+  assert.equal(await ledger.evaluate(()=>taskPointsGoldLedgerReady),true,await ledger.locator('#ledgerLaunchMeta').innerText());
+  const original=await canonicalSnapshot(ledger);
+  const paid=original.matchups.find(row=>row.id===saved.id);
+  assert.equal(paid.goldOutcome?.winnerId,'C');
+  const oldPayout=original.goldLedger.filter(row=>row.matchupId===saved.id);
+  assert.ok(oldPayout.length>0);
+  await ledger.close();
+  const log=await openSeasonDay(context,'log.html','2026-11-19T17:00:00Z');
+  await logDateControl(log,reward.id).waitFor();
+  await editLogDate(log,reward.id,day);
+  await log.waitForFunction(id=>TaskPointsCore.runWithVerifiedTaskScoring(read=>
+    read.completions.find(row=>row.id===id)?.completedAtISO.startsWith('2026-11-18')),reward.id);
+  await log.close();
+
+  await context.addInitScript(()=>{
+    const add=IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add=function(row){
+      if (this.name==='mutations' && row?.intent?.profile?.settlement?.you)
+        throw new DOMException('Synthetic Task correction receipt quota','QuotaExceededError');
+      return add.apply(this,arguments);
+    };
+  });
+  const matchups=await openSeasonDay(context,'matchups.html','2026-11-19T17:00:00Z');
+  const confirmations=[];
+  allowRecoveryDialogs(matchups,confirmations);
+  const section=matchups.locator('#matchupsChronological > section').filter({hasText:/Nov 18th, 2026/});
+  await section.locator('.matchup-collapsible-header').click();
+  const edit=section.locator('.matchup-item.you').getByRole('button',{name:'Edit scores'});
+  await edit.click();
+  await matchups.waitForURL(/rollback\.html\?profile=/).catch(async error=>{
+    throw Error(JSON.stringify({status:await matchups.locator('#matchupCorrectionStatus').innerText(),
+      paid,oldPayout,confirmations,history:original.gameHistory.filter(row=>row.playerId==='C' && row.date===day),
+      slate:(await seasonOperations(matchups)).map(row=>row.intent.profile.season.provisionalYou)}),{cause:error});
+  });
+  const recovery=new URL(matchups.url()).searchParams.get('profile');
+  await fullProfileStatus(matchups).getByText(/Synthetic Task correction receipt quota/).waitFor();
+  await assert.rejects(goldProof(matchups),/recovery_evidence_blocks_task_write/);
+  assert.ok(confirmations.some(message=>/verified Task score of 82/.test(message)));
+  const resumed=await openSeasonDay(await profile.restart(),'rollback.html?profile='+recovery,'2026-11-19T18:00:00Z');
+  await settlementStatus(resumed).waitFor();
+  const corrected=await canonicalSnapshot(resumed),result=corrected.matchups.find(row=>row.id===saved.id);
+  assert.deepEqual([result.scoreA,result.scoreB,result.winnerId,result.goldOutcome.adjustmentRevision],
+    [paid.scoreA,82,'YOU',1]);
+  assert.deepEqual(corrected.goldLedger.slice(0,original.goldLedger.length),original.goldLedger);
+  const adjustments=corrected.goldLedger.slice(original.goldLedger.length);
+  assert.ok(adjustments.length && adjustments.every(row=>row.type==='matchup_adjustment' && row.matchupId===saved.id));
+  assert.equal(corrected.goldLedger.filter(row=>row.type==='matchup_margin' && row.matchupId===saved.id).length,
+    oldPayout.filter(row=>row.type==='matchup_margin').length);
+  assert.deepEqual(corrected.matchups.filter(row=>row.id!==saved.id),original.matchups.filter(row=>row.id!==saved.id));
+  assert.deepEqual(corrected.gameHistory,original.gameHistory);
+  const replay=await fullProfileResume(resumed,recovery);
+  assert.equal(replay.replayed,true);
+  assert.deepEqual(replay.receipt.intent.profile.settlement.adjustments,adjustments);
+  const restarted=await openSeasonDay(resumed.context(),'gold_ledger.html','2026-11-19T20:00:00Z');
+  assert.equal(await restarted.evaluate(()=>taskPointsGoldLedgerReady),true,await restarted.locator('#ledgerLaunchMeta').innerText());
+  assert.deepEqual((await goldProof(restarted)).payload.goldLedger,corrected.goldLedger);
+
+  const current=restarted.context();
+  await settleRollbackSourceMirror(restarted);
+  await Promise.all([resumed.close(),restarted.close()]);
+  const native=await rollbackLoader(current);
+  await native.evaluate(()=>{
+    const core=TaskPointsCore,state=core.parseTaskPointsStorageJson(localStorage.getItem(core.STORAGE_KEY));
+    localStorage.setItem('taskpoints_backup_latest',JSON.stringify({timestamp:new Date().toISOString(),
+      reason:'Synthetic corrected YOU settlement',storageKey:core.STORAGE_KEY,
+      summary:{tasks:state.tasks.length,completions:state.completions.length},state}));
+  });
+  assert.equal((await native.evaluate(()=>TaskPointsStateRuntimeV2.captureIsolatedNativeProfileBackup('rolling:latest'))).verified,true);
+  const nativeId=await native.evaluate(async()=>{
+    const runtime=TaskPointsStateRuntimeV2,archive=await runtime.readIsolatedNativeProfileBackup('rolling:latest');
+    return runtime.startIsolatedNativeProfileRecovery('rolling:latest',archive.checksum);
+  });
+  assert.equal((await fullProfileResume(native,nativeId)).confirmedDurable,true);
+  assert.deepEqual((await canonicalSnapshot(native)).matchups,corrected.matchups);
+  assert.deepEqual((await canonicalSnapshot(native)).goldLedger,corrected.goldLedger);
+  await native.close();
+  const settings=await openSeasonDay(current,'settings.html','2026-11-19T20:00:00Z');
+  await settleRollbackSourceMirror(settings);
+  const frozen=await settings.evaluate(()=>TaskPointsStateRuntimeV2.prepareIsolatedTaskCollectionPackage(true));
+  const target=await completionProfile(t);
+  await configureContext(target.context);
+  const detached=await rollbackLoader(target.context);
+  assert.equal((await restoreCompletionCheckpoint(detached,frozen)).verified,true);
+  assert.deepEqual((await canonicalSnapshot(detached)).matchups,corrected.matchups);
+  assert.deepEqual((await canonicalSnapshot(detached)).goldLedger,corrected.goldLedger);
+  const destination=await detached.evaluate(data=>TaskPointsStateRuntimeV2.getIsolatedCollectionDestination(data),frozen);
+  const authorization=await settings.evaluate(value=>TaskPointsStateRuntimeV2.authorizeIsolatedCollectionDestination(value),destination);
+  assert.equal((await detached.evaluate(([data,grant])=>
+    TaskPointsStateRuntimeV2.readmitIsolatedDetachedCollection(data,grant),[frozen,authorization])).confirmedDurable,true);
+  const readmitted=await openSeasonDay(target.context,'gold_ledger.html','2026-11-19T20:00:00Z');
+  assert.deepEqual((await goldProof(readmitted)).payload.goldLedger,corrected.goldLedger);
+  assert.deepEqual((await canonicalSnapshot(readmitted)).matchups,corrected.matchups);
+});
 
 test('M06 delayed Home restores consecutive skipped Season results across a month boundary once',async t=>{
   const profile=await completionProfile(t),seed=linkedSeasonFixture();

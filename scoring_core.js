@@ -11343,8 +11343,11 @@ function computeRankingsPageRows(state){
     }
 
     let changed = false;
+    const preservePaidScores = usesIsolatedSeasonWriters() && usesIsolatedGoldCollection();
 
     const updated = (normalized.matchups || []).map(m => {
+      // Paid results change only through the linked correction and its Gold adjustment.
+      if (preservePaidScores && m?.goldOutcome?.settled === true) return m;
       const key = matchupDateKey(m);
       const scoreEntry = dayScoreMap.get(key);
       const youScore = scoreEntry ? scoreEntry.finalTotal : undefined;

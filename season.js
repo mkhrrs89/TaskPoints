@@ -1737,6 +1737,8 @@ function saveAndRenderSeason(nextState, savePath = 'season-preview-action', save
   }
 
   function attachSeasonInteractions(root) {
+    if (root && core.usesIsolatedSeasonWriters?.() && core.usesIsolatedGoldCollection?.())
+      root.__verifiedBracketSource=core.readTaskPointsStoredState()?.currentSeason;
     if (!root || root.__seasonInteractionsAttached) return;
     root.__seasonInteractionsAttached = true;
     let dragFrom = null;
@@ -1873,10 +1875,24 @@ function saveAndRenderSeason(nextState, savePath = 'season-preview-action', save
         return;
       }
       if (action === 'admin-assign-slot') {
-        const state = currentMountedState();
         const seriesId = button.dataset.seriesId;
         const slot = button.dataset.slot === 'B' ? 'B' : 'A';
         const playerId = root.querySelector(`[data-admin-slot-player="${CSS.escape(seriesId)}"][data-slot="${slot}"]`)?.value || '';
+        if (core.usesIsolatedSeasonWriters?.() && core.usesIsolatedGoldCollection?.()) {
+          const expected=root.__verifiedBracketSource;
+          button.disabled=true;
+          global.TaskPointsStateRuntimeV2.runIsolatedSeasonMaintenance('assign',getDateKey(new Date()),{seriesId,slot,playerId,expected}).then(result=>{
+            const proof=result.receipt?.intent?.profile?.season?.assignment;
+            if (!result.confirmedDurable || proof?.seasonId!==expected?.id || proof.seriesId!==seriesId
+              || proof.slot!==slot || proof.playerId!==playerId) throw Error('Review the slot and retry after the pending operation finishes.');
+            mountSeasonView();
+            alert('The recorded winner was verified and the bracket slot was saved.');
+          }).catch(error=>alert('Slot assignment paused. '+(error.message==='profile_recovery_request_stale'
+            ? 'The Season changed. Reload and review the bracket.' : error.message)))
+            .finally(()=>{button.disabled=false;});
+          return;
+        }
+        const state = currentMountedState();
         const result = typeof core.assignSeasonBracketSlot === 'function' ? core.assignSeasonBracketSlot(state.currentSeason, seriesId, slot, playerId, { nowISO: nowIso() }) : { ok: false, error: 'helper_unavailable' };
         if (!result.ok) { alert(`Slot assignment failed: ${result.error || 'unknown error'}`); return; }
         saveAndRenderSeason({ ...state, currentSeason: result.season }, 'season-admin-assign-slot');

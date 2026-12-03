@@ -1750,3 +1750,86 @@ Physical iPhone capture and handoff, old-client retirement, cross-domain
 qualification, and production activation remain separate gates. Detached
 manual Gold recovery and Gold display qualification are tracked separately.
 M06 and M07 remain Working.
+
+### Future Season forecasts and corrections after payout
+
+- [x] The real Players active and Delete controls refresh the next six
+  days of supported Season forecasts. The original slate builder still
+  chooses the opponents. A forecast is labeled in Schedule and can be
+  replaced only if its receipt proves it is unplayed. Removing a player
+  assigned to an undecided series or confirmed fixture is held. The
+  Play-In test verifies that Re-sync projects the next round and Home
+  confirms the original pairing on game day. Season rollover uses the
+  same planner for its new six-day window and preserves the archived
+  Finals and payout. A date whose bracket or full slate is unready
+  displays the waiting state.
+- [x] Home resumes an unplayed, saved slate with an intact simulation
+  plan following quota failure before the first snapshot write. The real
+  startup before the following 5 AM cutoff restores the original fixtures
+  and settles them once. A fixture that was never simulated and has
+  neither a sealed plan nor verifiable historical scores stays intact
+  under review.
+- [x] The actual Season slot control can fill an empty, unplayed slot
+  from a single predecessor's verified recorded winner and payouts. An
+  incorrect winner or stale bracket is refused. The forecast, receipt,
+  predecessor's original results and ledger survive restart.
+- [x] The real Matchups edit can apply the verified Task score to a paid,
+  supported matchup. The linked scoring reader keeps the paid outcome
+  visible until the receipt verifies the correction. The real Log and
+  Matchups case flips a Players result from 17 to 82, keeps the opposing
+  score and all other games and original transactions, and appends only
+  the existing net Gold adjustments. A quota interruption holds the
+  affected read path until restart verifies the same receipt. The result
+  survives native rolling restore, detached V1 rollback and signed
+  readmission with the exact ledger.
+- [x] Gold Ledger backup restore refuses after a later real Players game
+  used the repaired opponent wallet in Greed and payout calculations.
+  The game, ledger and native backup stay intact. Restoring that wallet
+  alone would leave the later game's scores and payout linked to the
+  revised balance. The existing independent-wallet restore stays eligible.
+- [x] If legacy diagnostics change while an automatic intent is being
+  committed, the coordinator can withdraw that exact unapplied attempt
+  before installing its cross-store hold. It then retries with the same
+  identity and fresh source evidence. The rollover test injects the
+  race, retains the diagnostic, and still verifies only one receipt after
+  a separate quota failure and restart. Once the hold is installed,
+  the existing recovery checks require the original plan and readback.
+
+The Chromium Game and Gold qualification passed **50/50**, compared with
+**45/45** on `2bfd1e05`. Five focused scheduling and bracket cases also
+passed with the final forecast assertions. An earlier candidate run saw
+the documented rollover source-change hold. It is now covered by the
+deterministic rollover interruption case. Earlier Finals startup and
+backup timing observations remain recorded above. Node passed **3,166**,
+including the 11 separate maintenance and display tests. The exact
+baseline and candidate had the same **19 failures** by name and **one
+TODO**.
+
+#### Remaining synthetic implementation and review
+
+1. Missed fixtures without a verified plan or recorded inputs, including
+   the special Season 2 Play-In repair, need trustworthy historical
+   scoring and wallet evidence. Replaying with today's roster, random
+   inputs or balance would invent a historical result.
+2. The verified slot repair covers an empty destination with one proven
+   winner. Manual seeds and bracket rebuild, replacing or clearing an
+   occupied slot, manual series completion and clearing, and Audit
+   repairs still need qualified handoffs. Audit has separate report-time
+   series catch-up and explicit Sync Matchups save paths. The latter
+   also recalculates derived scores and winner IDs and needs its own
+   validation before sharing the linked writer.
+3. Corrections that would reopen a decided series, change advancement or
+   change a recorded champion remain held. Those cases need a verified
+   sequence of dependent results and payouts. Paid rows lacking a verified
+   original slate or an identifiable opponent history row also need review.
+   Gold restoration after a dependent settlement remains refused. The
+   original backup can still be inspected without changing the ledger.
+4. The M08 source inventory identifies Habit order, Flex order, Today
+   settings and display preferences. The next independent implementation
+   can use the existing sidecar and receipt infrastructure for durable
+   Habit ordering, while preserving pending journal precedence. No M08
+   writer ownership is claimed here.
+
+Physical iPhone handoff, old-client retirement and whole-app qualification
+remain separate from these synthetic results. Detached manual Gold work
+and remaining Gold displays stay with the independent review.

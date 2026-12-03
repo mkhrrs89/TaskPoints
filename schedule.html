@@ -502,6 +502,7 @@ function formatLongDate(key) {
       const last=linked ? core.addDaysToDateKey(today,6) : '';
       const schedule = (Array.isArray(state.schedule) ? state.schedule : [])
         .filter(day=>typeof day?.date==='string' && (!linked || day.date>=today && day.date<=last));
+      if (linked) schedule.sort((a,b)=>a.date.localeCompare(b.date));
       if (!schedule.length) {
         const empty = document.createElement("section");
         empty.className = "glass";
@@ -524,6 +525,12 @@ function formatLongDate(key) {
         heading.className = "matchup-day";
         heading.textContent = formatLongDate(day.date);
         section.appendChild(heading);
+        if (linked && day.isolatedSeasonForecast===1 && day.forecastStatus==='preview') {
+          const preview=document.createElement('p');
+          preview.className='text-sm muted';
+          preview.textContent='Projected pairings. The slate is confirmed on game day.';
+          section.appendChild(preview);
+        }
 
         const list = document.createElement("ul");
         list.className = "space-y-1";
@@ -534,7 +541,8 @@ function formatLongDate(key) {
         if (!pairings.length && !byeIds.length) {
           const li = document.createElement("li");
           li.className = "text-sm muted";
-          li.textContent = "No matchups scheduled.";
+          li.textContent = linked && day.forecastStatus==='waiting'
+            ? 'Waiting for a complete Season slate.' : 'No matchups scheduled.';
           list.appendChild(li);
         }
 

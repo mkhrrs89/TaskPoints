@@ -1100,15 +1100,39 @@ const matchup = {
           return;
         }
         const expected = structuredClone(matchup);
-        const a = matchup.playerAId === "YOU" ? matchup.scoreA : requestScoreInput(getName(matchup.playerAId,matchup),matchup.scoreA);
-        if (a === null) return;
-        const b = matchup.playerBId === "YOU" ? matchup.scoreB : requestScoreInput(getName(matchup.playerBId,matchup),matchup.scoreB);
-        if (b === null) return;
         const status = $("matchupCorrectionStatus");
         savingLinkedMatchup = true;
         status.textContent = "Verifying the matchup and its original payout…";
         try {
-          const id = await TaskPointsStateRuntimeV2.startIsolatedMatchupSettlement(matchup.id,expected,[a,b]);
+          const core=TaskPointsCore, day=getMatchupDateKey(matchup);
+          const you=matchup.playerAId==="YOU" ? 0 : matchup.playerBId==="YOU" ? 1 : -1;
+          const scores=[matchup.scoreA,matchup.scoreB];
+          let correctYou=false;
+          if (you>=0 && day<core.todayKey() && core.usesIsolatedSeasonWriters?.() && core.usesIsolatedGoldCollection?.()) {
+            const verified=await core.runWithVerifiedTaskScoring(()=>
+              core.youDailyTotalsWithInertia(core.readTaskPointsStoredState())[day]);
+            if (!Number.isFinite(verified)) throw Error("The verified Task score is unavailable.");
+            if (verified!==scores[you]) {
+              if (!confirm(`Use the verified Task score of ${verified} in place of ${scores[you]}? The opponent's score will stay the same.`)) {
+                status.textContent="";
+                return;
+              }
+              scores[you]=verified;
+              correctYou=true;
+            }
+          }
+          if (!correctYou) {
+            for (const side of [0,1]) {
+              if (side===you) continue;
+              const playerId=side===0 ? matchup.playerAId : matchup.playerBId;
+              scores[side]=requestScoreInput(getName(playerId,matchup),scores[side]);
+              if (scores[side]===null) {
+                status.textContent="";
+                return;
+              }
+            }
+          }
+          const id = await TaskPointsStateRuntimeV2.startIsolatedMatchupSettlement(matchup.id,expected,scores,correctYou);
           window.location.href = "rollback.html?profile=" + encodeURIComponent(id);
         } catch (error) {
           status.textContent = "Matchup correction paused. " + error.message;

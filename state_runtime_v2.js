@@ -23401,6 +23401,7 @@
         || (roster ? !validRosterTransition(profile.roster) : profile.roster!==undefined)
         || (season ? !validSeasonMaintenance(profile.season) : profile.season!==undefined)
         || (gold ? !validGoldTransition(profile.gold) : profile.gold!==undefined)
+        || (profile.forecast!==undefined && ((!roster && !season) || !validSeasonForecast(profile.forecast)))
         : profile!==undefined)
       || (forward ? !/^sha256:[0-9a-f]{64}:\d+$/.test(handoff?.checksum) || !core.isIsolatedCreatedTaskId('v2-task-'+handoff.destination)
         || (handoff.destinationOrigin!==undefined && !parseHandoffDestination({authority:{destinationOriginVersion:1}},
@@ -24618,7 +24619,7 @@
 
   function validSeasonMaintenance(work) {
     const uniqueIds=list=>Array.isArray(list) && list.every(id=>typeof id==='string' && id.length>0) && new Set(list).size===list.length;
-    return ['slate','series','regenerate','players','finalize','rollover'].includes(work?.kind) && Number.isFinite(taskDueDateMillis(work.day))
+    return ['slate','series','regenerate','players','finalize','rollover','assign'].includes(work?.kind) && Number.isFinite(taskDueDateMillis(work.day))
       && (work.kind!=='players' || Boolean(work.gold))
       && (work.kind==='finalize' ? typeof work.finalization?.seasonId==='string' && Boolean(work.finalization.seasonId)
         && typeof work.finalization.payoutId==='string' && Boolean(work.finalization.payoutId)
@@ -24626,6 +24627,9 @@
       && (work.kind==='rollover' ? typeof work.rollover?.at==='string' && Number.isFinite(Date.parse(work.rollover.at))
         && typeof work.rollover.seasonId==='string' && Boolean(work.rollover.seasonId)
         && (work.rollover.payoutId===null || typeof work.rollover.payoutId==='string') : work.rollover===undefined)
+      && (work.kind==='assign' ? ['A','B'].includes(work.assignment?.slot)
+        && ['seasonId','seriesId','predecessorId','playerId'].every(key=>typeof work.assignment[key]==='string' && work.assignment[key])
+        && Number.isFinite(Date.parse(work.assignment.at)) : work.assignment===undefined)
       && (work.provisionalYou===undefined || (['slate','players'].includes(work.kind) && work.gold
         && typeof matchupKey(work.provisionalYou)==='string' && Boolean(youSide(work.provisionalYou))
         && gameRowDay(work.provisionalYou)===work.day && scoresRecorded(work.provisionalYou) && !work.provisionalYou.goldOutcome?.settled))
@@ -24698,7 +24702,7 @@
     if (kind==='rollover') return page==='index.html' && core.allowsIsolatedSeasonMaintenancePage() && core.usesIsolatedGoldCollection();
     return core.allowsIsolatedSeasonMaintenancePage() && (kind==='slate' ? page==='index.html'
       : kind==='series' ? ['tournament.html','season.html'].includes(page) : page==='season.html'
-        && (kind==='regenerate' || kind==='finalize' && core.usesIsolatedGoldCollection()));
+        && (kind==='regenerate' || ['finalize','assign'].includes(kind) && core.usesIsolatedGoldCollection()));
   }
 
   function verifyChampionshipPayout(state,season) {
@@ -24756,11 +24760,11 @@
     return {after,season:{kind:'finalize',day,finalization:{seasonId,payoutId,at}}};
   }
 
-  function verifySeasonRollover(before,after,day,proof) {
+  function verifySeasonRollover(before,after,day,proof,forecast) {
     const api=global.TaskPointsSeasonThreeTournamentRollover;
     const original=before.currentSeason, installed=after.currentSeason;
     const archived=original && !api.isSeasonThree(original);
-    const fields=['currentSeason','latestSeasonId','seasonHistory'];
+    const fields=['currentSeason','latestSeasonId','seasonHistory',...(forecast ? ['schedule'] : [])];
     const unchanged=state=>Object.fromEntries(Object.entries(state).filter(([key])=>!fields.includes(key)));
     if (stableJson(unchanged(before))!==stableJson(unchanged(after)) || installed?.id!==api.SEASON_ID
       || proof.seasonId!==installed.id || after.latestSeasonId!==installed.id || installed.status!=='locked'
@@ -24787,7 +24791,7 @@
     }));
     if (!result?.ok) throw Error('Season rollover paused. '+(result?.error || 'Verified qualifying standings are unavailable.'));
     if (!result.changed) return {unchanged:true};
-    verifySavedSeasonSchedule(before,before,day,true);
+    verifySavedSeasonSchedule(before,before,day,true,journal);
     const history=before.seasonHistory || [];
     const archived=result.archivedPriorSeason;
     const exactJson=value=>JSON.parse(JSON.stringify(value));
@@ -24800,12 +24804,142 @@
   }
 
   const gameRowDay=row=>row?.dateKey || row?.date || (row?.dateISO ? core.dateKey(row.dateISO) : '');
-  function verifySavedSeasonSchedule(before,after,day,includeToday) {
+  function planSeasonSlotAssignment(before,{day,seriesId,slot,playerId,at,expected},journal) {
+    const refuses=()=>Error('Only an empty bracket slot with a verified recorded winner can be assigned.');
+    const season=before.currentSeason,series=season?.series?.[seriesId];
+    if (stableJson(season)!==stableJson(expected)) throw Error('The Season changed. Reload and review the bracket.');
+    if (!season?.meta?.adminMode || !['locked','active'].includes(season.status) || !['A','B'].includes(slot)
+      || !playerId || !series || series.id!==seriesId || series[`player${slot}Id`]
+      || series[`player${slot==='A' ? 'B' : 'A'}Id`]===playerId || series.status!=='pending'
+      || series.winsA || series.winsB || series.gameResults?.length || series.winnerId || series.loserId
+      || before.matchups?.some(game=>game.seriesId===seriesId)
+      || before.schedule?.some(row=>!hasVerifiedForecast(row,journal) && row.matchups?.some(game=>game.seriesId===seriesId))
+      || (playerId!=='YOU' && !before.players?.some(player=>player.id===playerId && player.active!==false))) throw refuses();
+    const predecessors=Object.values(season.series).filter(row=>row.nextSeriesId===seriesId && row.nextSlot===slot);
+    const predecessor=predecessors[0],results=predecessor?.gameResults;
+    if (predecessors.length!==1 || predecessor.status!=='complete' || predecessor.winnerId!==playerId
+      || !Number.isSafeInteger(predecessor.winsNeeded) || predecessor.winsNeeded<1 || !Array.isArray(results)
+      || results.filter(row=>row.winnerId===playerId).length!==predecessor.winsNeeded
+      || results.length!==predecessor.winsA+predecessor.winsB
+      || new Set(results.map(row=>row.matchupId)).size!==results.length) throw refuses();
+    ownedGoldRows(core.gameGoldProjection(before));
+    const corrections=assertLinkedMatchupSettlements(before,journal);
+    for (const row of results) {
+      const games=before.matchups.filter(game=>game.id===row.matchupId),game=games[0];
+      if (!row.matchupId || row.manualResult || row.adminManual || games.length!==1 || game.seasonId!==season.id
+        || game.seriesId!==predecessor.id || game.playerAId!==predecessor.playerAId || game.playerBId!==predecessor.playerBId
+        || !Number.isFinite(row.playerAScore) || !Number.isFinite(row.playerBScore) || row.playerAScore===row.playerBScore
+        || game.scoreA!==row.playerAScore || game.scoreB!==row.playerBScore || gameRowDay(game)!==gameRowDay(row)
+        || game.goldOutcome?.settled!==true || game.goldOutcome.winnerId!==row.winnerId
+        || row.winnerId!==(row.playerAScore>row.playerBScore ? game.playerAId : game.playerBId)
+        || !before.goldEconomy?.settledMatchupKeys?.includes('id:'+game.id)) throw refuses();
+      const {winnerId,loserId,marginGoldAwarded,theftGoldStolen,adjustmentRevision}=game.goldOutcome;
+      if (loserId!==(winnerId===game.playerAId ? game.playerBId : game.playerAId)
+        || ![marginGoldAwarded,theftGoldStolen].every(amount=>Number.isFinite(amount) && amount>=0)) throw refuses();
+      if (adjustmentRevision) {
+        if (!corrections.has(game.id)) throw refuses();
+      } else {
+        const ledger=before.goldLedger.filter(entry=>[game.id,'id:'+game.id].includes(entry.matchupId));
+        const expectedPayout=[['matchup_margin',winnerId,marginGoldAwarded],['matchup_theft',winnerId,theftGoldStolen],
+          ['matchup_theft',loserId,-theftGoldStolen]].filter(([, ,amount])=>amount!==0);
+        if (ledger.length!==expectedPayout.length || expectedPayout.some(([type,wallet,amount])=>ledger.filter(entry=>
+          entry.type===type && entry.playerId===wallet && entry.amount===amount && entry.dateKey===gameRowDay(game)).length!==1)) throw refuses();
+      }
+    }
+    const result=core.assignSeasonBracketSlot(season,seriesId,slot,playerId,{nowISO:at});
+    if (!result.ok || result.catchUp || result.series?.[`player${slot}Id`]!==playerId) throw refuses();
+    // Keep the V1 slot fields and preserve all other bracket records byte-for-byte.
+    const next={...season,updatedAtISO:result.season.updatedAtISO,
+      series:{...season.series,[seriesId]:{...series,[`player${slot}Id`]:playerId,
+        [`player${slot}Name`]:result.series[`player${slot}Name`],[`player${slot}Seed`]:result.series[`player${slot}Seed`],
+        [`placeholder${slot}`]:result.series[`placeholder${slot}`],status:result.series.status,updatedAtISO:result.series.updatedAtISO}}};
+    const after={...before,currentSeason:next};
+    assertLinkedMatchupSettlements(after,journal);
+    return {after,season:{kind:'assign',day,assignment:{seasonId:season.id,seriesId,slot,playerId,predecessorId:predecessor.id,at}}};
+  }
+
+  const forecastVersion=1;
+  const forecastFields=['scoreA','scoreB','playerAScore','playerBScore','winnerId','loserId','result','goldOutcome',
+    'completedAtISO','recordedAtISO','finalizedAtISO','final','isFinal'];
+  function forecastUnplayed(row) {
+    return row && forecastFields.every(key=>row[key]===undefined || row[key]===null || row[key]==='')
+      && row.playerAId!==row.playerBId && typeof row.playerAId==='string' && row.playerAId
+      && typeof row.playerBId==='string' && row.playerBId;
+  }
+  function validSeasonForecast(proof) {
+    return Number.isFinite(taskDueDateMillis(proof?.day)) && Array.isArray(proof.rows) && proof.rows.length>0
+      && proof.rows.length<=6 && new Set(proof.rows.map(gameRowDay)).size===proof.rows.length
+      && proof.rows.every(row=>row?.isolatedSeasonForecast===forecastVersion && row.seasonMatchupControl===true
+        && row.date===row.dateKey && row.date>proof.day && row.date<=core.addDaysToDateKey(proof.day,6)
+        && (row.forecastStatus==='preview' || row.forecastStatus==='waiting')
+        && Array.isArray(row.matchups) && (row.forecastStatus==='waiting' ? row.matchups.length===0 : row.matchups.length>0)
+        && row.matchups.every(game=>forecastUnplayed(game) && gameRowDay(game)===row.date
+          && typeof matchupKey(game)==='string' && Boolean(matchupKey(game))));
+  }
+  function hasVerifiedForecast(row,journal) {
+    if (row?.isolatedSeasonForecast!==forecastVersion) return false;
+    return journal.slice(journal.findLastIndex(entry=>entry.intent?.operation==='reset-full-profile')+1)
+      .some(entry=>entry.intent?.profile?.forecast?.rows.some(saved=>stableJson(saved)===stableJson(row)));
+  }
+  function replaceSeasonForecastRows(schedule,rows) {
+    const dates=new Set(rows.map(gameRowDay));
+    return [...(schedule || []).filter(row=>!dates.has(gameRowDay(row))),...rows];
+  }
+  function verifySeasonForecast(before,after,proof,journal) {
+    if (!validSeasonForecast(proof)) throw Error('Future Season projection proof needs review.');
+    const planned=new Map(proof.rows.map(row=>[row.date,row]));
+    const old=before.schedule || [], next=after.schedule || [];
+    const keep=rows=>rows.filter(row=>!planned.has(gameRowDay(row)));
+    if (stableJson(keep(old))!==stableJson(keep(next))) throw Error('Future projection changed unrelated schedule rows.');
+    for (const row of proof.rows) {
+      const prior=old.filter(candidate=>gameRowDay(candidate)===row.date);
+      if (prior.length>1 || (prior.length && !hasVerifiedForecast(prior[0],journal))
+        || [before,after].some(state=>state.matchups?.some(game=>gameRowDay(game)===row.date))
+        || next.filter(candidate=>gameRowDay(candidate)===row.date).length!==1
+        || stableJson(next.find(candidate=>gameRowDay(candidate)===row.date))!==stableJson(row))
+        throw Error('Future projection would replace a saved or recorded fixture.');
+      const active=new Set(['YOU',...(after.players || []).filter(player=>player.active!==false).map(player=>player.id)]);
+      const seats=row.matchups.flatMap(game=>[game.playerAId,game.playerBId]);
+      if (new Set(seats).size!==seats.length || seats.some(id=>!active.has(id))
+        || row.matchups.some(game=>game.seasonId!==after.currentSeason?.id))
+        throw Error('Future projection contains conflicting participants.');
+    }
+  }
+  async function planSeasonForecast(before,after,day,journal) {
+    const updates=await core.runWithVerifiedTaskScoring(()=>{
+      const rows=[];
+      for (let offset=1; offset<7; offset++) {
+        const date=core.addDaysToDateKey(day,offset);
+        const existing=(after.schedule || []).filter(row=>gameRowDay(row)===date);
+        if (existing.length>1 || (existing.length && !hasVerifiedForecast(existing[0],journal))
+          || after.matchups?.some(row=>gameRowDay(row)===date)) continue;
+        const controlled=core.shouldUseSeasonMatchupControl(after,date);
+        if (!controlled && !existing.length) continue;
+        const projection=controlled ? core.buildSeasonDailySlate(clone(after),date,{nowISO:day+'T12:00:00.000Z'}) : null;
+        const ready=projection?.ok && projection.allMatchups.length && projection.allMatchups.every(forecastUnplayed)
+          && !projection.warnings?.some(text=>/waiting for all series|advancement repair pending|manual admin repair/i.test(text));
+        const next={date,dateKey:date,seasonMatchupControl:true,isolatedSeasonForecast:forecastVersion,
+          forecastStatus:ready ? 'preview' : 'waiting',
+          ...(ready ? {seasonScheduleSignature:core.getSeasonScheduleSignature(after,date)} : {}),
+          matchups:ready ? JSON.parse(JSON.stringify(projection.allMatchups)) : [],byeIds:[]};
+        if (stableJson(existing[0])!==stableJson(next)) rows.push(next);
+      }
+      return rows;
+    });
+    if (!updates) throw Error('Verified scoring is unavailable for the future Season projection.');
+    if (!updates.length) return;
+    after.schedule=replaceSeasonForecastRows(after.schedule,updates);
+    const proof={day,rows:updates};
+    verifySeasonForecast(before,after,proof,journal);
+    return proof;
+  }
+  function verifySavedSeasonSchedule(before,after,day,includeToday,journal=[]) {
     const actual=after.matchups || [];
     const checked=new Set();
     for (const scheduled of before.schedule || []) {
       const date=gameRowDay(scheduled);
       if (!date || date>day || (date===day && !includeToday) || scheduled.seasonMatchupControl!==true) continue;
+      if (date===day && hasVerifiedForecast(scheduled,journal)) continue;
       if (!Array.isArray(scheduled.matchups)) throw Error('Saved Season schedule needs review for '+date+'.');
       for (const row of scheduled.matchups) {
         const id=row?.id || row?.matchupId;
@@ -24951,7 +25085,7 @@
       throw Error('owned_season_gold_opening_balance_unverified');
     const roundId=core.getCurrentSeasonRoundIdForDate(day,before.currentSeason);
     if (!roundId && kind==='slate') {
-      if (linkedGold) verifySavedSeasonSchedule(before,before,day,true);
+      if (linkedGold) verifySavedSeasonSchedule(before,before,day,true,journal);
       return {unchanged:true};
     }
     const projection=await core.runWithVerifiedTaskScoring(()=>{
@@ -25022,7 +25156,15 @@
       : seriesGold && stableJson(core.gameGoldProjection(before))!==stableJson(core.gameGoldProjection(after))
         ? verifySeasonGold(before,after,day,'series') : undefined;
     if (linkedGold) Object.assign(after,core.gameGoldProjection(projection.state));
-    if (linkedGold) verifySavedSeasonSchedule(before,after,day,true);
+    if (linkedGold) {
+      verifySavedSeasonSchedule(before,after,day,true,journal);
+      const today=after.schedule?.find(row=>gameRowDay(row)===day);
+      const authored=before.schedule?.find(row=>gameRowDay(row)===day);
+      if (today && hasVerifiedForecast(authored,journal)) {
+        delete today.isolatedSeasonForecast;
+        delete today.forecastStatus;
+      }
+    }
     if (inputs.proof) verifyRepairedGoldInputs(before,after,inputs.proof);
     return {after,season:{kind,day,...(gold ? {gold} : {}),...(linkedGold ? newProvisionalYou(before,after,day) : {}),
       ...(inputs.proof ? {gameInputs:inputs.proof} : {})},
@@ -25104,7 +25246,7 @@
       && (!info.photo || validGamePhoto(info.photo) && info.photo.playerId===info.playerId);
   }
 
-  function planGameRosterChange(before,databases,gameChange,verified,scheduleRoster) {
+  function planGameRosterChange(before,databases,gameChange,verified,scheduleRoster,forecastJournal) {
     const {mode,playerId,fields,pid,allowReassign,image,actionId,basis}=gameChange;
     if (!validRosterTransition({mode,playerId}) || stableJson(verified.basis)!==stableJson(basis))
       throw Error('owned_game_roster_revision_conflict');
@@ -25153,19 +25295,30 @@
       after.playerBadges={...after.playerBadges,[playerId]:fields.badges};
     }
     if (rebuild) {
-      if (after.currentSeason || typeof scheduleRoster!=='function') throw Error('owned_game_roster_season_schedule_needs_review');
-      const today=core.todayKey(), date=row=>row?.dateKey || row?.date;
-      const future=scheduleRoster(clone(after)).filter(row=>date(row)>today);
-      after.schedule=[...(after.schedule || []).filter(row=>!date(row) || date(row)<=today),...future];
+      if (after.currentSeason) {
+        if (!forecastJournal || ((mode==='delete' || (player?.active===false)) && Object.values(after.currentSeason.series || {})
+          .some(series=>series.status!=='complete' && [series.playerAId,series.playerBId].includes(playerId))))
+          throw Error('This player is still assigned to an undecided Season series. Review the bracket before changing the roster.');
+        if ((before.schedule || []).some(row=>gameRowDay(row)>=core.todayKey()
+          && row.seasonMatchupControl===true && !hasVerifiedForecast(row,forecastJournal)
+          && (row.matchups || []).some(game=>[game.playerAId,game.playerBId].includes(playerId))
+          && (mode==='delete' || player?.active===false)))
+          throw Error('A saved Season fixture still uses this player. Review the fixture before changing the roster.');
+      } else {
+        if (typeof scheduleRoster!=='function') throw Error('owned_game_roster_schedule_needs_review');
+        const today=core.todayKey(), date=row=>row?.dateKey || row?.date;
+        const future=scheduleRoster(clone(after)).filter(row=>date(row)>today);
+        after.schedule=[...(after.schedule || []).filter(row=>!date(row) || date(row)<=today),...future];
+      }
     }
     if (!validRosterProjection(core.gameRosterProjection(after))) throw Error('owned_game_roster_fields_unverified');
     core.assertRecordedNpcHistoryPreserved(before,after);
     const roster={mode,playerId};
     if (image) {
       const result=planGamePhotoChange(after,databases,{playerId,beforeId:gamePhotoLink(after,playerId).id,image,actionId},true);
-      return {...result,roster:{...roster,photo:result.photo},photo:undefined};
+      return {...result,roster:{...roster,photo:result.photo},photo:undefined,forecastRoster:rebuild && Boolean(after.currentSeason)};
     }
-    return {after,roster};
+    return {after,roster,forecastRoster:rebuild && Boolean(after.currentSeason)};
   }
 
   function validMatchupSettlement(evidence) {
@@ -25182,7 +25335,18 @@
         && evidence.season.seriesId===evidence.ref.seriesId && evidence.season.result?.matchupId===evidence.id
         && evidence.season.result.winnerId===evidence.ref.winnerId && evidence.season.result.dateKey===evidence.day
         && evidence.season.result.playerAScore===evidence.ref.scoreA && evidence.season.result.playerBScore===evidence.ref.scoreB))
+      && (evidence.you===undefined || (typeof evidence.you.source==='string' && Boolean(evidence.you.source)
+        && scoresRecorded(evidence.ref) && Boolean(youSide(evidence.ref)) && evidence.you.score===youScore(evidence.ref)))
       && evidence.ref?.goldOutcome?.settled===true && evidence.ref.id===evidence.id;
+  }
+
+  function youSlateAuthor(journal,game) {
+    return journal.slice(journal.findLastIndex(entry=>entry.intent?.operation==='reset-full-profile')+1).find(({intent})=>{
+      const provisional=intent?.profile?.season?.provisionalYou;
+      return provisional && matchupKey(provisional)===matchupKey(game) && gameRowDay(provisional)===gameRowDay(game)
+        && provisional.playerAId===game.playerAId && provisional.playerBId===game.playerBId
+        && provisional.seasonId===game.seasonId && provisional.seriesId===game.seriesId;
+    })?.intent?.actionId;
   }
 
   function verifyLinkedMatchupSettlement(state,evidence) {
@@ -25230,7 +25394,7 @@
     return latest;
   }
 
-  function planMatchupSettlement(before,{id,expected,scores,at},journal) {
+  function planMatchupSettlement(before,{id,expected,scores,at,correctYou},journal) {
     const gold=global.TaskPointsRetroactiveGoldScoreAdjustments;
     const unverified=()=>Error('matchup_settlement_source_unverified');
     const matches=before?.matchups?.filter(row=>row?.id===id);
@@ -25247,6 +25411,7 @@
     const seasonLinked=Boolean(prior.seasonId || seriesId || prior.seasonSeriesId || prior.tournamentId
       || (prior.matchupType || prior.type)==='tournament');
     const priorSeriesResult=series?.gameResults?.filter(result=>result.matchupId===id);
+    const author=correctYou ? youSlateAuthor(journal,prior) : undefined;
     const verifiableSeries=core.usesIsolatedSeasonWriters() && season?.status==='active' && series?.status==='active'
       && season.id===prior.seasonId && series.id===seriesId && series.roundId===prior.roundId
       && (!prior.seasonSeriesId || prior.seasonSeriesId===seriesId) && !prior.tournamentId
@@ -25265,9 +25430,12 @@
       || (seasonLinked ? !verifiableSeries : Boolean(season)) || attached || conflictingCopy
       || !Array.isArray(scores) || scores.length!==2 || scores.some(score=>!Number.isFinite(score))
       || !Number.isFinite(prior.scoreA) || !Number.isFinite(prior.scoreB)
-      || prior.scoreA!==prior.playerAScore || prior.scoreB!==prior.playerBScore
+      || (prior.scoreA!==prior.playerAScore && !(correctYou && prior.playerAScore===undefined))
+      || (prior.scoreB!==prior.playerBScore && !(correctYou && prior.playerBScore===undefined))
       || (scores[0]===prior.scoreA && scores[1]===prior.scoreB)
-      || (players[0]==='YOU' && scores[0]!==prior.scoreA) || (players[1]==='YOU' && scores[1]!==prior.scoreB)
+      || (correctYou ? !author || !players.includes('YOU')
+        || (players[0]==='YOU' ? scores[1]!==prior.scoreB : scores[0]!==prior.scoreA)
+        : (players[0]==='YOU' && scores[0]!==prior.scoreA) || (players[1]==='YOU' && scores[1]!==prior.scoreB))
       || outcome?.settled!==true || !Number.isSafeInteger(adjustmentRevision) || adjustmentRevision<0
       || (adjustmentRevision>0)!==Boolean(earlier) || (outcome.tie && !earlier)
       || Object.keys(outcome).some(field=>!outcomeFields.includes(field))
@@ -25312,10 +25480,11 @@
         || rows[0].score!==[prior.scoreA,prior.scoreB][index]) throw unverified();
       rows[0].score=scores[index];
       if (Array.isArray(after.opponentDripSchedules)) after.opponentDripSchedules=after.opponentDripSchedules
-        .filter(row=>!(row?.date===day && row.playerId===player));
+        .filter(row=>correctYou || !(row?.date===day && row.playerId===player));
       return [rows[0]];
     });
     [next.scoreA,next.scoreB]=scores;
+    if (correctYou) [next.playerAScore,next.playerBScore]=scores;
     const setResult=row=>{
       if (row.result!==undefined && typeof row.result!=='string') throw unverified();
       row.diff=scores[0]-scores[1];
@@ -25325,8 +25494,17 @@
         : winnerSide===0 ? 'a-win' : 'b-win';
     };
     setResult(next);
+    if (correctYou) for (const row of history) {
+      if ('winnerId' in row) row.winnerId=next.winnerId;
+      if ('loserId' in row) row.loserId=next.loserId;
+    }
     for (const slot of after.schedule || []) for (const copy of slot?.matchups || []) {
-      if (copy.id===id || copy.matchupId===id) setResult(copy);
+      if (copy.id!==id && copy.matchupId!==id) continue;
+      if (correctYou && (scoresRecorded(copy) || Number.isFinite(copy.playerAScore) || Number.isFinite(copy.playerBScore))) {
+        [copy.scoreA,copy.scoreB]=scores;
+        [copy.playerAScore,copy.playerBScore]=scores;
+      }
+      setResult(copy);
     }
     core.synchronizeChangedEditedScores(after,before);
     const proof=gold.reconcileEditedGold(after,before,completionInstant(at));
@@ -25337,12 +25515,13 @@
       Math.round((paid(next.goldOutcome,player)-paid(outcome,player))*10)]).filter(([,units])=>units!==0));
     if (proof.adjustedMatchups!==1 || !adjustments.length || proof.adjustmentEntries!==adjustments.length
       || adjustments.some(row=>row.matchupId!==id || !ids.has(row.playerId) || row.balanceAfter<0
-        || row.balanceAfter!==(wallet.get(row.playerId)+changedGold[row.playerId])/10
+        || row.balanceAfter!==((wallet.get(row.playerId) ?? 0)+changedGold[row.playerId])/10
         || row.meta?.reason!=='retroactive_score_edit')
       || stableJson(Object.fromEntries(adjustments.map(row=>[row.playerId,Math.round(row.amount*10)])))!==stableJson(changedGold)
       || stableJson(after.goldLedger.slice(0,ledger.length))!==stableJson(ledger)) throw unverified();
     core.assertRecordedNpcHistoryPreserved(before,after,{savePath:'matchups-edit-result'});
-    const settlement={id,day,ref:next,history,adjustments,originalPayout};
+    const settlement={id,day,ref:next,history,adjustments,originalPayout,
+      ...(correctYou ? {you:{source:author,score:youScore(next)}} : {})};
     if (seasonLinked) {
       const projected=core.syncCurrentSeasonSeriesFromRecordedResults(after,{nowISO:at,includeCurrentDayResults:false});
       const current=projected.state?.currentSeason, corrected=current?.series?.[seriesId];
@@ -25432,22 +25611,31 @@
         const entries=new Map(gameChange ? before.entries : reset ? [[core.STORAGE_KEY,core.serializeTaskPointsStoredState({tasks:[],completions:[]})],
           [OWNED_TASK_SCORING,fixture.id]] : checkpoint.currentLegacySource);
         const original=gameChange ? core.parseTaskPointsStorageJson(entries.get(core.STORAGE_KEY),null) : null;
+        const linkedSeason=fixture.gameSeasonWriters===true && fixture.goldCollection===true;
         if (correction && [correction.expected?.playerAId,correction.expected?.playerBId].includes('YOU')) {
           const day=correction.expected.dateKey || correction.expected.date;
           const totals=await core.runWithVerifiedTaskScoring(()=>core.youDailyTotalsWithInertia(original));
-          const score=correction.expected.playerAId==='YOU' ? correction.expected.scoreA : correction.expected.scoreB;
+          if (correction.correctYou && !linkedSeason) throw Error('Task-derived matchup correction is not selected.');
+          const side=correction.expected.playerAId==='YOU' ? 0 : 1;
+          const score=correction.correctYou ? correction.scores?.[side] : side===0 ? correction.expected.scoreA : correction.expected.scoreB;
+          if (!Number.isFinite(score)) throw Error('matchup_settlement_you_score_unverified');
           if (!totals || totals[day]!==score) throw Error('matchup_settlement_you_score_unverified');
         }
         const planned=correction ? planMatchupSettlement(original,correction,prior.journal)
           : photo ? planGamePhotoChange(original,before.databases,photo)
           : roster ? planGameRosterChange(original,before.databases,roster,
-            verifySidecarArchive(OWNED_ROSTER,before.gameRoster,fixture,prior,readSidecarRaw(OWNED_ROSTER,entries)),scheduleRoster)
+            verifySidecarArchive(OWNED_ROSTER,before.gameRoster,fixture,prior,readSidecarRaw(OWNED_ROSTER,entries)),
+            scheduleRoster,linkedSeason ? prior.journal : undefined)
             : season ? season.kind==='players' ? await planPlayersSimulation(original,season,prior.journal,scheduleRoster)
               : season.kind==='finalize' ? planSeasonFinalization(original,season,prior.journal)
                 : season.kind==='rollover' ? await planSeasonRollover(original,season,prior.journal)
+                : season.kind==='assign' ? planSeasonSlotAssignment(original,season,prior.journal)
                 : await planSeasonMaintenance(original,season,prior.journal,db)
               : gold ? await planGoldTransition(original,gold,entries.get(core.STORAGE_KEY),prior.journal,repairBackup,db) : null;
         if (planned?.unchanged) return gold ? {unchanged:true,...planned.result} : null;
+        const forecast=linkedSeason && planned && (planned.forecastRoster
+          || ['rollover','series','finalize','assign'].includes(season?.kind))
+          ? await planSeasonForecast(original,planned.after,season?.day ?? core.todayKey(),prior.journal) : undefined;
         if (planned) {
           if (correction && planned.settlement.day>=core.todayKey()) throw Error('matchup_settlement_requires_historical_date');
           entries.set(core.STORAGE_KEY,core.serializeTaskPointsStoredState(planned.after));
@@ -25516,7 +25704,7 @@
           profile:{epoch,shadow,planDigest,...(retiredHandoff ? {retiredHandoff:true} : {}),
             ...(correction ? {settlement:planned.settlement} : {}),...(photo ? {photo:planned.photo} : {}),
             ...(roster ? {roster:planned.roster} : {}),...(season ? {season:planned.season} : {}),
-            ...(gold ? {gold:planned.gold} : {})}});
+            ...(gold ? {gold:planned.gold} : {}),...(forecast ? {forecast} : {})}});
         const tx=db.transaction(sidecarStores(sidecars),'readwrite',{durability:'strict'}),store=tx.objectStore('meta');
         await withOwnedRecords(tx,(current,tasks,mutations,rewards,registered,pending,...values)=>{
           assertNotesDraftsSettled(fixture);
@@ -25538,6 +25726,14 @@
           store.put({...meta,mode:'profile-recovery',profilePlan:actionId});
         },[store.get(FULL_PROFILE_BACKUP+(checkpoint?.checksum ?? '')),store.get(FULL_PROFILE_RECOVERY),
           ...sidecarReads(tx,sidecars)]);
+        const automatic=['slate','series','rollover'].includes(season?.kind) || gold?.kind==='settle';
+        if (automatic && storage.getItem(ROLLBACK_HOLD)===null && stableJson(before.entries)!==stableJson(fullProfileEntries())) {
+          // A deferred legacy writer can finish while the IDB intent commits.
+          // Nothing was applied yet. Withdraw this exact intent under the same
+          // lock so automatic admission can retry with the new source intact.
+          await withdrawUnstartedAutomaticProfile(db,meta,intent,marker);
+          throw new Error('profile_recovery_unstarted_intent_withdrawn');
+        }
         const hold=profileRecoveryHold(intent);
         storage.setItem(ROLLBACK_HOLD,hold);
         if (storage.getItem(ROLLBACK_HOLD)!==hold) throw new Error('profile_recovery_hold_unverified');
@@ -25546,31 +25742,58 @@
     });
   }
 
+  function withdrawUnstartedAutomaticProfile(db,meta,intent,marker) {
+    const tx=db.transaction('meta','readwrite',{durability:'strict'}), store=tx.objectStore('meta');
+    const {actionId}=intent, complete=transactionPromise(tx);
+    const key=fullProfilePlanKey(actionId);
+    const reads=[store.get(OWNED_TASK_META),store.get(key),store.get(FULL_PROFILE_RECOVERY)];
+    let remaining=reads.length, failure;
+    for (const request of reads) request.onsuccess=()=>{
+      if (--remaining) return;
+      const [current,plan,pending]=reads.map(read=>read.result);
+      if (global.localStorage.getItem(ROLLBACK_HOLD)!==null || global.localStorage.getItem(OWNED_TASK_FIXTURE)!==marker
+        || stableJson(current)!==stableJson({...meta,mode:'profile-recovery',profilePlan:actionId})
+        || stableJson(plan?.intent)!==stableJson(intent) || pending?.actionId!==actionId || pending.generation!==meta.generation) {
+        failure=Error('profile_recovery_request_stale');
+        tx.abort();
+        return;
+      }
+      store.put(meta);
+      store.delete(key);
+      store.delete(FULL_PROFILE_RECOVERY);
+    };
+    return complete.catch(error=>{throw failure || error;});
+  }
+
   function startIsolatedFullProfileRecovery(operation, checkpoint) {
     return stageIsolatedFullProfileRecovery(operation,checkpoint);
   }
 
-  function startIsolatedMatchupSettlement(id,expected,scores) {
+  function startIsolatedMatchupSettlement(id,expected,scores,correctYou=false) {
     return stageIsolatedFullProfileRecovery(MATCHUP_SETTLEMENT_CORRECTION,undefined,undefined,
-      {id,expected,scores,at:nowIso(),actionId:global.crypto.randomUUID()});
+      {id,expected,scores,at:nowIso(),actionId:global.crypto.randomUUID(),...(correctYou===true ? {correctYou:true} : {})});
   }
 
   async function stageAutomaticProfileChange(stage) {
-    try {return await stage();}
-    catch (error) {
-      // The planner can race with an ordinary boot-time journal or mirror
-      // update. This error is raised before admission saves an intent.
-      if (error.message!=='profile_recovery_source_changed' || core.isIsolatedProfileWriteBlocked()) throw error;
-      return stage();
+    const retryable=new Set(['profile_recovery_source_changed','profile_recovery_unstarted_intent_withdrawn']);
+    while (true) {
+      try {return await stage();}
+      catch (error) {
+        // Admit again once for each distinct fence. An applied or held plan
+        // always goes through recovery with its original evidence.
+        if (!retryable.delete(error.message) || core.isIsolatedProfileWriteBlocked()) throw error;
+      }
     }
   }
 
   async function runIsolatedSeasonMaintenance(kind,day,detail) {
     if (!seasonMaintenanceRoute(kind)) throw Error('owned_season_writer_not_selected');
+    if (kind==='assign' && day!==core.todayKey()) throw Error('The Season date changed. Reload and review the bracket.');
     const pending=await readIsolatedFullProfileRecovery('season');
     if (pending) return resumeIsolatedFullProfileRecovery(pending,true);
-    const change={kind,day,actionId:global.crypto.randomUUID(),...(['players','finalize','rollover'].includes(kind) ? {at:nowIso()} : {}),
-      ...(kind==='finalize' ? {seasonId:detail?.seasonId,expected:detail?.expected} : {})};
+    const change={kind,day,actionId:global.crypto.randomUUID(),...(['players','finalize','rollover','assign'].includes(kind) ? {at:nowIso()} : {}),
+      ...(kind==='finalize' ? {seasonId:detail?.seasonId,expected:detail?.expected} : {}),
+      ...(kind==='assign' ? {seriesId:detail?.seriesId,slot:detail?.slot,playerId:detail?.playerId,expected:detail?.expected} : {})};
     const stage=()=>stageIsolatedFullProfileRecovery(GAME_SEASON_MAINTENANCE,undefined,undefined,change,kind==='players' ? detail : undefined);
     const id=await (['slate','series','rollover'].includes(kind) ? stageAutomaticProfileChange(stage) : stage());
     return id ? resumeIsolatedFullProfileRecovery(id,true) : {unchanged:true};
@@ -25723,6 +25946,8 @@
           const decode=entries=>core.parseTaskPointsStorageJson(new Map(entries).get(core.STORAGE_KEY),null);
           const verified=planSeasonFinalization(decode(before.entries),{day:proof.day,...proof.finalization,
             expected:evidence.gameChange?.expected},before.authority.journal);
+          if (intent.profile.forecast)
+            verified.after.schedule=replaceSeasonForecastRows(verified.after.schedule,intent.profile.forecast.rows);
           if (fixture.goldCollection!==true || fixture.gameSeasonWriters!==true
             || stableJson(verified.season)!==stableJson(proof) || stableJson(verified.after)!==stableJson(decode(after.entries)))
             throw Error('owned_season_archive_receipt_unverified');
@@ -25732,7 +25957,22 @@
           const decode=entries=>core.parseTaskPointsStorageJson(new Map(entries).get(core.STORAGE_KEY),null);
           if (fixture.goldCollection!==true || fixture.gameSeasonWriters!==true)
             throw Error('Season rollover ownership needs review.');
-          verifySeasonRollover(decode(before.entries),decode(after.entries),proof.day,proof.rollover);
+          verifySeasonRollover(decode(before.entries),decode(after.entries),proof.day,proof.rollover,intent.profile.forecast);
+        }
+        if (intent.profile.forecast) {
+          const decode=entries=>core.parseTaskPointsStorageJson(new Map(entries).get(core.STORAGE_KEY),null);
+          if (fixture.gameSeasonWriters!==true || fixture.goldCollection!==true)
+            throw Error('Future projection ownership needs review.');
+          verifySeasonForecast(decode(before.entries),decode(after.entries),intent.profile.forecast,before.authority.journal);
+        }
+        if (intent.profile.season?.assignment) {
+          const decode=entries=>core.parseTaskPointsStorageJson(new Map(entries).get(core.STORAGE_KEY),null);
+          const proof=intent.profile.season, verified=planSeasonSlotAssignment(decode(before.entries),evidence.gameChange,before.authority.journal);
+          const target=decode(after.entries),forecast=intent.profile.forecast;
+          if (forecast) verified.after.schedule=replaceSeasonForecastRows(verified.after.schedule,forecast.rows);
+          if (fixture.goldCollection!==true || fixture.gameSeasonWriters!==true
+            || stableJson(verified.season)!==stableJson(proof) || stableJson(verified.after)!==stableJson(target))
+            throw Error('Bracket slot readback did not match its verified result.');
         }
         if (intent.profile.gold) {
           const proof=intent.profile.gold;
@@ -25771,6 +26011,9 @@
             || stableJson(previous.matchups.find(row=>row.id===linked.id))!==stableJson(evidence.gameChange.expected)
             || stableJson(target.goldLedger)!==stableJson([...previous.goldLedger,...linked.adjustments]))
             throw Error('matchup_settlement_plan_unverified');
+          if (linked.you && (!evidence.gameChange.correctYou || fixture.gameSeasonWriters!==true || fixture.goldCollection!==true
+            || linked.you.source!==youSlateAuthor(before.authority.journal,evidence.gameChange.expected)))
+            throw Error('Task-derived matchup correction lineage is unverified.');
         }
         const photo=intent.profile.photo ?? intent.profile.roster?.photo;
         if (photo) {
