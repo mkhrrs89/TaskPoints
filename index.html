@@ -8164,19 +8164,19 @@ function getLiveDiffSlotForNow(now = new Date()){
   const end = 24 * 60;
   if (minutes < start || minutes > end) return null;
   if (minutes === end) return '24:00';
-  const slotMinutes = Math.floor((minutes - start) / 30) * 30 + start;
+  const slotMinutes = Math.floor((minutes - start) / 10) * 10 + start;
   const hh = Math.floor(slotMinutes / 60);
   const mm = slotMinutes % 60;
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 }
 
 function liveDiffSlotToIndex(slot){
-  if (slot === '24:00') return 38;
+  if (slot === '24:00') return 114;
   const [hRaw, mRaw] = String(slot || '').split(':');
   const h = Number(hRaw);
   const m = Number(mRaw);
   if (!Number.isFinite(h) || !Number.isFinite(m)) return -1;
-  return Math.round(((h * 60 + m) - 300) / 30);
+  return Math.round(((h * 60 + m) - 300) / 10);
 }
 
 function getTodayVisibleMatchupScores(){
@@ -8191,7 +8191,8 @@ function getTodayVisibleMatchupScores(){
   return {
     youScore: Number.isFinite(youScore) ? youScore : 0,
     opponentScore: Number.isFinite(visibleOpponentScore) ? visibleOpponentScore : 0,
-    opponentId: oppId || null
+    opponentId: oppId || null,
+    opponentFinalScore: Number.isFinite(oppScoreRaw) ? oppScoreRaw : null
   };
 }
 
@@ -8217,6 +8218,43 @@ function cleanupLiveDiffHistory(nextState){
   };
 }
 
+// Graph-only reconstruction. Today's actual completion timestamps and the
+// deterministic opponent drip schedule supply missing ten-minute samples.
+function backfillLiveDiffSlots(dayKey, daySnapshots, scores, now = new Date()) {
+  const core = window.TaskPointsCore;
+  if (!scores.opponentId || scores.opponentFinalScore == null
+      || typeof core?.aggregateCompletionsByDate !== 'function'
+      || typeof core?.deriveTodayWithInertia !== 'function'
+      || typeof ensureOpponentDripSchedule !== 'function') return;
+  if (dayKey !== dateKey(now)) return;
+  const schedule = ensureOpponentDripSchedule(dayKey, scores.opponentId, scores.opponentFinalScore);
+  if (!schedule || !Array.isArray(schedule.events) || !schedule.events.length) return;
+  const dayRows = getDerived().byDay.get(dayKey) || [];
+  const totals = getDerived().agg.dailyTotals;
+  const inertia = core.deriveTodayWithInertia(totals, dayKey, state).inertia;
+  if (!Number.isFinite(inertia)) return;
+  const start = fromKey(dayKey);
+  start.setHours(5, 0, 0, 0);
+  const currentSlot = getLiveDiffSlotForNow(now);
+  if (!currentSlot) return;
+  const lastIndex = liveDiffSlotToIndex(currentSlot);
+  // Keep actual observations; rebuild estimates so edited/backdated logs
+  // can correct the graph rather than permanently freezing an approximation.
+  for (let i = 0; i < lastIndex; i++) {
+    const at = new Date(start);
+    at.setMinutes(at.getMinutes() + i * 10);
+    const slot = getLiveDiffSlotForNow(at);
+    const old = daySnapshots[slot];
+    if (old && old.reconstructed !== true) continue;
+    const entries = dayRows.filter(row => Date.parse(row.completedAtISO) <= at.getTime());
+    const subtotal = core.aggregateCompletionsByDate(entries, state).dailyTotals[dayKey] || 0;
+    const youScore = Number((subtotal + inertia).toFixed(2));
+    const opponentScore = accruedOpponentPoints(schedule, at);
+    daySnapshots[slot] = { slot, loggedAtISO: at.toISOString(), youScore, opponentScore,
+      diff: Number((youScore - opponentScore).toFixed(2)), reconstructed: true };
+  }
+}
+
 function captureLiveDiffPoint(){
   const dayKey = getCurrentTaskPointsDayKey();
   const slot = getLiveDiffSlotForNow();
@@ -8238,6 +8276,7 @@ function captureLiveDiffPoint(){
   const diff = Number((scores.youScore - scores.opponentScore).toFixed(2));
   const snapshots = latest.liveDiffSnapshots && typeof latest.liveDiffSnapshots === 'object' ? { ...latest.liveDiffSnapshots } : {};
   const daySnapshots = snapshots[dayKey] && typeof snapshots[dayKey] === 'object' ? { ...snapshots[dayKey] } : {};
+  if (typeof backfillLiveDiffSlots === 'function') backfillLiveDiffSlots(dayKey, daySnapshots, scores);
   const point = { slot, loggedAtISO: new Date().toISOString(), youScore: scores.youScore, opponentScore: scores.opponentScore, diff };
   daySnapshots[slot] = point;
   snapshots[dayKey] = daySnapshots;
@@ -8315,7 +8354,7 @@ function drawLiveDiffGraph(){
   const plotW = width - paddingX * 2;
   const plotH = height - paddingTop - paddingBottom;
   const zeroY = paddingTop + plotH / 2;
-  const toX = (slotIndex) => paddingX + (plotW * slotIndex / 38);
+  const toX = (slotIndex) => paddingX + (plotW * slotIndex / 114);
   const toY = (diff) => zeroY - (diff / maxAbs) * (plotH / 2);
   const points = pointsRaw.map((p) => ({ ...p, x: toX(p.i), y: toY(p.diff) }));
   const teal = normalizeHexColor(state?.youPrimaryColor) || '#1a383b';
@@ -8402,7 +8441,15 @@ function bindHomeGraphInteractions() {
   if (!liveDiffCaptureIntervalId) {
     liveDiffCaptureIntervalId = window.setInterval(() => {
       captureLiveDiffPoint();
-    }, 5 * 60 * 1000);
+    }, 2 * 60 * 1000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        const run = () => captureLiveDiffPoint();
+        if (window.TaskPointsHomeIdleQueue?.enqueue) {
+          window.TaskPointsHomeIdleQueue.enqueue('home-live-diff-resume', run, { delayMs: 3000 });
+        } else window.setTimeout(run, 3000);
+      }
+    });
   }
 }
 
