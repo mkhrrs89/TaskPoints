@@ -12469,7 +12469,9 @@ function renderHomeWorkHours() {
     const missedPay = typeof calculateHomeMissedTakeHome === 'function'
       ? calculateHomeMissedTakeHome(summary.loggedWeekdayHours, summary.loggedWeekdays, payState?.hourlyWage, payState?.takeHomeTaxPercent)
       : null;
-    missedEl.textContent = missedPay === null ? '—' : missedPay.toLocaleString('en-US', {
+    const hasShortfall = missedPay !== null && missedPay > 0;
+    missedEl.style.color = hasShortfall ? '#f87171' : '';
+    missedEl.textContent = missedPay === null ? '—' : (hasShortfall ? -missedPay : missedPay).toLocaleString('en-US', {
       style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2
     });
     missedEl.setAttribute('aria-label', missedPay === null
