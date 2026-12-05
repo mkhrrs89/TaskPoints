@@ -11895,6 +11895,24 @@ state.flexActions.push({
   renderStats();
 }
 
+// Coalesce Flex score/stat refreshes across a burst of taps. The actual
+// mutations are already durable before the row is painted.
+let flexDependentRefreshTimer = null;
+function scheduleFlexDependentRefresh() {
+  if (flexDependentRefreshTimer !== null) clearTimeout(flexDependentRefreshTimer);
+  const run = () => {
+    flexDependentRefreshTimer = null;
+    const status = window.TaskPointsCore?.getStorageMaintenanceIdleStatus?.();
+    if (status && (status.activeEditor || Number(status.lastInteractionAgoMs || 0) < 2200)) {
+      flexDependentRefreshTimer = setTimeout(run, 500);
+      return;
+    }
+    renderAll({ preferCurrentTaskState: true });
+    try { window.TaskPointsPerf?.mark?.('flex.coalescedRefresh'); } catch (_) {}
+  };
+  flexDependentRefreshTimer = setTimeout(run, 2200);
+}
+
 function logFlexCompletion(id){
   if(!Array.isArray(state.flexActions)) state.flexActions = [];
   const f = state.flexActions.find(x=>x.id===id);
@@ -11916,7 +11934,7 @@ function logFlexCompletion(id){
   lastFlexCompletion = { id, at: Date.now() };
   save();
   renderFlexActions();
-  scheduleRender(renderAll);
+  scheduleFlexDependentRefresh();
 }
 
 function undoFlexCompletion(id) {
@@ -11942,8 +11960,9 @@ function undoFlexCompletion(id) {
     markCompletionsDirty();
     lastFlexCompletion = null;
     __tpQueueTodayScoreDeltaToast();
-    renderFlexActions();
-    scheduleRender(renderAll);
+    const fast = window.TaskPointsFlexActionFastPath;
+    if (!fast?.removeInstantDot?.(id)) renderFlexActions();
+    scheduleFlexDependentRefresh();
   } catch (error) {
     console.warn('Flex undo failed', error);
     alert(error?.message || 'Could not remove the Flex action.');
@@ -16231,13 +16250,14 @@ const featuredTitle = featured.title || 'Featured matchup';
 }
 
 /* ---------- RENDER/WIRE ---------- */
-function renderAll() {
+function renderAll(options = {}) {
   return tpPerfTime('renderAll', () => {
     const perfLabel = window.TP_DEBUG_PERF ? 'renderAll' : null;
     if (perfLabel) console.time(perfLabel);
     try {
 try { tpPerfTime('renderStats (call)', () => renderStats()); } catch (e) { console.error('renderStats error:', e); }
-try { tpPerfTime('renderTasks', () => renderTasks()); } catch (e) { console.error('renderTasks error:', e); }
+try { tpPerfTime('renderTasks', () => options?.preferCurrentTaskState
+  ? renderTasks(getTaskCardLayoutStateInput()) : renderTasks()); } catch (e) { console.error('renderTasks error:', e); }
 try { tpPerfTime('renderHomeWorkHours', () => renderHomeWorkHours()); } catch (e) { console.error('renderHomeWorkHours error:', e); }
 try { tpPerfTime('renderReminders', () => renderReminders()); } catch (e) { console.error('renderReminders error:', e); }
 try { tpPerfTime('renderHomeStreakBonusSidecar', () => renderHomeStreakBonusSidecar()); } catch (e) { console.error('renderHomeStreakBonusSidecar error:', e); }

@@ -17,7 +17,7 @@ function harness({pending=false, malformed=false, journalFails=false}={}) {
     flushPendingFlexCompletions(){flushes++;throw Error('unexpected synchronous flush');},
     journalTaskMutation({completionDeleteId}){if(journalFails)throw Error('locked');deleted.push(completionDeleteId);}
   },TaskPointsFlexActionFastPath:{readJournalRecord:()=>({entries:pending?[{}]:[],malformed})}};
-  const undo=new Function('state','window','dateKey','flexViewDateKey','markCompletionsDirty','__tpQueueTodayScoreDeltaToast','renderFlexActions','scheduleRender','renderAll','alert','console','let lastFlexCompletion=null;'+source+';return undoFlexCompletion;')(state,window,x=>x,()=>day,()=>dirty++,()=>{},()=>renders++,()=>{},()=>{},()=>alerts++,{warn(){}});
+  const undo=new Function('state','window','dateKey','flexViewDateKey','markCompletionsDirty','__tpQueueTodayScoreDeltaToast','renderFlexActions','scheduleFlexDependentRefresh','renderAll','alert','console','let lastFlexCompletion=null;'+source+';return undoFlexCompletion;')(state,window,x=>x,()=>day,()=>dirty++,()=>{},()=>renders++,()=>{},()=>{},()=>alerts++,{warn(){}});
   return {state,undo,deleted,setDay:x=>day=x,stats:()=>({dirty,renders,alerts,flushes})};
 }
 test('undo removes one matching instance on the selected day only',()=>{

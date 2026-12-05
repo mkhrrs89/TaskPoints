@@ -470,6 +470,12 @@
   }
 
   function requestFullRender() {
+    // Home owns a burst-coalesced reconciliation; never queue a second
+    // immediate full render while Flex buttons are being tapped.
+    if (typeof global.scheduleFlexDependentRefresh === 'function') {
+      global.scheduleFlexDependentRefresh();
+      return;
+    }
     if (typeof originalRenderAll !== 'function') return;
     if (typeof global.scheduleRender === 'function') global.scheduleRender(originalRenderAll);
     else if (typeof global.requestAnimationFrame === 'function') global.requestAnimationFrame(() => originalRenderAll());
@@ -683,6 +689,26 @@
     return true;
   }
 
+  function removeInstantDot(id) {
+    const row = findFlexRow(id);
+    const dots = row?.querySelector?.('.flex-action-usage')?.querySelector?.('.flex-action-dots');
+    const uses = dots?.querySelectorAll?.('.flex-action-dot');
+    if (!uses?.length) return false;
+    const last = uses[uses.length - 1];
+    if (typeof last.remove !== 'function') return false;
+    last.remove();
+    const count = uses.length - 1;
+    const undo = row.querySelector?.('[data-act="flex-undo"]');
+    if (undo) undo.disabled = count === 0;
+    if (!count) dots.remove?.();
+    else {
+      const label = typeof global.isViewingFlexYesterday === 'function' && global.isViewingFlexYesterday()
+        ? 'yesterday' : 'today';
+      dots.setAttribute?.('aria-label', `${count} time${count === 1 ? '' : 's'} used ${label}`);
+    }
+    return true;
+  }
+
   function applyFlexHeaderPresentation() {
     const doc = global.document;
     const dayButton = doc?.getElementById?.('flexDayToggleBtn');
@@ -791,7 +817,9 @@
         fullRenderRequested = true;
       };
       const instantFlexRender = function instantFlexRender() {
-        fullRenderRequested = true;
+        // Modern Home schedules its own debounced score refresh.
+        if (typeof global.scheduleFlexDependentRefresh !== 'function') fullRenderRequested = true;
+        else pendingRenderSatisfied = true;
         if (!showInstantDot(id)) return originalRenderFlexActions.call(this);
         return undefined;
       };
@@ -947,6 +975,7 @@
     writeOrderJournal,
     captureRenderedFlexOrder,
     showInstantDot,
+    removeInstantDot,
     applyFlexHeaderPresentation,
     getRetryStatus: () => ({ retryAttempt, retryPaused, retryScheduled: Boolean(retryTimer) }),
     getQuietCompactionStatus: () => ({
