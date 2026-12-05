@@ -59,8 +59,10 @@ test('expensive stats remain available as a delayed canonical reconciliation and
 test('normal task creation remains targeted and does not use renderAll', () => {
   const block = functionBlock(indexSource, 'addTask', '\n\n\nfunction setDueToday');
   assert.match(block, /state\.tasks\.unshift\s*\(/);
+  assert.match(block, /core\.journalTaskMutation\(\{ task \}\)/);
   assert.match(block, /\bsave\s*\(\s*\)/);
-  assert.match(block, /renderTasks\s*\(\s*\)/);
+  assert.match(block, /renderTasks\(getTaskCardLayoutStateInput\(\)\)/);
+  assert.ok(block.indexOf('closeAddTaskModal();') < block.indexOf('const repaint'));
   assert.doesNotMatch(block, /renderAll/);
 });
 

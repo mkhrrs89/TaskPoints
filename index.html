@@ -14540,13 +14540,41 @@ const task = {
 };
 
 
-  state.tasks.unshift(task);
+  const core = window.TaskPointsCore;
+  const revisionBefore = readHomeStateRevision();
+  const wasCurrent = Boolean(revisionBefore && revisionBefore === loadedStateRevision);
+  if (typeof core?.journalTaskMutation === 'function') {
+    // Journal the new task before changing the UI. No full snapshot needed.
+    try {
+      core.journalTaskMutation({ task });
+    } catch (error) {
+      console.warn('New task could not be journaled; form retained.', error);
+      alert('Could not save the task safely. Your entries are still here. Please try again.');
+      return;
+    }
+    state.tasks.unshift(task);
+    if (wasCurrent) markHomeStateRevisionCurrent();
+    try { window.TaskPointsPerf?.mark?.('taskCreate.directJournal', { taskId: task.id }); } catch (_) {}
+  } else {
+    // Compatibility path for environments without the journal.
+    state.tasks.unshift(task);
+    if (!save()) {
+      state.tasks = state.tasks.filter(item => item.id !== task.id);
+      alert('Could not confirm the task was saved. Your entries are still here.');
+      return;
+    }
+  }
 
-  save();
   clearForm();
-  renderTasks();
-
   closeAddTaskModal();
+  // Let iOS paint the closed modal before rebuilding the task list.
+  // At repaint time use the current state, not a captured stale snapshot.
+  const repaint = () => renderTasks(getTaskCardLayoutStateInput());
+  if (typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(() => window.requestAnimationFrame(repaint));
+  } else {
+    setTimeout(repaint, 0);
+  }
 }
 
 

@@ -152,7 +152,11 @@
     const saved = writeRecord(record);
     mutationGeneration += 1;
     try { core.noteStorageUserInteraction?.(); } catch (_) {}
-    scheduleCompaction('mutation');
+    try { scheduleCompaction('mutation'); }
+    catch (error) {
+      // Already durable; never invite a duplicate retry because scheduling failed.
+      console.warn('Task mutation saved; idle compaction was not scheduled.', error);
+    }
     return saved;
   }
 
@@ -577,12 +581,17 @@
     if (current.malformed || isEmpty(current.record)) return false;
     compactionScheduled = true;
     const scheduledGeneration = mutationGeneration;
-    global.setTimeout?.(() => {
-      runWhenQuiet(reason, scheduledGeneration)
-        .then((ok) => { if (!ok && !isEmpty(readRecord().record)) scheduleRetry(); })
-        .catch(() => scheduleRetry())
-        .finally(() => { compactionScheduled = false; });
-    }, 0);
+    try {
+      global.setTimeout?.(() => {
+        runWhenQuiet(reason, scheduledGeneration)
+          .then((ok) => { if (!ok && !isEmpty(readRecord().record)) scheduleRetry(); })
+          .catch(() => scheduleRetry())
+          .finally(() => { compactionScheduled = false; });
+      }, 0);
+    } catch (error) {
+      compactionScheduled = false;
+      throw error;
+    }
     return true;
   }
 
