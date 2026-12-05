@@ -169,3 +169,10 @@ test('Gold Ledger is a permanent, nonduplicating Game dropdown shortcut on mobil
     'shared dropdown setup must avoid a duplicate if the Gold runtime already inserted the link');
   assert.match(toolbar, /ensureGoldLedgerGameMenuLink\(menu\)/);
 });
+
+
+test('Expanded mobile toolbar gives its bottom row a small vertical gap without changing the collapsed row', () => {
+  assert.match(styles, /\.mobile-bottom-nav-shell\.is-expanded\s+\.mobile-bottom-nav-secondary\s*\{\s*row-gap:\s*8px;\s*\}/);
+  const primaryRule = styles.match(/\.mobile-bottom-nav\s*\{([^}]+)\}/)?.[1] || '';
+  assert.doesNotMatch(primaryRule, /row-gap/);
+});

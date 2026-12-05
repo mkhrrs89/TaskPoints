@@ -2326,6 +2326,11 @@ header,
   width: 100%;
 }
 
+/* Match the spacing between the primary and secondary toolbar rows. */
+.mobile-bottom-nav-shell.is-expanded .mobile-bottom-nav-secondary{
+  row-gap: 8px;
+}
+
 .mobile-bottom-nav-secondary > * + *{
   border-left: 1px solid rgba(15,23,42,0.7);
 }
