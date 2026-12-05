@@ -85,12 +85,38 @@ test('Fractional hours, withholding boundaries and invalid rates',()=>{
   }
 });
 
+// Exercise the production Home loader, not an artificially populated UI state.
+function loadSavedHomeState(saved) {
+  return new Function('getCachedStorageState','loadProjectsFromStorage',
+    'normalizeHexColor','normalizeHabitTagColors','window','console',
+    extract('load')+'\nreturn load();')(
+      ()=>saved, ()=>[], ()=>null, ()=>({}), {},
+      {error(error){throw Error('Home load failed: '+error);}}
+    );
+}
+
+test('Home boot preserves both saved pay settings, explicit zero, clear and absent keys',()=>{
+  const saved={tasks:[],completions:[],habits:[],hourlyWage:32.70,takeHomeTaxPercent:22.5};
+  const loaded=loadSavedHomeState(saved);
+  assert.equal(loaded.hourlyWage,32.70);
+  assert.equal(loaded.takeHomeTaxPercent,22.5);
+  const zero=loadSavedHomeState({...saved,hourlyWage:0,takeHomeTaxPercent:0});
+  assert.equal(zero.hourlyWage,0);
+  assert.equal(zero.takeHomeTaxPercent,0);
+  const cleared=loadSavedHomeState({...saved,hourlyWage:null,takeHomeTaxPercent:null});
+  assert.equal(cleared.hourlyWage,null);
+  assert.equal(cleared.takeHomeTaxPercent,null);
+  const legacy=loadSavedHomeState({tasks:[],completions:[],habits:[]});
+  assert.equal(Object.hasOwn(legacy,'hourlyWage'),false);
+  assert.equal(Object.hasOwn(legacy,'takeHomeTaxPercent'),false);
+});
+
 test('Live display updates for changed logged hours and pay settings without any writes',()=>{
   class FixedDate extends Date {
     constructor(...args){super(...(args.length?args:[new Date('2026-11-28T12:00:00')]));}
   }
   const entries=[entry('2026-11-27',7)];
-  const state={hourlyWage:30,takeHomeTaxPercent:20};
+  const state=loadSavedHomeState({tasks:[],completions:entries,habits:[],hourlyWage:30,takeHomeTaxPercent:20});
   const nodes=new Map(['homeWorkHoursLogged','homeWorkMissedTakeHome','homeWorkHoursRemaining',
     'homeWorkHoursProgress','homeWorkHoursProgressTrack','homeWorkHoursWeek',
     'homeWorkHoursAverage','homeWorkHoursStatus'].map(id=>[id,{
@@ -207,4 +233,20 @@ test('Overtime offsets missed hours; new week resets the amount',()=>{
   const next=weekly(rows,'2026-11-30');
   assert.equal(next.loggedWeekdays,0);
   assert.equal(context.missed(next.loggedWeekdayHours,next.loggedWeekdays,25,20),0);
+});
+
+
+test('Home boot with 39.84 hours and saved settings displays the red negative shortfall',()=>{
+  const entries=[entry('2026-11-30',8),entry('2026-12-01',8),entry('2026-12-02',8),entry('2026-12-03',8),entry('2026-12-04',7.84)];
+  const state=loadSavedHomeState({tasks:[],habits:[],completions:entries,hourlyWage:30,takeHomeTaxPercent:25});
+  class FixedDate extends Date {
+    constructor(...args){super(...(args.length?args:[new Date('2026-12-04T20:25:00')]));}
+  }
+  const nodes=new Map(['homeWorkHoursLogged','homeWorkMissedTakeHome','homeWorkHoursRemaining','homeWorkHoursProgress','homeWorkHoursProgressTrack','homeWorkHoursWeek','homeWorkHoursAverage','homeWorkHoursStatus'].map(id=>[id,{textContent:'',style:{},setAttribute(){}}]));
+  const render=new Function('Date','document','$','getDerived','state','calculateHomeWeeklyWorkHours','calculateHomeMissedTakeHome','formatHomeWorkHours',extract('renderHomeWorkHours')+'\nreturn renderHomeWorkHours;')(FixedDate,{documentElement:{classList:{toggle(){}}}},id=>nodes.get(id),()=>({workEntries:state.completions}),state,context.weekly,context.missed,v=>String(Number(v.toFixed(2))));
+  render();
+  assert.equal(nodes.get('homeWorkHoursLogged').textContent,'39.84');
+  assert.equal(nodes.get('homeWorkHoursRemaining').textContent,'0.16');
+  assert.equal(nodes.get('homeWorkMissedTakeHome').textContent,'-$3.60');
+  assert.equal(nodes.get('homeWorkMissedTakeHome').style.color,'#f87171');
 });

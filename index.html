@@ -3601,6 +3601,10 @@ function load() {
     const storedProjects = loadProjectsFromStorage();
 
     return {
+      // Home's explicit boot projection must retain saved pay settings.
+      // Preserve absent fields as absent, and preserve explicit zero/null values.
+      ...(Object.prototype.hasOwnProperty.call(p, 'hourlyWage') ? { hourlyWage: p.hourlyWage } : {}),
+      ...(Object.prototype.hasOwnProperty.call(p, 'takeHomeTaxPercent') ? { takeHomeTaxPercent: p.takeHomeTaxPercent } : {}),
       tasks:        Array.isArray(p.tasks)        ? p.tasks        : [],
       reminders:    Array.isArray(p.reminders)    ? p.reminders    : [],
       completions:  Array.isArray(p.completions)  ? p.completions  : [],
