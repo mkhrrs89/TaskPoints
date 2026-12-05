@@ -7108,6 +7108,12 @@ setHomeScoreboardGradientColors(youPlayerColors, opponent || {});
   } else {
     diffValueEl.classList.add('diff-neutral');
   }
+  // Repaint the live endpoint with the exact scores already shown above.
+  // No history write or full-state save is needed for this visual update.
+  if (typeof drawLiveDiffGraph === 'function') {
+    drawLiveDiffGraph({ dayKey: todayKeyStr, youScore: safeYourScore,
+      opponentScore: visibleOppScore, opponentId: oppId });
+  }
 }
 
 function getMatchupDateKeyForStats(matchup){
@@ -8169,17 +8175,22 @@ function liveDiffSlotToIndex(slot){
 
 function getTodayVisibleMatchupScores(){
   const todayKey = getGameDayKey(new Date());
-  const matchup = (Array.isArray(state.matchups) ? state.matchups : []).find(m => m && getMatchupDateKeyLocal(m) === todayKey && (m.playerAId === 'YOU' || m.playerBId === 'YOU'));
+  // Use the same prioritized matchup and inertia-inclusive live total as Home.
+  const matchup = window.TaskPointsCore?.chooseUserMatchupForDate
+    ? TaskPointsCore.chooseUserMatchupForDate(state, todayKey, 'YOU')
+    : chooseHomeUserMatchupForDate(state.matchups, todayKey);
   if (!matchup) return null;
   const youAreA = matchup.playerAId === 'YOU';
   const oppId = youAreA ? matchup.playerBId : matchup.playerAId;
-  const youScore = Number(youAreA ? matchup.scoreA : matchup.scoreB);
+  const liveScore = deriveTodayWithInertia(getDerived().agg.dailyTotals, todayKey).todayPoints;
+  const youScore = Number.isFinite(liveScore) ? liveScore : Number(youAreA ? matchup.scoreA : matchup.scoreB);
   const oppScoreRaw = Number(youAreA ? matchup.scoreB : matchup.scoreA);
   const visibleOpponentScore = oppId ? visibleOpponentScoreForMatchup(todayKey, oppId, Number.isFinite(oppScoreRaw) ? oppScoreRaw : 0) : oppScoreRaw;
   return {
     youScore: Number.isFinite(youScore) ? youScore : 0,
     opponentScore: Number.isFinite(visibleOpponentScore) ? visibleOpponentScore : 0,
     opponentId: oppId || null,
+    dayKey: todayKey,
     opponentFinalScore: Number.isFinite(oppScoreRaw) ? oppScoreRaw : null
   };
 }
@@ -8292,8 +8303,7 @@ function scheduleInitialHomeLiveDiffCapture() {
   }
 }
 
-function getTodayOpponentPrimaryColor(){
-  const scores = getTodayVisibleMatchupScores();
+function getTodayOpponentPrimaryColor(scores = getTodayVisibleMatchupScores()){
   const opponent = scores?.opponentId ? getPlayerById(scores.opponentId) : null;
   return normalizeHexColor(opponent?.primaryColor || opponent?.colorPrimary || opponent?.mainColor || opponent?.colors?.primary || opponent?.colors?.[0]) || '#f97316';
 }
@@ -8308,7 +8318,16 @@ function hexToRgba(hex, alpha){
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-function drawLiveDiffGraph(){
+// Render-only live observation: replace this slot in a temporary copy of the
+// graph rows. Persisted history and stale-revision save guards stay untouched.
+function getLiveDiffDisplayRows(rows, dayKey, slot, scores) {
+  if (!slot || !scores || scores.dayKey !== dayKey
+    || !Number.isFinite(scores.youScore) || !Number.isFinite(scores.opponentScore)) return rows;
+  const diff = Number((scores.youScore - scores.opponentScore).toFixed(2));
+  return [...rows.filter(row => row?.slot !== slot), { slot, diff }];
+}
+
+function drawLiveDiffGraph(liveScores){
   const canvas = $('liveDiffGraphCanvas');
   const hint = $('liveDiffEmptyState');
   if (!canvas || !canvas.getContext) return;
@@ -8329,7 +8348,9 @@ function drawLiveDiffGraph(){
   const rows = daySnapshots
     ? Object.values(daySnapshots)
     : (Array.isArray(state?.liveDiffHistory?.[todayKey]) ? state.liveDiffHistory[todayKey] : []);
-  const pointsRaw = rows.map((row) => ({ i: liveDiffSlotToIndex(row.slot), diff: Number(row.diff) })).filter((row) => row.i >= 0 && Number.isFinite(row.diff)).sort((a, b) => a.i - b.i);
+  const scores = liveScores === undefined ? getTodayVisibleMatchupScores() : liveScores;
+  const displayRows = getLiveDiffDisplayRows(rows, todayKey, getLiveDiffSlotForNow(), scores);
+  const pointsRaw = displayRows.filter(Boolean).map((row) => ({ i: liveDiffSlotToIndex(row.slot), diff: Number(row.diff) })).filter((row) => row.i >= 0 && Number.isFinite(row.diff)).sort((a, b) => a.i - b.i);
   if (!pointsRaw.length) {
     if (hint) hint.classList.remove('hidden');
     return;
@@ -8346,7 +8367,7 @@ function drawLiveDiffGraph(){
   const toY = (diff) => zeroY - (diff / maxAbs) * (plotH / 2);
   const points = pointsRaw.map((p) => ({ ...p, x: toX(p.i), y: toY(p.diff) }));
   const teal = normalizeHexColor(state?.youPrimaryColor) || '#1a383b';
-  const opp = getTodayOpponentPrimaryColor();
+  const opp = getTodayOpponentPrimaryColor(scores);
   ctx.setLineDash([4, 4]);
   ctx.strokeStyle = 'rgba(255,255,255,.32)';
   ctx.beginPath(); ctx.moveTo(paddingX, zeroY); ctx.lineTo(width - paddingX, zeroY); ctx.stroke();
@@ -8363,6 +8384,12 @@ function drawLiveDiffGraph(){
       ctx.beginPath(); ctx.moveTo(p1.x, zeroY); ctx.lineTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.lineTo(p2.x, zeroY); ctx.closePath(); ctx.fill();
       ctx.strokeStyle = lineColor; ctx.lineWidth = 1.8; ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
     });
+  }
+  // A current endpoint is visible even with a single observation.
+  if (points.length && displayRows !== rows) {
+    const last = points[points.length - 1];
+    ctx.fillStyle = last.diff >= 0 ? teal : opp;
+    ctx.beginPath(); ctx.arc(last.x, last.y, 2.5, 0, Math.PI * 2); ctx.fill();
   }
 }
 
