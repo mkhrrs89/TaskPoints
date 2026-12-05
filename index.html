@@ -1197,7 +1197,17 @@ Nothing visible on the page is built here. === -->
   <div id="homeGraphWidget" class="homeGraphWidget">
     <div id="homeGraphViewport" class="homeGraphViewport" aria-label="Home graph stack">
       <div class="homeGraphTrack">
-        <div class="homeGraphPanel" data-graph-panel="0">
+        <div
+          id="liveDiffGraphSlide"
+          class="homeGraphPanel text-left"
+          data-graph-panel="0"
+          aria-label="Live Diff graph."
+        >
+          <div class="homeGraphTitle">Live Diff</div>
+          <canvas id="liveDiffGraphCanvas" class="w-full h-24"></canvas>
+          <span id="liveDiffEmptyState" class="homeGraphHint hidden">No Live Diff points yet</span>
+        </div>
+        <div class="homeGraphPanel" data-graph-panel="1">
           <div class="homeGraphTitle">Score Trend</div>
           <canvas id="dailyTrend" class="w-full h-24"></canvas>
         </div>
@@ -1205,7 +1215,7 @@ Nothing visible on the page is built here. === -->
           id="weightGraphPanel"
           type="button"
           class="homeGraphPanel text-left"
-          data-graph-panel="1"
+          data-graph-panel="2"
           aria-label="Weight graph. Tap to log weight."
         >
           <div class="homeGraphTitle">Weight</div>
@@ -1216,23 +1226,13 @@ Nothing visible on the page is built here. === -->
           id="vo2MaxGraphPanel"
           type="button"
           class="homeGraphPanel text-left"
-          data-graph-panel="2"
+          data-graph-panel="3"
           aria-label="VO2 Max graph. Tap to log VO2 Max."
         >
           <div class="homeGraphTitle">VO2 Max</div>
           <canvas id="vo2MaxTrend" class="w-full h-24"></canvas>
           <span id="vo2MaxGraphHint" class="homeGraphHint hidden">Tap to log VO2 Max</span>
         </button>
-        <div
-          id="liveDiffGraphSlide"
-          class="homeGraphPanel text-left"
-          data-graph-panel="3"
-          aria-label="Live Diff graph."
-        >
-          <div class="homeGraphTitle">Live Diff</div>
-          <canvas id="liveDiffGraphCanvas" class="w-full h-24"></canvas>
-          <span id="liveDiffEmptyState" class="homeGraphHint hidden">No Live Diff points yet</span>
-        </div>
       </div>
     </div>
 <div id="homeGraphDots" class="homeGraphDots" aria-hidden="true">
@@ -8386,10 +8386,10 @@ function bindHomeGraphInteractions() {
       homeGraphScrollRaf = null;
       const width = viewport.clientWidth || 1;
       const nextIndex = Math.round(viewport.scrollLeft / width);
-      const enteredLiveDiffPanel = nextIndex === 3 && homeGraphPanelIndex !== 3;
+      const enteredLiveDiffPanel = nextIndex === 0 && homeGraphPanelIndex !== 0;
       updateHomeGraphDots(nextIndex);
-      // A single swipe can emit many scroll frames while panel 3 is visible.
-      // Capture on entry, not every frame: the five-minute timer and initial
+      // A single swipe can emit many scroll frames while Live Diff is visible.
+      // Capture on entry, not every frame: the two-minute timer and initial
       // capture still provide the regular live-differential history samples.
       if (enteredLiveDiffPanel) {
         captureLiveDiffPoint();
