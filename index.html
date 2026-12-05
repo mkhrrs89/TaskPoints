@@ -1233,21 +1233,10 @@ Nothing visible on the page is built here. === -->
           <canvas id="liveDiffGraphCanvas" class="w-full h-24"></canvas>
           <span id="liveDiffEmptyState" class="homeGraphHint hidden">No Live Diff points yet</span>
         </div>
-        <div
-  id="caloriesGraphPanel"
-  class="homeGraphPanel text-left"
-  data-graph-panel="4"
-  aria-label="Calories history graph."
->
-  <div class="homeGraphTitle">Calories</div>
-  <canvas id="caloriesTrend" class="w-full h-24"></canvas>
-  <span id="caloriesGraphHint" class="homeGraphHint hidden">No calorie entries yet</span>
-</div>
       </div>
     </div>
 <div id="homeGraphDots" class="homeGraphDots" aria-hidden="true">
   <span class="homeGraphDot is-active"></span>
-  <span class="homeGraphDot"></span>
   <span class="homeGraphDot"></span>
   <span class="homeGraphDot"></span>
   <span class="homeGraphDot"></span>
@@ -6180,11 +6169,6 @@ tpPerfTime(
 tpPerfTime(
   'renderStats: drawVo2MaxTrend',
   () => drawVo2MaxTrend(getVo2MaxHistorySorted())
-);
-
-tpPerfTime(
-  'renderStats: drawCaloriesTrend',
-  () => drawCaloriesTrend(getCaloriesHistorySorted())
 );
 
 state = cleanupLiveDiffHistory(state);
