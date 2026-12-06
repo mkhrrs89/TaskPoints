@@ -7061,6 +7061,7 @@ const updateTodayScoreIsland = (value) => {
     setHomeScoreboardGradientColors(youPlayerColors, {});
     setOpponentScoreboardMeta(null);
     if (h2hEl) h2hEl.textContent = 'H2H: —';
+    if (typeof drawLiveDiffGraph === 'function') drawLiveDiffGraph(null);
     return;
   }
 
@@ -8198,7 +8199,8 @@ function getTodayVisibleMatchupScores(){
 function cleanupLiveDiffHistory(nextState){
   const snapshots = nextState.liveDiffSnapshots && typeof nextState.liveDiffSnapshots === 'object' ? nextState.liveDiffSnapshots : {};
   const history = nextState.liveDiffHistory && typeof nextState.liveDiffHistory === 'object' ? nextState.liveDiffHistory : {};
-  const currentDayKey = getCurrentTaskPointsDayKey();
+  // Live Diff follows the calendar-day matchup, not the 5am habit day.
+  const currentDayKey = getGameDayKey();
   const prior = fromKey(currentDayKey);
   prior.setDate(prior.getDate() - 1);
   const yesterdayKey = dateKey(prior);
@@ -8255,9 +8257,15 @@ function backfillLiveDiffSlots(dayKey, daySnapshots, scores, now = new Date()) {
 }
 
 function captureLiveDiffPoint(){
-  const dayKey = getCurrentTaskPointsDayKey();
-  const slot = getLiveDiffSlotForNow();
-  if (!slot) return;
+  const now = new Date();
+  const dayKey = getGameDayKey(now);
+  const slot = getLiveDiffSlotForNow(now);
+  if (!slot) {
+    // Midnight through 04:59: clear the previous game's canvas even if
+    // the page was left open overnight. No graph data is written.
+    drawLiveDiffGraph(null);
+    return;
+  }
   // Never reload an older cached snapshot over the current in-memory state:
   // habit taps are journaled immediately and only compacted after an idle
   // delay, and other SCWM changes may also be newer than the last cache read.
@@ -8271,12 +8279,13 @@ function captureLiveDiffPoint(){
     return;
   }
   const scores = getTodayVisibleMatchupScores();
-  if (!scores) return;
+  if (!scores) { drawLiveDiffGraph(null); return; }
+  if (scores.dayKey !== dayKey) return; // crossed midnight during capture
   const diff = Number((scores.youScore - scores.opponentScore).toFixed(2));
   const snapshots = latest.liveDiffSnapshots && typeof latest.liveDiffSnapshots === 'object' ? { ...latest.liveDiffSnapshots } : {};
   const daySnapshots = snapshots[dayKey] && typeof snapshots[dayKey] === 'object' ? { ...snapshots[dayKey] } : {};
-  if (typeof backfillLiveDiffSlots === 'function') backfillLiveDiffSlots(dayKey, daySnapshots, scores);
-  const point = { slot, loggedAtISO: new Date().toISOString(), youScore: scores.youScore, opponentScore: scores.opponentScore, diff };
+  if (typeof backfillLiveDiffSlots === 'function') backfillLiveDiffSlots(dayKey, daySnapshots, scores, now);
+  const point = { slot, loggedAtISO: now.toISOString(), youScore: scores.youScore, opponentScore: scores.opponentScore, diff };
   daySnapshots[slot] = point;
   snapshots[dayKey] = daySnapshots;
 
@@ -8341,18 +8350,34 @@ function drawLiveDiffGraph(liveScores){
   canvas.style.height = height + 'px';
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
-  const todayKey = getCurrentTaskPointsDayKey();
+  const now = new Date();
+  const todayKey = getGameDayKey(now);
+  const slot = getLiveDiffSlotForNow(now);
+  const showEmpty = message => {
+    if (hint) {
+      hint.textContent = message;
+      hint.classList.remove('hidden');
+    }
+  };
+  if (!slot) {
+    showEmpty('Live Diff starts at 5 AM');
+    return;
+  }
+  const scores = liveScores === undefined ? getTodayVisibleMatchupScores() : liveScores;
+  if (!scores || scores.dayKey !== todayKey) {
+    showEmpty('No matchup yet today');
+    return;
+  }
   const daySnapshots = state?.liveDiffSnapshots?.[todayKey] && typeof state.liveDiffSnapshots[todayKey] === 'object'
     ? state.liveDiffSnapshots[todayKey]
     : null;
   const rows = daySnapshots
     ? Object.values(daySnapshots)
     : (Array.isArray(state?.liveDiffHistory?.[todayKey]) ? state.liveDiffHistory[todayKey] : []);
-  const scores = liveScores === undefined ? getTodayVisibleMatchupScores() : liveScores;
-  const displayRows = getLiveDiffDisplayRows(rows, todayKey, getLiveDiffSlotForNow(), scores);
+  const displayRows = getLiveDiffDisplayRows(rows, todayKey, slot, scores);
   const pointsRaw = displayRows.filter(Boolean).map((row) => ({ i: liveDiffSlotToIndex(row.slot), diff: Number(row.diff) })).filter((row) => row.i >= 0 && Number.isFinite(row.diff)).sort((a, b) => a.i - b.i);
   if (!pointsRaw.length) {
-    if (hint) hint.classList.remove('hidden');
+    showEmpty('No Live Diff points yet');
     return;
   }
   if (hint) hint.classList.add('hidden');

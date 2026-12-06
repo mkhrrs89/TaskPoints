@@ -109,12 +109,12 @@ test('background live-diff capture never reloads a stale saved copy over live ha
   const ctx = {
     state: current,
     loadedStateRevision: 'rev1',
-    getCurrentTaskPointsDayKey: () => '2026-10-30',
+    getGameDayKey: () => '2026-10-30',
     getLiveDiffSlotForNow: () => 's1',
     readHomeStateRevision: () => 'rev1',
     normalizeState: s => s,
     load: () => { loads++; return { completions: [] }; },
-    getTodayVisibleMatchupScores: () => ({ youScore: 17, opponentScore: 5 }),
+    getTodayVisibleMatchupScores: () => ({ dayKey: '2026-10-30', youScore: 17, opponentScore: 5 }),
     liveDiffSlotToIndex: () => 0,
     cleanupLiveDiffHistory: s => s,
     save: () => { saved = ctx.state; },
@@ -133,7 +133,7 @@ test('optional live-diff capture skips writing if another tab has a newer revisi
   const fragment = extractFunction(home, 'captureLiveDiffPoint');
   let writes = 0;
   const context = {
-    getCurrentTaskPointsDayKey: () => '2026-10-30',
+    getGameDayKey: () => '2026-10-30',
     getLiveDiffSlotForNow: () => 's1',
     state: { completions: [] },
     readHomeStateRevision: () => 'new-revision',
@@ -149,7 +149,7 @@ test('optional live-diff capture skips writing if another tab has a newer revisi
 test('read-only live-diff cleanup retains state identity until pruning is required', () => {
   const fragment = extractFunction(home, 'cleanupLiveDiffHistory');
   const cleanup = new Function('ctx', 'with(ctx) { ' + fragment + '; return cleanupLiveDiffHistory; }')({
-    getCurrentTaskPointsDayKey: () => '2026-10-30',
+    getGameDayKey: () => '2026-10-30',
     fromKey: k => new Date(k + 'T12:00:00'),
     dateKey: d => d.toISOString().slice(0,10)
   });

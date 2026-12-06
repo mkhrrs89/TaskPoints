@@ -34,3 +34,41 @@ test('Scoreboard refresh sends actual scores to the graph and keeps the backgrou
   assert.match(source('captureLiveDiffPoint','scheduleInitialHomeLiveDiffCapture'),/storedRevision !== loadedStateRevision/);
   assert.doesNotMatch(source('getLiveDiffDisplayRows','drawLiveDiffGraph'),/\bsave\s*\(|localStorage/);
 });
+
+test('Live Diff clears the previous day at midnight, retains saved history and waits until 5am',()=>{
+  const state={liveDiffSnapshots:{'2026-12-05':{'15:00':{slot:'15:00',diff:-12}}}, liveDiffHistory:{}};
+  const original=JSON.stringify(state);
+  let hour=0, minute=30, clears=0, strokes=0, dots=0, reads=0;
+  const ctx={setTransform(){},clearRect(){clears++},setLineDash(){},beginPath(){},moveTo(){},lineTo(){},closePath(){},fill(){},stroke(){strokes++},arc(){dots++}};
+  const canvas={clientWidth:320,clientHeight:80,style:{},getContext:()=>ctx};
+  const hint={textContent:'',hidden:true,classList:{remove(){hint.hidden=false},add(){hint.hidden=true}}};
+  class FixedDate extends Date { constructor(...args){super(...(args.length?args:[2026,11,6,hour,minute]));} }
+  const key=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+  const slotFn=new Function('Date',source('getLiveDiffSlotForNow','liveDiffSlotToIndex')+';return getLiveDiffSlotForNow;')(FixedDate);
+  const indexFn=new Function(source('liveDiffSlotToIndex','getTodayVisibleMatchupScores')+';return liveDiffSlotToIndex;')();
+  const scores={dayKey:'2026-12-06',youScore:10,opponentScore:2,opponentId:'opponent'};
+  const draw=new Function('state','$','window','Date','getGameDayKey','getLiveDiffSlotForNow','liveDiffSlotToIndex','getTodayVisibleMatchupScores','normalizeHexColor','getTodayOpponentPrimaryColor','hexToRgba',source('getLiveDiffDisplayRows','updateHomeGraphDots')+';return drawLiveDiffGraph;')(state,id=>id==='liveDiffGraphCanvas'?canvas:hint,{},FixedDate,d=>key(d),slotFn,indexFn,()=>{reads++;return scores},()=>null,()=> '#f97316',()=> '#000');
+  draw();
+  assert.equal(hint.textContent,'Live Diff starts at 5 AM');assert.equal(strokes,0);assert.equal(reads,0);assert.equal(hint.hidden,false);
+  hour=4;minute=59;draw();assert.equal(strokes,0);
+  hour=5;minute=0;draw(null);assert.equal(hint.textContent,'No matchup yet today');assert.equal(strokes,0);
+  draw({...scores,dayKey:'2026-12-05'});assert.equal(strokes,0);
+  draw();assert.equal(hint.hidden,true);assert.equal(dots,1);assert.equal(strokes,1);
+  assert.equal(clears,5);assert.equal(JSON.stringify(state),original);
+});
+test('Capture across midnight uses the same game date and does not write when outside plotting hours',()=>{
+  const state={liveDiffSnapshots:{},liveDiffHistory:{},completions:[]};
+  let hour=0,minute=30,saves=0,draws=0;
+  class FixedDate extends Date { constructor(...args){super(...(args.length?args:[2026,11,6,hour,minute]));} }
+  const slotFn=new Function('Date',source('getLiveDiffSlotForNow','liveDiffSlotToIndex')+';return getLiveDiffSlotForNow;')(FixedDate);
+  const context={state,Date:FixedDate,getGameDayKey:()=> '2026-12-06',getLiveDiffSlotForNow:slotFn,drawLiveDiffGraph:()=>draws++,readHomeStateRevision:()=> 'rev',loadedStateRevision:'rev',getTodayVisibleMatchupScores:()=>({dayKey:'2026-12-06',youScore:9.5,opponentScore:0}),liveDiffSlotToIndex:()=>0,cleanupLiveDiffHistory:s=>s,window:{},save:()=>saves++};
+  const capture=new Function('ctx','with(ctx){'+source('captureLiveDiffPoint','scheduleInitialHomeLiveDiffCapture')+';return captureLiveDiffPoint;}')(context);
+  capture();assert.equal(saves,0);assert.equal(draws,1);
+  hour=5;minute=10;capture();assert.equal(saves,1);assert.equal(context.state.liveDiffSnapshots['2026-12-06']['05:10'].diff,9.5);
+  assert.equal(context.state.liveDiffSnapshots['2026-12-05'],undefined);
+});
+test('Graph rollover leaves the separate 5am habit freeze day in place',()=>{
+  assert.match(source('getCurrentTaskPointsDayKey','dateKey'),/getHours\(\) < 5/);
+  assert.match(source('cleanupLiveDiffHistory','backfillLiveDiffSlots'),/const currentDayKey = getGameDayKey\(\)/);
+  assert.match(source('renderTodaysMatchup','getMatchupDateKeyForStats'),/drawLiveDiffGraph\(null\)/);
+});
