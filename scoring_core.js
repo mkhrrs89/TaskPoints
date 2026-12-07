@@ -814,7 +814,9 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
     const storageKey = options.storageKey || STORAGE_KEY;
     const protectedState = preserveAuthoritativeNotesBeforeSave(nextState, storageKey, options);
     if (storageKey === STORAGE_KEY && protectedState && typeof protectedState === 'object') {
-      preserveSavedPaySettings(protectedState, readStoredStateRaw(storageKey), options);
+      const latest = readStoredStateRaw(storageKey);
+      preserveSavedPaySettings(protectedState, latest, options);
+      preserveEditedCompletionDates(protectedState, latest, options);
     }
     const raw = serializeTaskPointsStoredState(protectedState, options);
     safeReplaceTaskPointsStorage(storageKey, raw);
@@ -7672,6 +7674,35 @@ return { state: merged, storageKey };
     return next;
   }
 
+  // A journaled date edit can compact while another page still holds the
+  // old completion. Protect only its date fields, not points/title or
+  // deliberate removals. Explicit destructive restores still win.
+  function preserveEditedCompletionDates(next, latest, options = {}) {
+    if (options.allowDestructiveOverwrite === true
+      || !Array.isArray(next?.completions) || !Array.isArray(latest?.completions)) return;
+    const edited = new Map();
+    for (const row of latest.completions) {
+      const stamp = Date.parse(row?.dateEditedAtISO || '');
+      if (row?.id && Number.isFinite(stamp) && Number.isFinite(Date.parse(row.completedAtISO))) {
+        edited.set(String(row.id), { row, stamp });
+      }
+    }
+    if (!edited.size) return;
+    let changed = false;
+    const rows = next.completions.map(row => {
+      const saved = edited.get(String(row?.id || ''));
+      if (!saved || saved.stamp <= (Date.parse(row?.dateEditedAtISO || '') || 0)) return row;
+      const protectedRow = { ...row, completedAtISO: saved.row.completedAtISO,
+        dateEditedAtISO: saved.row.dateEditedAtISO };
+      for (const key of ['dayKey', 'dateKey']) {
+        if (Object.prototype.hasOwnProperty.call(saved.row, key)) protectedRow[key] = saved.row[key];
+      }
+      changed = true;
+      return protectedRow;
+    });
+    if (changed) next.completions = rows;
+  }
+
   function preserveStickyFieldsBeforeSave(candidateState, storageKey = STORAGE_KEY, options = {}, verifiedSource = null) {
     const next = candidateState && typeof candidateState === 'object' ? { ...candidateState } : {};
     let latest = null;
@@ -7689,7 +7720,10 @@ return { state: merged, storageKey };
     } catch (_) {
       latest = null;
     }
-    if (storageKey === STORAGE_KEY) preserveSavedPaySettings(next, latest, options);
+    if (storageKey === STORAGE_KEY) {
+      preserveSavedPaySettings(next, latest, options);
+      preserveEditedCompletionDates(next, latest, options);
+    }
     const allowGeneratedCacheClear = Boolean(options.allowGeneratedCacheClear || options.storageEmergencyCompaction);
     const stickyArrayFields = [
       'tasks', 'completions', 'habits', 'players', 'flexActions',

@@ -1103,46 +1103,85 @@ function deleteCompletion(token){
 function editCompletionDate(id){
   const entry = state.completions.find(c => c.id === id);
   if (!entry) return;
-
-  const oldDate = new Date(entry.completedAtISO);
-  if (isNaN(oldDate)) {
+  const current = getCompletionDateKey(entry);
+  if (!current) {
     alert('This entry has an invalid date.');
     return;
   }
-
-  // Pre-fill with current completion date as YYYY-MM-DD
-  const current = oldDate.toISOString().slice(0, 10);
-  const input = prompt('Edit completion date (YYYY-MM-DD):', current);
-  if (input === null) return; // user cancelled
-
-  // Basic format check
+  // Use the same local calendar date as the visible Log row.
+  const raw = prompt('Edit completion date (YYYY-MM-DD):', current);
+  if (raw === null) return;
+  const input = raw.trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input)) {
     alert('Please use the format YYYY-MM-DD (e.g. 2025-11-23).');
     return;
   }
-
   const newDate = new Date(input + 'T12:00:00');
-  if (isNaN(newDate)) {
+  if (isNaN(newDate.getTime()) || dateKey(newDate) !== input) {
     alert('Invalid date.');
     return;
   }
 
-  // Update completion timestamp (normalized to noon for safety)
-  entry.completedAtISO = newDate.toISOString();
-
-  // If linked to a task, only sync completedAtISO for non-repeating tasks.
-  // Repeating tasks should keep their recurrence and next due date intact.
-  if (entry.taskId) {
-    const t = state.tasks.find(t => t.id === entry.taskId);
-    if (t) {
-      const mode = (t.recurrence && t.recurrence.mode) || 'none';
-      if (mode === 'none') {
-        t.completedAtISO = entry.completedAtISO;
-      }
+  try {
+    // The prompt may have been open while a journal compacted or another
+    // page saved. Read the latest journal-overlaid rows before editing.
+    const latest = TaskPointsCore.readTaskPointsStoredState(STORAGE_KEY, null);
+    const live = latest?.completions?.find(c => c.id === id);
+    if (!live) throw new Error('This completion is no longer available. Reload Log and try again.');
+    if (live.source === 'habit' || live.source === 'vice') {
+      throw new Error('Habit and Vice dates must be changed through their own controls.');
     }
-  }
+    if (getCompletionDateKey(live) === input) {
+      state = normalizeState(latest);
+      pageStateCache = latest;
+      pageStateCacheDirty = false;
+      render();
+      return;
+    }
+    const stamp = new Date(Math.max(Date.now(), (Date.parse(live.dateEditedAtISO) || 0) + 1)).toISOString();
+    const updated = { ...live, completedAtISO: newDate.toISOString(), dateEditedAtISO: stamp };
+    for (const key of ['dayKey', 'dateKey']) {
+      if (Object.prototype.hasOwnProperty.call(live, key)) updated[key] = input;
+    }
+    const linked = live.taskId ? latest.tasks?.find(t => t.id === live.taskId) : null;
+    const task = linked && (linked.recurrence?.mode || 'none') === 'none'
+      ? { ...linked, completedAtISO: updated.completedAtISO, updatedAtISO: stamp }
+      : null;
+    const next = { ...latest,
+      completions: latest.completions.map(c => c.id === id ? updated : c),
+      tasks: task ? latest.tasks.map(t => t.id === task.id ? task : t) : latest.tasks
+    };
 
-  save();
+    // An older pending completion upsert would win over a plain snapshot
+    // edit. Replace that upsert atomically with the requested date instead.
+    if (typeof TaskPointsCore.journalTaskMutation === 'function') {
+      TaskPointsCore.journalTaskMutation({ completionUpsert: updated, ...(task ? { task } : {}) });
+    } else {
+      const result = TaskPointsCore.saveStateSnapshot(next, {
+        storageKey: STORAGE_KEY, immediateWrite: true, replaceCompletions: true,
+        savePath: 'log-completion-date-edit'
+      });
+      if (!result?.state || result.skipped || result.blocked || result.blockedByQuotaCircuit) {
+        throw new Error('The date change could not be saved.');
+      }
+      const verified = TaskPointsCore.readTaskPointsStoredState(STORAGE_KEY, null);
+      if (verified?.completions?.find(c => c.id === id)?.completedAtISO !== updated.completedAtISO
+          || (task && verified?.tasks?.find(t => t.id === task.id)?.completedAtISO !== task.completedAtISO)) {
+        throw new Error('The date change could not be verified.');
+      }
+      // Keep any normalization or other changes returned by the real saver.
+      Object.assign(next, verified);
+    }
+    // Update the UI/cache only after the small journal write (or verified
+    // fallback save) succeeds. Later Log migrations see the edited row too.
+    pageStateCache = next;
+    pageStateCacheDirty = false;
+    state = normalizeState(next);
+  } catch (error) {
+    console.warn('Log date edit failed.', error);
+    alert(error?.message || 'The date change could not be saved. Please try again.');
+    return;
+  }
   render();
 }
 
