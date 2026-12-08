@@ -67,12 +67,18 @@ test('Missing wage or tax is unknown rather than zero; explicit zero values are 
   assert.equal(context.missed(null,1,25,20),null);
 });
 
-test('40 hours and overtime including 79 hours never show negative missed money',()=>{
-  for(const hours of [40,42.5,79]){
-    const result=weekly([entry('2026-11-27',hours)]);
+test('40 hours is neutral and overtime produces a surplus at the configured take-home rate',()=>{
+  for(const [hours,expected] of [[40,0],[42.5,-50],[79,-780]]){
+    const result=weekly([entry('2026-11-23',8),entry('2026-11-24',8),
+      entry('2026-11-25',8),entry('2026-11-26',8),entry('2026-11-27',hours-32)]);
     assert.equal(result.remaining,0);
-    assert.equal(context.missed(result.loggedWeekdayHours,result.loggedWeekdays,30,18.5),0);
+    assert.equal(context.missed(result.loggedWeekdayHours,result.loggedWeekdays,25,20),expected);
   }
+  const tuesday=weekly([entry('2026-11-23',9)],'2026-11-24');
+  assert.equal(context.missed(tuesday.loggedWeekdayHours,tuesday.loggedWeekdays,25,20),-20);
+  assert.equal(context.missed(8.25,1,29.75,22.5),-5.76);
+  assert.equal(context.missed(8.00001,1,25,20),0);
+  assert.equal(context.missed(9,1,25,100),0);
 });
 
 test('Fractional hours, withholding boundaries and invalid rates',()=>{
@@ -145,6 +151,11 @@ test('Live display updates for changed logged hours and pay settings without any
   render();
   assert.equal(nodes.get('homeWorkMissedTakeHome').textContent,'$0.00');
   assert.equal(nodes.get('homeWorkMissedTakeHome').style.color,'');
+  entries[0].workHours=9;
+  render();
+  assert.equal(nodes.get('homeWorkMissedTakeHome').textContent,'$22.50');
+  assert.equal(nodes.get('homeWorkMissedTakeHome').style.color,'#4ade80');
+  assert.match(nodes.get('homeWorkMissedTakeHome').attributes['aria-label'],/Extra take-home pay/);
   entries[0].workHours=7;
   render();
   assert.equal(nodes.get('homeWorkMissedTakeHome').textContent,'-$22.50');
@@ -230,6 +241,9 @@ test('Overtime offsets missed hours; new week resets the amount',()=>{
   const result=weekly(rows);
   assert.equal(result.loggedWeekdays,2);
   assert.equal(context.missed(result.loggedWeekdayHours,result.loggedWeekdays,25,20),0);
+  rows[1].workHours=11;
+  const surplus=weekly(rows);
+  assert.equal(context.missed(surplus.loggedWeekdayHours,surplus.loggedWeekdays,25,20),-20);
   const next=weekly(rows,'2026-11-30');
   assert.equal(next.loggedWeekdays,0);
   assert.equal(context.missed(next.loggedWeekdayHours,next.loggedWeekdays,25,20),0);

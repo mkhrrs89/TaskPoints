@@ -12489,7 +12489,8 @@ function formatHomeWorkHours(value) {
 
 // Total missed take-home for recorded weekdays in the current week.
 // Equivalent to (8 - average hours) * number of logged weekdays.
-// Use the unrounded total; overtime offsets shortages.
+// Use the unrounded total; overtime offsets shortages and can yield a surplus.
+// Positive return = shortfall, negative return = surplus.
 // Missing pay settings are unknown, not automatically zero.
 function calculateHomeMissedTakeHome(totalHours, loggedWeekdays, hourlyWage, takeHomeTaxPercent) {
   if ([totalHours, loggedWeekdays, hourlyWage, takeHomeTaxPercent].some(
@@ -12501,9 +12502,10 @@ function calculateHomeMissedTakeHome(totalHours, loggedWeekdays, hourlyWage, tak
   if (!Number.isFinite(hours) || !Number.isInteger(days) || days < 0 || days > 5
     || !Number.isFinite(wage) || !Number.isFinite(taxPercent)
     || hours < 0 || wage < 0 || taxPercent < 0 || taxPercent > 100) return null;
-  const value = Math.max(0, 8 * days - hours) * wage * (1 - taxPercent / 100);
+  const value = (8 * days - hours) * wage * (1 - taxPercent / 100);
   if (!Number.isFinite(value)) return null;
-  return Math.round((value + Number.EPSILON) * 100) / 100;
+  const rounded = Math.round((Math.abs(value) + Number.EPSILON) * 100) / 100;
+  return rounded === 0 ? 0 : Math.sign(value) * rounded;
 }
 
 function renderHomeWorkHours() {
@@ -12529,13 +12531,14 @@ function renderHomeWorkHours() {
       ? calculateHomeMissedTakeHome(summary.loggedWeekdayHours, summary.loggedWeekdays, payState?.hourlyWage, payState?.takeHomeTaxPercent)
       : null;
     const hasShortfall = missedPay !== null && missedPay > 0;
-    missedEl.style.color = hasShortfall ? '#f87171' : '';
-    missedEl.textContent = missedPay === null ? '—' : (hasShortfall ? -missedPay : missedPay).toLocaleString('en-US', {
+    const hasSurplus = missedPay !== null && missedPay < 0;
+    missedEl.style.color = hasShortfall ? '#f87171' : hasSurplus ? '#4ade80' : '';
+    missedEl.textContent = missedPay === null ? '—' : (missedPay === 0 ? 0 : -missedPay).toLocaleString('en-US', {
       style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2
     });
     missedEl.setAttribute('aria-label', missedPay === null
       ? 'Missed take-home unavailable; configure hourly wage and tax withholding in Settings'
-      : 'Total missed take-home pay for logged weekdays this week: ' + missedEl.textContent);
+      : (hasSurplus ? 'Extra take-home pay' : 'Missed take-home pay') + ' for logged weekdays this week: ' + missedEl.textContent);
   }
   const dateOptions = { month: 'short', day: 'numeric' };
   const startText = summary.weekStart.toLocaleDateString(undefined, dateOptions);
