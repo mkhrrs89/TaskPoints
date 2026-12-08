@@ -537,6 +537,11 @@
       }
 
       #addTaskQuickDueRow button {
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        text-align: center !important;
+        padding: 0 2px !important;
         width: 100% !important;
         min-width: 0 !important;
         height: 48px !important;
