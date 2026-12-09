@@ -2619,6 +2619,14 @@ header,
 .task-expanded{margin-top:10px;position:relative;z-index:2}
 .task-expanded-actions{display:flex;gap:8px;flex-wrap:wrap;position:relative;z-index:3}
 .task-expanded-actions .btn-task{position:relative;z-index:4}
+.task-notes-indicator{display:inline-flex;vertical-align:middle;margin-left:6px;color:#94a3b8;line-height:1}
+.task-notes-indicator svg{width:14px;height:14px;display:block}
+.task-notes-panel{margin-top:10px;padding-top:9px;border-top:1px solid rgba(148,163,184,.20);min-width:0}
+.task-notes-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.task-notes-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.45;font-size:.875rem;margin-top:5px;user-select:text;-webkit-user-select:text}
+.task-notes-input{width:100%;font-size:16px;resize:vertical;min-height:3rem;line-height:1.4}
+.task-notes-panel .task-notes-input{margin-top:5px}
+.task-notes-buttons{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:8px}
 .task-tags{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
 
 .task-completion-animating{

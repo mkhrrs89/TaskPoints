@@ -210,14 +210,14 @@ Nothing visible on the page is built here. === -->
   
   <!-- Your app scripts + CSS -->
 <link rel="preload" href="assets/tailwind.css" as="style">
-<link rel="preload" href="styles.css?v=20261124-home-floating-header-gap-1" as="style">
+<link rel="preload" href="styles.css?v=20261209-task-notes-1" as="style">
 
 <link rel="stylesheet" href="assets/tailwind.css" media="print" onload="this.media='all'">
-<link rel="stylesheet" href="styles.css?v=20261124-home-floating-header-gap-1" media="print" onload="this.media='all'">
+<link rel="stylesheet" href="styles.css?v=20261209-task-notes-1" media="print" onload="this.media='all'">
 
 <noscript>
   <link rel="stylesheet" href="assets/tailwind.css">
-  <link rel="stylesheet" href="styles.css?v=20261124-home-floating-header-gap-1">
+  <link rel="stylesheet" href="styles.css?v=20261209-task-notes-1">
 </noscript>
   <style>
 
@@ -2440,6 +2440,7 @@ function initHabitSortControl(){
 
 let editingTaskId = null;
 let expandedTaskId = null;
+const taskNotesDrafts = new Map();
 const taskCompletionAnimations = new Map();
 const TASK_DUST_ANIMATION_MS = 680;
 const TASK_DUST_REDUCED_MS = 260;
@@ -12128,6 +12129,68 @@ function showTrashToast(taskId){
   setTimeout(close, 4500);
 }
 
+function normalizeTaskNotes(value) {
+  return typeof value === 'string' && value.trim() ? value : '';
+}
+function taskNotesIndicator(task) {
+  return normalizeTaskNotes(task?.notes) ? '<span class="task-notes-indicator" role="img" aria-label="Has notes" title="Has notes"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2.5h7l3 3v8H3zM10 2.5v3h3M5.5 8h5M5.5 10.5h5"/></svg></span>' : '';
+}
+function renderTaskNotesPanel(task) {
+  const id = escapeHtml(task.id);
+  const notes = normalizeTaskNotes(task.notes);
+  if (taskNotesDrafts.has(task.id)) {
+    return `<section class="task-notes-panel" data-task-notes-panel>
+      <label class="text-xs muted" for="task-notes-${id}">Notes</label>
+      <textarea id="task-notes-${id}" class="input task-notes-input" rows="4" data-task-notes-editor data-task-id="${id}">\n${escapeHtml(taskNotesDrafts.get(task.id))}</textarea>
+      <div class="task-notes-buttons">
+        <button type="button" class="btn btn-success btn-task" data-task-action="notes-save" data-task-id="${id}">Save notes</button>
+        <button type="button" class="btn btn-ghost btn-task" data-task-action="notes-cancel" data-task-id="${id}">Cancel</button>
+      </div>
+    </section>`;
+  }
+  return `<section class="task-notes-panel" data-task-notes-panel>
+    <div class="task-notes-heading"><span class="text-xs muted">Notes</span>
+      <button type="button" class="btn btn-ghost btn-task" data-task-action="notes-edit" data-task-id="${id}">${notes ? 'Edit notes' : 'Add notes'}</button>
+    </div>
+    ${notes ? '<div class="task-notes-text">'+escapeHtml(notes)+'</div>' : ''}
+  </section>`;
+}
+function saveTaskNotes(id, value) {
+  const task = state.tasks.find(t => t.id === id);
+  if (!task || !assertTaskActionMutationWritable()) return false;
+  const notes = normalizeTaskNotes(value);
+  if (notes === normalizeTaskNotes(task.notes)) {
+    taskNotesDrafts.delete(id);
+    renderTasks(state);
+    return true;
+  }
+  const next = { ...task, notes, updatedAtISO: new Date().toISOString() };
+  try {
+    if (TaskPointsCore?.journalTaskMutation) {
+      const revisionBefore = readHomeStateRevision();
+      const wasCurrent = Boolean(revisionBefore && revisionBefore === loadedStateRevision);
+      TaskPointsCore.journalTaskMutation({ task: next });
+      Object.assign(task, next);
+      if (wasCurrent) markHomeStateRevisionCurrent();
+    } else {
+      const index = state.tasks.indexOf(task);
+      state.tasks[index] = next;
+      if (!save()) {
+        const currentIndex = state.tasks.findIndex(t => t.id === id);
+        if (currentIndex !== -1) state.tasks[currentIndex] = task;
+        throw Error('Could not confirm the notes were saved.');
+      }
+    }
+  } catch (error) {
+    console.warn('Task notes save failed; draft retained.', error);
+    alert('Could not save notes safely. Your draft is still here. Please try again.');
+    return false;
+  }
+  taskNotesDrafts.delete(id);
+  renderTasks(state);
+  return true;
+}
+
 function renderTasks(stateInput = null){
   const container=$('taskList'), empty=$('emptyList'); container.innerHTML='';
   window.updateUndatedReminderIsland?.();
@@ -12334,7 +12397,7 @@ if (hasWorkTag) cardClasses.push('task-work-tagged');
                 <div class="taskPointsLabel muted">pts</div>
               </div>
               <div class="task-main min-w-0">
-                <div class="font-semibold task-title">${escapeHtml(t.title)}</div>
+                <div class="font-semibold task-title">${escapeHtml(t.title)}${taskNotesIndicator(t)}</div>
                 <div class="task-meta-line muted text-xs">${taskDueMeta(t, today)}</div>
               </div>
               <div class="task-card-header-actions">
@@ -12353,6 +12416,7 @@ if (hasWorkTag) cardClasses.push('task-work-tagged');
               <button class="btn btn-ghost btn-task" data-task-action="hide" data-task-id="${t.id}">Hide</button>
               <button class="btn btn-delete btn-task" data-task-action="delete" data-task-id="${t.id}">Delete</button>
             </div>
+            ${isTaskExpanded ? renderTaskNotesPanel(t) : ''}
           </div>`;
         body.appendChild(card);
       }
@@ -13080,7 +13144,7 @@ function installMobileTaskSwipeDelete(list) {
     if (!mobileTouch(event) || event.isPrimary === false) return;
     if (!(event.target instanceof Element)) return;
     // Leave checkmarks, menus, inputs, edits and their existing behavior alone.
-    if (event.target.closest('button, input, select, textarea, a, [contenteditable], [data-task-action]')) return;
+    if (event.target.closest('button, input, select, textarea, a, [contenteditable], [data-task-action], [data-task-notes-panel]')) return;
     const card = event.target.closest('.task-priority-card[data-task-id]');
     if (!card || !list.contains(card)) return;
     const id = card.dataset.taskId;
@@ -13252,6 +13316,26 @@ function initTaskListDelegation(){
         if (!id) return;
         completeTask(id);
         break;
+      case 'notes-edit': {
+        const task = state.tasks.find(t => t.id === id);
+        if (!task) return;
+        taskNotesDrafts.set(id, normalizeTaskNotes(task.notes));
+        renderTasks(state);
+        list.querySelector('[data-task-notes-editor]')?.focus();
+        break;
+      }
+      case 'notes-save': {
+        const input = btn.closest('[data-task-notes-panel]')?.querySelector('[data-task-notes-editor]');
+        if (input) {
+          taskNotesDrafts.set(id, input.value);
+          saveTaskNotes(id, input.value);
+        }
+        break;
+      }
+      case 'notes-cancel':
+        taskNotesDrafts.delete(id);
+        renderTasks(state);
+        break;
       case 'task-save': {
         if (!id) return;
         const card = btn.closest('.glass[data-task-id]');
@@ -13268,6 +13352,10 @@ function initTaskListDelegation(){
   };
 
   list.addEventListener('click', handleTaskAction);
+  list.addEventListener('input', e => {
+    const input = e.target;
+    if (input?.matches?.('[data-task-notes-editor]')) taskNotesDrafts.set(input.dataset.taskId, input.value);
+  });
   list.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
 
@@ -14567,6 +14655,7 @@ function addTask(){
 const task = {
   id: crypto.randomUUID(),
   title,
+  notes: normalizeTaskNotes($('taskNotesInput')?.value),
   importance: $('importanceInput').value,
   dueDateISO: $('dueDateInput').value || null,
   originalDueDateISO: $('dueDateInput').value || null,
@@ -14738,6 +14827,7 @@ function clearForm(){
   if ($('repeatCustomCount')) $('repeatCustomCount').value='1';
   if ($('repeatCustomUnit')) $('repeatCustomUnit').value='day';
   if ($('tagsInput')) $('tagsInput').value='';          // ⬅ new
+  if ($('taskNotesInput')) $('taskNotesInput').value='';
   if (repeatCustomRow) repeatCustomRow.classList.add('hidden');
 }
 
@@ -15374,6 +15464,7 @@ async function applyImportedState(rootOrPayload){
   }
   state = normalized;
 
+  taskNotesDrafts.clear();
   editingTaskId = null;
   editingHabitId = null;
   editingFlexId = null;
@@ -17093,6 +17184,7 @@ function tpPerfMark(label) {
         placeholder="Tags (e.g., work, coding, creative)"
       >
 
+      <textarea id="taskNotesInput" class="input task-notes-input" rows="2" aria-label="Notes (optional)" placeholder="Notes (optional)"></textarea>
       <button id="addBtn" class="btn btn-primary">Add Task</button>
     </div>
   </div>
