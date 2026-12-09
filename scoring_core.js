@@ -838,8 +838,15 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
     if (pending.idleId != null && typeof global.cancelIdleCallback === 'function') global.cancelIdleCallback(pending.idleId);
     const started = Date.now();
     try {
-      // Build from the newest snapshot, never the snapshot that started a burst.
-      const plan = buildOptimizedTaskPointsStorageRaw(pending.state);
+      // Recompression changes encoding only, never the logical saved state.
+      // Another page (including Gold repair), import or journal compaction may
+      // have replaced the snapshot since this timer was scheduled.
+      if (localStorage.getItem(storageKey) !== pending.expectedRaw) return false;
+      const plan = buildOptimizedTaskPointsStorageRaw(null, {
+        packedState: JSON.parse(pending.expectedRaw),
+        packedRawJson: pending.expectedRaw
+      });
+      if (localStorage.getItem(storageKey) !== pending.expectedRaw) return false;
       safeReplaceTaskPointsStorage(storageKey, plan.chosenRaw);
       if (global?.TP_DEBUG_PERF) console.debug('[TP_DEBUG_PERF] idle-recompress', { ms: Date.now() - started, encoding: plan.chosenEncoding, storageKey });
       return true;
@@ -850,14 +857,14 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
     }
   }
 
-  function scheduleInteractiveRecompress(storageKey, state) {
+  function scheduleInteractiveRecompress(storageKey, expectedRaw) {
     let pending = pendingInteractiveRecompresses.get(storageKey);
     if (pending) {
-      pending.state = state;
+      pending.expectedRaw = expectedRaw;
       if (pending.timeoutId != null) clearTimeout(pending.timeoutId);
       if (pending.idleId != null && typeof global.cancelIdleCallback === 'function') global.cancelIdleCallback(pending.idleId);
     } else {
-      pending = { state, timeoutId: null, idleId: null };
+      pending = { expectedRaw, timeoutId: null, idleId: null };
       pendingInteractiveRecompresses.set(storageKey, pending);
     }
     const scheduleIdle = () => {
@@ -8084,7 +8091,7 @@ if (!userInitiatedSave && blockedUntil > Date.now()) {
       }
       const returnedState = inflateRedundantFieldsFromStorage(candidateWithSticky);
       setQuotaTrimMarker(stage, summarizeStateSizes(returnedState), trimmed);
-      if (useFastPacked) scheduleInteractiveRecompress(storageKey, returnedState);
+      if (useFastPacked) scheduleInteractiveRecompress(storageKey, storagePlan.chosenRaw);
       if (debugEnabled && interactiveFastSave) {
         console.debug('[TP_DEBUG_PERF] interactive-save', {
           serializationMs: Date.now() - interactiveSaveStarted,
