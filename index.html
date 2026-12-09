@@ -7346,9 +7346,29 @@ function getHomePersonalGoldLedgerSource() {
   return state || {};
 }
 
+// A historical replay records a net wallet correction, not a separate credit
+// per matchup. The date range is evidence of replay coverage, not proof that
+// a later edit has also been reconciled.
+function getHomeGoldReplayCoverage(candidateState, playerId = 'YOU') {
+  const launch = String(candidateState?.goldEconomy?.launchDateKey || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(launch)) return '';
+  let through = '';
+  for (const row of (Array.isArray(candidateState?.goldLedger) ? candidateState.goldLedger : [])) {
+    const meta = row?.meta;
+    const end = String(meta?.throughDateKey || '');
+    if (row?.type !== 'gold_recalculation_adjustment' || String(row.playerId) !== playerId
+      || meta?.reason !== 'historical_gold_replay' || !meta.runId || meta.launchDateKey !== launch
+      || !/^\d{4}-\d{2}-\d{2}$/.test(end) || end < launch || !Number.isFinite(Number(row.amount))
+      || !Number.isFinite(Number(row.balanceAfter))) continue;
+    if (end > through) through = end;
+  }
+  return through;
+}
+
 function buildHomePersonalGoldLedgerRows(candidateState, playerId = 'YOU') {
   const ledger = Array.isArray(candidateState?.goldLedger) ? candidateState.goldLedger : [];
   const official = ledger.filter(row => row && String(row.playerId || '') === playerId);
+  const replayThrough = getHomeGoldReplayCoverage(candidateState, playerId);
   // Older winning margins were consolidated into the official opening
   // balance. Keep those historical wins visible *alongside* later transactions
   // instead of hiding them as soon as the first theft/interest entry appears.
@@ -7387,7 +7407,14 @@ function buildHomePersonalGoldLedgerRows(candidateState, playerId = 'YOU') {
     const a = match.scoreA == null || match.scoreA === '' ? NaN : Number(match.scoreA);
     const b = match.scoreB == null || match.scoreB === '' ? NaN : Number(match.scoreB);
     if (!Number.isFinite(a) || !Number.isFinite(b)) return row;
-    if ((isA ? a - b : b - a) > 0) return { ...row, __homeGoldResultConflict: true };
+    if ((isA ? a - b : b - a) > 0) {
+      const day = String(match.dateKey || match.date || '').slice(0, 10);
+      const rowDay = String(row.dateKey || row.createdAtISO || '').slice(0, 10);
+      const launch = String(candidateState?.goldEconomy?.launchDateKey || '').slice(0, 10);
+      const covered = replayThrough && /^\d{4}-\d{2}-\d{2}$/.test(day)
+        && rowDay === day && day >= launch && day <= replayThrough;
+      return { ...row, __homeGoldResultConflict: true, ...(covered ? { __homeGoldReplayThrough: replayThrough } : {}) };
+    }
     return row;
   });
   return [...reviewed, ...historical].sort((a, b) =>
@@ -7459,7 +7486,8 @@ function getHomePersonalMissingGoldCreditNotice(candidateState, playerId = 'YOU'
           Array.isArray(season?.tournamentMatchupResults) ? season.tournamentMatchupResults : []) : [])
   ];
   const checked = new Set();
-  let missing = 0;
+  const replayThrough = getHomeGoldReplayCoverage(candidateState, playerId);
+  let missing = 0, covered = 0;
   for (const m of rows) {
     if (!m || m.completed === false || m.result === 'pending') continue;
     const id = String(m.id || m.matchupId || '');
@@ -7475,16 +7503,24 @@ function getHomePersonalMissingGoldCreditNotice(candidateState, playerId = 'YOU'
     if (rawA == null || rawA === '' || rawB == null || rawB === '') continue;
     const a = Number(rawA), b = Number(rawB);
     if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
-    if ((aIsYou ? a - b : b - a) > 0) missing += 1;
+    if ((aIsYou ? a - b : b - a) > 0) {
+      if (replayThrough && date <= replayThrough) covered += 1;
+      else missing += 1;
+    }
   }
-  if (!missing) return '';
-  return missing + ' recorded win' + (missing === 1 ? '' : 's')
-    + ' without a matching Gold margin-credit entry. This is a read-only warning; your balance was not changed.';
+  const notices = [];
+  if (missing) notices.push(missing + ' recorded win' + (missing === 1 ? '' : 's')
+    + ' without a matching Gold margin-credit entry. This is a read-only warning; your balance was not changed.');
+  if (covered) notices.push(covered + ' recorded win' + (covered === 1 ? '' : 's')
+    + (covered === 1 ? ' lacks an individual margin-credit entry but falls' : ' lack individual margin-credit entries but fall') + ' within the saved Gold recalculation through '
+    + replayThrough + '. The net correction is listed below; original records are retained. Preview again if scores were edited afterward.');
+  return notices.join(' ');
 }
 
 function homePersonalGoldTransactionLabel(row, playerName) {
   const opponent = row?.opponentId ? playerName(row.opponentId) : '';
   if (row?.__homeGoldResultConflict) {
+    if (row.__homeGoldReplayThrough) return 'Original debit: recorded win' + (opponent ? ' vs ' + opponent : '');
     return 'Review Gold debit: recorded win' + (opponent ? ' vs ' + opponent : '');
   }
   switch (row?.type) {
@@ -7494,6 +7530,7 @@ function homePersonalGoldTransactionLabel(row, playerName) {
     case 'matchup_theft': return Number(row.amount) < 0
       ? 'Stolen by ' + (opponent || 'opponent')
       : 'Stole from ' + (opponent || 'opponent');
+    case 'gold_recalculation_adjustment': return 'Gold recalculation adjustment';
     case 'champion_bonus': return 'Championship bonus';
     case 'season_interest': return 'Season interest';
     case 'manual_adjustment': {
@@ -7527,7 +7564,9 @@ function buildHomePersonalGoldLedgerHtml(rows, shown = HOME_GOLD_LEDGER_PAGE_SIZ
       '<div class="home-gold-ledger-description" title="' + escapeHtml(description) + '">' + escapeHtml(description) + '</div>',
       balance ? '<div class="home-gold-ledger-balance">' + escapeHtml(balance) + '</div>' : '',
       row.__homeGoldResultConflict
-        ? '<div class="home-gold-ledger-review">This saved debit conflicts with the recorded win. Your Gold has not been changed.</div>'
+        ? (row.__homeGoldReplayThrough
+          ? '<div class="home-gold-ledger-balance">Original incorrect debit retained. This date was covered by Gold recalculation through ' + escapeHtml(row.__homeGoldReplayThrough) + '.</div>'
+          : '<div class="home-gold-ledger-review">This saved debit conflicts with the recorded win. Your Gold has not been changed.</div>')
         : '',
       '</div>',
       '<div class="home-gold-ledger-amount ' + color + '">' + escapeHtml(amountText) + '</div>',

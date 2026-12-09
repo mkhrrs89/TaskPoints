@@ -256,3 +256,30 @@ test('late Gold runtime repaints wallet text without causing saves', () => {
   assert.match(section,/yourGold\.textContent = global\.formatHomepageGold\('YOU'\)/);
   assert.doesNotMatch(section,/saveStateSnapshot|mergeAndSaveState|reconcileGoldEconomy/);
 });
+
+test('saved net recalculation explains original debits and individual missing credits without mutating history', () => {
+  const snapshot={goldEconomy:{version:1,launchDateKey:'2026-11-10'},goldLedger:[
+    {id:'old-debit',playerId:'YOU',opponentId:'X',matchupId:'win',type:'matchup_theft',amount:-0.8,dateKey:'2026-11-14',balanceAfter:132.7},
+    {id:'repair',playerId:'YOU',type:'gold_recalculation_adjustment',amount:12.1,balanceAfter:144.8,dateKey:'2026-11-16',meta:{reason:'historical_gold_replay',runId:'verified-run',launchDateKey:'2026-11-10',throughDateKey:'2026-11-15'}},
+    {id:'later-debit',playerId:'YOU',opponentId:'X',matchupId:'later-win',type:'matchup_theft',amount:-1,dateKey:'2026-11-16'}
+  ],matchups:[
+    {id:'win',dateKey:'2026-11-14',playerAId:'YOU',playerBId:'X',scoreA:61,scoreB:60},
+    {id:'later-win',dateKey:'2026-11-16',playerAId:'YOU',playerBId:'X',scoreA:63,scoreB:60}
+  ]};
+  const before=JSON.stringify(snapshot),ctx=setup(snapshot);
+  const rows=ctx.buildHomePersonalGoldLedgerRows(snapshot);
+  assert.equal(rows.find(r=>r.id==='old-debit').__homeGoldReplayThrough,'2026-11-15');
+  assert.equal(rows.find(r=>r.id==='later-debit').__homeGoldReplayThrough,undefined);
+  const notice=ctx.getHomePersonalMissingGoldCreditNotice(snapshot);
+  const markup=ctx.buildHomePersonalGoldLedgerHtml(rows,5,ctx.getPlayerNameById,notice);
+  assert.match(markup,/Original debit: recorded win vs Alex/);
+  assert.match(markup,/Original incorrect debit retained/);
+  assert.match(markup,/Gold recalculation adjustment/);
+  assert.match(markup,/Review Gold debit: recorded win vs Alex/);
+  assert.match(notice,/1 recorded win without a matching Gold margin-credit entry/);
+  assert.match(notice,/1 recorded win lacks an individual margin-credit entry/);
+  assert.match(notice,/Preview again if scores were edited afterward/);
+  assert.equal(JSON.stringify(snapshot),before);
+  snapshot.goldLedger[1].meta.reason='december_replacement_slate_offset';
+  assert.equal(ctx.getHomeGoldReplayCoverage(snapshot),'');
+});
