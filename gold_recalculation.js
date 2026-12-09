@@ -208,6 +208,33 @@
     return Array.from(days,([dateKey,d])=>({dateKey,games:d.games,transactions:d.transactions}))
       .sort((a,b)=>a.dateKey.localeCompare(b.dateKey));
   }
+  // Legacy per-player history can reconstruct an ID-less copy of an
+  // explicitly identified game. Keep the authoritative game (and captured
+  // greed telemetry). Never silently drop a conflicting or ambiguous record.
+  function deduplicateHistoryCopies(matches) {
+    const explicit=new Map();
+    const pairKey=m=>JSON.stringify([m.when,...[m.a,m.b].sort()]);
+    for(const m of matches){
+      if(!m.gameId)continue;
+      const key=pairKey(m);
+      if(!explicit.has(key))explicit.set(key,[]);
+      explicit.get(key).push(m);
+    }
+    let duplicates=0;
+    const unique=matches.filter(m=>{
+      if(m.gameId||!(m.m.__goldSource==='gameHistory'||m.m.__taskPointsHistorySource==='gameHistory'))return true;
+      const candidates=explicit.get(pairKey(m))||[];
+      if(!candidates.length)return true; // Real history-only game.
+      const x=candidates[0],sameOrder=x.a===m.a;
+      if(candidates.length!==1||
+        Math.abs(m.sa-(sameOrder?x.sa:x.sb))>=0.0001||
+        Math.abs(m.sb-(sameOrder?x.sb:x.sa))>=0.0001)
+        throw Error('Ambiguous duplicate matchup in Gold history ('+m.when+'). No changes made.');
+      duplicates++;
+      return false;
+    });
+    return {unique,duplicates};
+  }
   function plan(s,options={}) {
     const until=throughDay(options.now||new Date()),launch=str(s?.goldEconomy?.launchDateKey);
     const inspected=checkLedger(s);
@@ -216,7 +243,8 @@
     if(typeof api?.collectCompleteMatchups!=='function'||typeof api?.matchupIdentity!=='function'
       ||typeof api?.effectiveTheftGreed!=='function')throw Error('Gold rules are not loaded. Refresh the page.');
     const ignored=new Set(s.goldEconomy.ignoredSameDayMatchupKeys||[]);
-    const matches=[],byId=new Map();
+    let matches=[];
+    const byId=new Map();
     let conflicting=0;
     for(const m of api.collectCompleteMatchups(s)){
       const when=dateKey(m),key=api.matchupIdentity(m),gameId=str(m?.id||m?.matchupId);
@@ -236,6 +264,8 @@
         ||(when+'T12:00:00.000Z'));
       matches.push({m,key,gameId,when,stamp,a,b,sa,sb,winner});
     }
+    const deduplicated=deduplicateHistoryCopies(matches);
+    matches=deduplicated.unique;
     matches.sort((x,y)=>x.when.localeCompare(y.when)||x.stamp.localeCompare(y.stamp)||x.key.localeCompare(y.key));
     const validIds=new Set(matches.map(m=>m.gameId).filter(Boolean));
     const events=[],frozen=[],missing=[];
@@ -284,7 +314,7 @@
     }
     changes.sort((a,b)=>a.playerId==='YOU'?-1:b.playerId==='YOU'?1:
       Math.abs(b.delta)-Math.abs(a.delta)||a.name.localeCompare(b.name));
-    return {launch,until,changes,stats:{games:matches.length,incorrectResults:conflicting,
+    return {launch,until,changes,stats:{games:matches.length,duplicateHistoryCopies:deduplicated.duplicates,incorrectResults:conflicting,
       affected:changes.length,frozenTransactions:frozen.length,externalTransactions:external,
       replacedDays,orphanTransactions:missing.length,orphanGames:replacedDays.reduce((n,d)=>n+d.games,0),
       totalChange:money(changes.reduce((n,r)=>n+tenth(r.delta),0))}};
@@ -378,6 +408,7 @@
           ' · <strong>Wallets changed:</strong> '+t.affected+
           ' · <strong>Net Gold change:</strong> '+(t.totalChange>0?'+':'')+t.totalChange.toFixed(1)+'</p>'+
           '<p><strong>Your Gold:</strong> '+(you?(you.before.toFixed(1)+' → '+you.after.toFixed(1)):'No change')+'</p>'+
+          (t.duplicateHistoryCopies?'<p><strong>Duplicate history copies ignored:</strong> '+t.duplicateHistoryCopies+' (original game records retained).</p>':'')+
           (t.orphanTransactions?'<p><strong>Replaced games:</strong> '+t.orphanGames+
             ' · <strong>Unmatched historical transactions:</strong> '+t.orphanTransactions+
             ' (original rows retained). '+t.replacedDays.map(d=>escape(d.dateKey)+': '+d.games+' games / '+d.transactions+' transactions').join('; ')+'</p>':'')+

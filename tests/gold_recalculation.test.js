@@ -310,3 +310,43 @@ test('December offsets do not bypass missing games, unbalanced evidence or dupli
     assert.throws(()=>h.api.preview(),/Replacement evidence is incomplete/);assert.equal(h.getWrites(),0);
   }
 });
+
+function historyCopy(s,day='2026-11-16',score=40){
+  // ID-less reciprocal per-player rows, like legacy season materialization.
+  s.gameHistory.push(
+    {dateKey:day,playerId:'A',opponentId:'B',score:30,winnerId:'B',loserId:'A'},
+    {dateKey:day,playerId:'B',opponentId:'A',score,winnerId:'B',loserId:'A'});
+}
+test('ID-less duplicate game history is not replayed twice; authoritative telemetry and ledger are preserved',()=>{
+  const baseline=install(state()).api.preview(),s=state();historyCopy(s);
+  const h=install(s),initial=h.getSaved(),p=h.api.preview();
+  assert.equal(p.stats.games,baseline.stats.games);
+  assert.equal(p.stats.duplicateHistoryCopies,1);
+  assert.deepEqual(clone(p.changes),clone(baseline.changes));
+  assert.equal(h.getWrites(),0);
+  h.api.commit();
+  assert.deepEqual(h.getSaved().goldLedger.slice(0,initial.goldLedger.length),initial.goldLedger);
+  assert.deepEqual(h.getSaved().gameHistory,initial.gameHistory);
+  assert.deepEqual(h.getSaved().matchups,initial.matchups);
+  assert.equal(h.api.preview().changes.length,0);
+});
+test('genuine history-only games still replay; conflicting scores or ambiguous explicit games fail closed',()=>{
+  const only=state();historyCopy(only,'2026-11-14');
+  const p=install(only).api.preview();
+  assert.equal(p.stats.games,3);assert.equal(p.stats.duplicateHistoryCopies,0);
+  const conflict=state();historyCopy(conflict,'2026-11-16',41);
+  const h=install(conflict);assert.throws(()=>h.api.preview(),/Ambiguous duplicate matchup/);assert.equal(h.getWrites(),0);
+  const ambiguous=state();historyCopy(ambiguous);ambiguous.matchups.push({...ambiguous.matchups[1],id:'another-explicit-game'});
+  const h2=install(ambiguous);assert.throws(()=>h2.api.preview(),/Ambiguous duplicate matchup/);assert.equal(h2.getWrites(),0);
+});
+test('delegated ranking collector history source marker deduplicates reversed player order too',()=>{
+  const h=install(state()),baseline=h.api.preview(),api=h.context.TaskPointsGreedGoldEconomy;
+  const original=api.collectCompleteMatchups;
+  // Emulate the delegated ranking collector's alternative source marker.
+  h.context.TaskPointsGreedGoldEconomy={...api,collectCompleteMatchups(s){
+    return [...original(s),{dateKey:'2026-11-16',playerAId:'A',playerBId:'B',scoreA:30,scoreB:40,__taskPointsHistorySource:'gameHistory'}];
+  }};
+  const p=h.api.preview();
+  assert.equal(p.stats.duplicateHistoryCopies,1);
+  assert.deepEqual(clone(p.changes),clone(baseline.changes));
+});
