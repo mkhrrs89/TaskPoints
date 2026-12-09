@@ -65,6 +65,63 @@
   }
   // A missing ID alone is NOT evidence of a replaced game. Require the original
   // settled, balanced award group and a complete one-to-one replacement slate.
+  // The December 1–2 recovery export explicitly offset obsolete awards.
+  // Recognize only this documented repair, and verify every referenced row
+  // and the complete saved replacement slate before trusting the offsets.
+  function verifyDecemberRepair(s,matches,missing,rawIds,settled,fail) {
+    const from='2026-12-01',through='2026-12-02';
+    const offsets=s.goldLedger.filter(e=>e.type===TYPE&&e?.meta?.reason==='december_replacement_slate_offset');
+    const candidates=missing.filter(e=>dateKey(e)>=from&&dateKey(e)<=through);
+    if(!offsets.length||!candidates.length)return new Set();
+    const ids=new Map(candidates.map(e=>[str(e.id),e])),covered=new Set(),wallets=new Set();
+    for(const offset of offsets){
+      const meta=offset.meta,who=str(offset.playerId),refs=meta.obsoleteTransactionIds;
+      if(meta.fromDateKey!==from||meta.throughDateKey!==through||dateKey(offset)!==through||
+        !who||wallets.has(who)||!Array.isArray(refs)||!refs.length)fail(from);
+      wallets.add(who);
+      let net=0;
+      for(const ref of refs){
+        const e=ids.get(str(ref));
+        if(!e||covered.has(str(ref))||str(e.playerId)!==who||rawIds.has(str(e.matchupId))||
+          !settled.has('id:'+str(e.matchupId)))fail(from);
+        covered.add(str(ref));net+=tenth(e.amount);
+      }
+      if(net!==tenth(meta.oldDecemberNet)||net!==-tenth(offset.amount))fail(from);
+    }
+    if(covered.size!==ids.size)fail(from);
+    const season=[s.currentSeason,...(Array.isArray(s.seasonHistory)?s.seasonHistory:[])]
+      .find(x=>str(x?.startDateKey||x?.startDate)<=from&&str(x?.endDateKey||x?.endDate)>=through&&Array.isArray(x?.playerPool));
+    const roster=new Set((season?.playerPool||[]).map(p=>str(p?.id||p?.playerId||p)).filter(Boolean));
+    if(roster.size<4||!roster.has('YOU'))fail(from);
+    const ledgerByGame=new Map();
+    for(const e of s.goldLedger){
+      if(e.type!=='matchup_margin'&&e.type!=='matchup_theft')continue;
+      const id=str(e.matchupId);
+      if(!ledgerByGame.has(id))ledgerByGame.set(id,[]);
+      ledgerByGame.get(id).push(e);
+    }
+    for(const when of [from,through]){
+      const old=candidates.filter(e=>dateKey(e)===when);
+      const oldPlayers=new Set(old.flatMap(e=>[str(e.playerId),str(e.opponentId)]));
+      const daily=matches.filter(m=>m.when===when),seen=new Set();
+      if(!old.length||daily.length*2!==roster.size)fail(when);
+      for(const m of daily){
+        if(!m.gameId||!roster.has(m.a)||!roster.has(m.b)||seen.has(m.a)||seen.has(m.b))fail(when);
+        seen.add(m.a);seen.add(m.b);
+        const rows=ledgerByGame.get(m.gameId)||[];
+        if(rows.some(e=>dateKey(e)!==when||
+          !((str(e.playerId)===m.a&&str(e.opponentId)===m.b)||(str(e.playerId)===m.b&&str(e.opponentId)===m.a))))fail(when);
+        if(!settled.has('id:'+m.gameId)){
+          // A completed YOU game may have been blocked by the daily settlement
+          // guard because its NPC opponent already had an obsolete award.
+          const opponent=m.a==='YOU'?m.b:m.b==='YOU'?m.a:'';
+          if(!opponent||!oldPlayers.has(opponent)||rows.length||m.m.goldOutcome?.settled===true)fail(when);
+        }else if(!rows.length&&m.sa!==m.sb)fail(when);
+      }
+      if([...oldPlayers].some(p=>!seen.has(p)))fail(when);
+    }
+    return new Set([from,through]);
+  }
   function verifyReplacedGames(s, matches, missing, launch) {
     const fail=(when)=>{throw Error('Historical Gold transaction lacks a final recorded game ('+when+'). Replacement evidence is incomplete; no changes made.');};
     const rawIds=new Set(), settled=new Set(s.goldEconomy.settledMatchupKeys||[]);
@@ -82,12 +139,16 @@
       if(!groups.has(id))groups.set(id,[]);
       groups.get(id).push(e);
     }
+    const documentedDays=verifyDecemberRepair(s,matches,missing,rawIds,settled,fail);
     for(const [id,rows] of groups){
       const when=dateKey(rows[0]), margins=rows.filter(e=>e.type==='matchup_margin');
       const theft=rows.filter(e=>e.type==='matchup_theft');
-      const m=margins[0], winner=str(m?.playerId), loser=str(m?.opponentId);
-      if(rows.some(e=>dateKey(e)!==when)||margins.length!==1||!winner||!loser||
-        winner===loser||winner==='YOU'||loser==='YOU'||tenth(m.amount)<=0)fail(when);
+      const documented=documentedDays.has(when);
+      const m=margins[0], gainRow=theft.find(e=>tenth(e.amount)>0);
+      const winner=str((m||gainRow)?.playerId), loser=str((m||gainRow)?.opponentId);
+      if(rows.some(e=>dateKey(e)!==when)||margins.length>1||(!documented&&margins.length!==1)||
+        !winner||!loser||winner===loser||(!documented&&(winner==='YOU'||loser==='YOU'))||
+        (m&&tenth(m.amount)<=0)||(!m&&!theft.length))fail(when);
       // Zero theft legitimately has no transfer rows. Otherwise require a full,
       // reciprocal transfer with matching transfer ID and exact signed amounts.
       if(theft.length){
@@ -110,6 +171,7 @@
       currentLedger.get(id).push(e);
     }
     for(const [when,d] of days){
+      if(documentedDays.has(when))continue; // Stronger explicit offset and full-roster verification above.
       // Require a complete replacement slate, not an isolated missing game.
       if(d.games<2)fail(when);
       const surviving=new Set(), outsiders=new Set();

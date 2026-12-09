@@ -261,3 +261,52 @@ test('UI recovery path blocks on failed snapshot or changed saved state',async()
   const t=install(crossedSlate(),{core:{async createVerifiedGoldRepairBackup(){const s=t.getSaved();s.notes='changed';t.localStorage.setItem('taskpoints_v1',JSON.stringify(s));return {};}}});
   t.api.preview();await assert.rejects(()=>t.api.commitWithRecovery(),/changed.*fresh preview/i);assert.equal(t.getWrites(),0);
 });
+
+function documentedDecemberRepair(){
+  const s=state(),from='2026-12-01',through='2026-12-02';
+  s.players=[{id:'A',greed:100},{id:'B',greed:100},{id:'C',greed:100}];
+  s.currentSeason={startDateKey:from,endDateKey:'2026-12-31',playerPool:['YOU','A','B','C'].map(id=>({id}))};
+  s.matchups=[];s.goldEconomy.settledMatchupKeys=[];s.goldLedger=[];
+  const bal=new Map();
+  function row(e){const after=Math.round(((bal.get(e.playerId)||0)+e.amount)*10)/10;bal.set(e.playerId,after);s.goldLedger.push({...e,balanceAfter:after});}
+  for(const p of ['YOU','A','B','C'])row({id:'open-'+p,type:'opening_balance',dateKey:s.goldEconomy.launchDateKey,playerId:p,amount:100});
+  function award(id,day,w,l,margin){
+    s.goldEconomy.settledMatchupKeys.push('id:'+id);
+    if(margin)row({id:id+'-m',type:'matchup_margin',dateKey:day,matchupId:id,playerId:w,opponentId:l,amount:margin});
+    for(const [suffix,p,o,amount] of [['g',w,l,1],['l',l,w,-1]])row({id:id+'-'+suffix,type:'matchup_theft',dateKey:day,matchupId:id,transferId:id+'-t',playerId:p,opponentId:o,amount});
+  }
+  award('old1',from,'YOU','A',1);award('old2',from,'B','C',0);
+  award('old3',through,'A','B',2);
+  const obsolete=s.goldLedger.filter(e=>e.matchupId);
+  for(const who of ['YOU','A','B','C']){
+    const rows=obsolete.filter(e=>e.playerId===who),net=rows.reduce((n,e)=>n+e.amount,0);
+    row({id:'offset-'+who,type:'gold_recalculation_adjustment',dateKey:through,playerId:who,amount:-net,
+      meta:{reason:'december_replacement_slate_offset',fromDateKey:from,throughDateKey:through,obsoleteTransactionIds:rows.map(e=>e.id),oldDecemberNet:net}});
+  }
+  award('new1',from,'A','YOU',1);award('new2',from,'B','C',1);award('new3',through,'B','C',1);
+  for(const [id,day,a,b] of [['new1',from,'A','YOU'],['new2',from,'B','C'],['new3',through,'B','C'],['new4',through,'YOU','A']])
+    s.matchups.push({id,dateKey:day,playerAId:a,playerBId:b,scoreA:40,scoreB:30});
+  return s;
+}
+test('explicit December offsets verify theft-only, obsolete YOU, and blocked final YOU games; replay is idempotent',()=>{
+  const h=install(documentedDecemberRepair());h.setClock('2026-12-08T15:00:00-05:00');
+  const before=h.getSaved(),p=h.api.preview();
+  assert.equal(p.stats.orphanGames,3);assert.equal(p.stats.orphanTransactions,8);assert.equal(p.stats.games,4);assert.equal(h.getWrites(),0);
+  h.api.commit();
+  assert.deepEqual(h.getSaved().goldLedger.slice(0,before.goldLedger.length),before.goldLedger);
+  assert.deepEqual(h.getSaved().matchups,before.matchups);
+  assert.equal(h.api.preview().changes.length,0);
+});
+test('December offsets do not bypass missing games, unbalanced evidence or duplicate references',()=>{
+  for(const corrupt of [
+    s=>s.matchups.pop(),
+    s=>s.goldLedger.find(e=>e.id==='offset-A').meta.oldDecemberNet++,
+    s=>s.goldLedger.find(e=>e.id==='offset-A').meta.obsoleteTransactionIds.push('old1-l'),
+    s=>s.matchups.find(e=>e.id==='new4').playerBId='C',
+    s=>s.goldEconomy.settledMatchupKeys=s.goldEconomy.settledMatchupKeys.filter(k=>k!=='id:old1'),
+    s=>s.goldLedger.find(e=>e.id==='offset-A').meta.reason='unknown'
+  ]){
+    const s=documentedDecemberRepair();corrupt(s);const h=install(s);h.setClock('2026-12-08T15:00:00-05:00');
+    assert.throws(()=>h.api.preview(),/Replacement evidence is incomplete/);assert.equal(h.getWrites(),0);
+  }
+});
