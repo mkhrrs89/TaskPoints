@@ -2627,6 +2627,15 @@ header,
 .task-notes-input{width:100%;font-size:16px;resize:vertical;min-height:3rem;line-height:1.4}
 .task-notes-panel .task-notes-input{margin-top:5px}
 .task-notes-buttons{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:8px}
+.task-notes-mode{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:.875rem;min-height:34px;cursor:pointer}
+.task-notes-mode input{width:18px;height:18px;accent-color:#328b8b}
+.task-note-checklist{display:grid;gap:2px;margin-top:4px}
+.task-note-check-row{display:flex;align-items:center;text-align:left;gap:10px;width:100%;min-height:44px;padding:5px 2px;background:transparent;border:0;color:inherit;cursor:pointer;touch-action:manipulation}
+.task-note-checkbox{display:grid;place-items:center;width:22px;height:22px;flex:0 0 22px;border:1.5px solid #94a3b8;border-radius:5px;color:transparent;font-size:15px;font-weight:700}
+.task-note-check-row[aria-checked="true"] .task-note-checkbox{background:#1e666d;border-color:#5dc6c5;color:#fff}
+.task-note-check-label{font-size:.875rem;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;line-height:1.4}
+.task-note-check-row[aria-checked="true"] .task-note-check-label{text-decoration:line-through;opacity:.7}
+.task-note-check-row:focus-visible{outline:2px solid #5dc6c5;outline-offset:1px;border-radius:5px}
 .task-tags{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
 
 .task-completion-animating{

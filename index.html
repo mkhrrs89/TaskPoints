@@ -210,14 +210,14 @@ Nothing visible on the page is built here. === -->
   
   <!-- Your app scripts + CSS -->
 <link rel="preload" href="assets/tailwind.css" as="style">
-<link rel="preload" href="styles.css?v=20261209-vice-freezes-1" as="style">
+<link rel="preload" href="styles.css?v=20261210-note-checklists-1" as="style">
 
 <link rel="stylesheet" href="assets/tailwind.css" media="print" onload="this.media='all'">
-<link rel="stylesheet" href="styles.css?v=20261209-vice-freezes-1" media="print" onload="this.media='all'">
+<link rel="stylesheet" href="styles.css?v=20261210-note-checklists-1" media="print" onload="this.media='all'">
 
 <noscript>
   <link rel="stylesheet" href="assets/tailwind.css">
-  <link rel="stylesheet" href="styles.css?v=20261209-vice-freezes-1">
+  <link rel="stylesheet" href="styles.css?v=20261210-note-checklists-1">
 </noscript>
   <style>
 
@@ -12223,39 +12223,83 @@ function showTrashToast(taskId){
 function normalizeTaskNotes(value) {
   return typeof value === 'string' && value.trim() ? value : '';
 }
+// Checklist metadata belongs to the task record. Line numbers refer to
+// nonblank lines in the note, not task IDs or completion records.
+function taskNoteLines(value) {
+  return normalizeTaskNotes(value).split(/\r\n|\r|\n/).filter(line => line.trim());
+}
+function taskNoteCheckedLines(task) {
+  const length = taskNoteLines(task?.notes).length;
+  return Array.from(new Set((Array.isArray(task?.notesCheckedLines) ? task.notesCheckedLines : [])
+    .filter(index => Number.isInteger(index) && index >= 0 && index < length))).sort((a,b) => a-b);
+}
+function remapTaskNoteChecks(task, nextNotes) {
+  // Match duplicate lines in occurrence order; never copy a check onto an
+  // unrelated line simply because it occupies the same index.
+  const previous = taskNoteLines(task?.notes);
+  const checked = new Set(taskNoteCheckedLines(task));
+  const occurrences = new Map();
+  previous.forEach((line,index) => {
+    const key = line.trim();
+    if (!occurrences.has(key)) occurrences.set(key, {values:[],cursor:0});
+    occurrences.get(key).values.push(checked.has(index));
+  });
+  return taskNoteLines(nextNotes).flatMap((line,index) => {
+    const group = occurrences.get(line.trim());
+    return group && group.values[group.cursor++] === true ? [index] : [];
+  });
+}
+function taskNoteMode(task) {
+  return task?.notesMode === 'checklist' ? 'checklist' : 'text';
+}
 function taskNotesIndicator(task) {
   return normalizeTaskNotes(task?.notes) ? '<span class="task-notes-indicator" role="img" aria-label="Has notes" title="Has notes"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2.5h7l3 3v8H3zM10 2.5v3h3M5.5 8h5M5.5 10.5h5"/></svg></span>' : '';
 }
 function renderTaskNotesPanel(task) {
   const id = escapeHtml(task.id);
   const notes = normalizeTaskNotes(task.notes);
+  const mode = taskNoteMode(task);
   if (taskNotesDrafts.has(task.id)) {
+    const draft = taskNotesDrafts.get(task.id);
     return `<section class="task-notes-panel" data-task-notes-panel>
       <label class="text-xs muted" for="task-notes-${id}">Notes</label>
-      <textarea id="task-notes-${id}" class="input task-notes-input" rows="4" data-task-notes-editor data-task-id="${id}">\n${escapeHtml(taskNotesDrafts.get(task.id))}</textarea>
+      <textarea id="task-notes-${id}" class="input task-notes-input" rows="4" data-task-notes-editor data-task-id="${id}">\n${escapeHtml(draft.text)}</textarea>
+      <label class="task-notes-mode"><input type="checkbox" data-task-notes-mode data-task-id="${id}" ${draft.mode === 'checklist' ? 'checked' : ''}> Checklist notes <span class="muted">(one item per line)</span></label>
       <div class="task-notes-buttons">
         <button type="button" class="btn btn-success btn-task" data-task-action="notes-save" data-task-id="${id}">Save notes</button>
         <button type="button" class="btn btn-ghost btn-task" data-task-action="notes-cancel" data-task-id="${id}">Cancel</button>
       </div>
     </section>`;
   }
+  const checked = new Set(taskNoteCheckedLines(task));
+  const checklist = mode === 'checklist' && notes
+    ? '<div class="task-note-checklist" role="group" aria-label="Notes checklist">' +
+      taskNoteLines(notes).map((line,index) => `<button type="button" role="checkbox" aria-checked="${checked.has(index)}" class="task-note-check-row" data-task-action="notes-toggle" data-task-id="${id}" data-note-line="${index}"><span class="task-note-checkbox" aria-hidden="true">✓</span><span class="task-note-check-label">${escapeHtml(line)}</span></button>`).join('') + '</div>'
+    : '';
   return `<section class="task-notes-panel" data-task-notes-panel>
-    <div class="task-notes-heading"><span class="text-xs muted">Notes</span>
+    <div class="task-notes-heading"><span class="text-xs muted">${mode === 'checklist' ? 'Notes checklist' : 'Notes'}</span>
       <button type="button" class="btn btn-ghost btn-task" data-task-action="notes-edit" data-task-id="${id}">${notes ? 'Edit notes' : 'Add notes'}</button>
     </div>
-    ${notes ? '<div class="task-notes-text">'+escapeHtml(notes)+'</div>' : ''}
+    ${checklist || (notes ? '<div class="task-notes-text">'+escapeHtml(notes)+'</div>' : '')}
   </section>`;
 }
-function saveTaskNotes(id, value) {
+function saveTaskNotes(id, value, mode, checkedOverride, options = {}) {
   const task = state.tasks.find(t => t.id === id);
   if (!task || !assertTaskActionMutationWritable()) return false;
   const notes = normalizeTaskNotes(value);
-  if (notes === normalizeTaskNotes(task.notes)) {
+  const notesMode = mode == null ? taskNoteMode(task) : taskNoteMode({notesMode:mode});
+  // Retain matching checkmarks even when switching back to text temporarily.
+  const notesCheckedLines = checkedOverride == null
+    ? remapTaskNoteChecks(task, notes)
+    : taskNoteCheckedLines({notes, notesCheckedLines:checkedOverride});
+  const finish = () => {
     taskNotesDrafts.delete(id);
-    renderTasks(state);
+    if (options.render !== false) renderTasks(state);
     return true;
-  }
-  const next = { ...task, notes, updatedAtISO: new Date().toISOString() };
+  };
+  if (notes === normalizeTaskNotes(task.notes) && notesMode === taskNoteMode(task)
+    && JSON.stringify(notesCheckedLines) === JSON.stringify(taskNoteCheckedLines(task))) return finish();
+  const next = { ...task, notes, notesMode, notesCheckedLines, updatedAtISO: new Date().toISOString() };
   try {
     if (TaskPointsCore?.journalTaskMutation) {
       const revisionBefore = readHomeStateRevision();
@@ -12274,12 +12318,23 @@ function saveTaskNotes(id, value) {
     }
   } catch (error) {
     console.warn('Task notes save failed; draft retained.', error);
-    alert('Could not save notes safely. Your draft is still here. Please try again.');
+    alert(options.render === false ? 'Could not save the checkmark safely. Please try again.' : 'Could not save notes safely. Your draft is still here. Please try again.');
     return false;
   }
-  taskNotesDrafts.delete(id);
-  renderTasks(state);
-  return true;
+  return finish();
+}
+
+function toggleTaskNoteLine(id, index) {
+  const task = state.tasks.find(t => t.id === id);
+  if (!task || taskNoteMode(task) !== 'checklist' || !Number.isInteger(index)
+    || index < 0 || index >= taskNoteLines(task.notes).length) return null;
+  const checked = new Set(taskNoteCheckedLines(task));
+  const nextChecked = !checked.has(index);
+  if (nextChecked) checked.add(index);
+  else checked.delete(index);
+  // Only journal the parent task's note metadata. No completeTask(), score,
+  // history, or parent completion/status changes; no full list repaint.
+  return saveTaskNotes(id, task.notes, 'checklist', [...checked], {render:false}) ? nextChecked : null;
 }
 
 function renderTasks(stateInput = null){
@@ -13330,6 +13385,7 @@ function initTaskListDelegation(){
 
   const handleTaskAction = (e) => {
     if (!(e.target instanceof Element)) return;
+    if (e.target.closest('[data-task-notes-panel]') && !e.target.closest('[data-task-action]')) return;
 
     const groupToggle = e.target.closest('[data-task-group-toggle]');
     if (groupToggle && !e.target.closest('[data-task-action]')) {
@@ -13410,17 +13466,25 @@ function initTaskListDelegation(){
       case 'notes-edit': {
         const task = state.tasks.find(t => t.id === id);
         if (!task) return;
-        taskNotesDrafts.set(id, normalizeTaskNotes(task.notes));
+        taskNotesDrafts.set(id, {text:normalizeTaskNotes(task.notes), mode:taskNoteMode(task)});
         renderTasks(state);
         list.querySelector('[data-task-notes-editor]')?.focus();
         break;
       }
       case 'notes-save': {
-        const input = btn.closest('[data-task-notes-panel]')?.querySelector('[data-task-notes-editor]');
+        const panel = btn.closest('[data-task-notes-panel]');
+        const input = panel?.querySelector('[data-task-notes-editor]');
         if (input) {
-          taskNotesDrafts.set(id, input.value);
-          saveTaskNotes(id, input.value);
+          const mode = panel.querySelector('[data-task-notes-mode]')?.checked ? 'checklist' : 'text';
+          taskNotesDrafts.set(id, {text:input.value, mode});
+          saveTaskNotes(id, input.value, mode);
         }
+        break;
+      }
+      case 'notes-toggle': {
+        const index = Number(btn.dataset.noteLine);
+        const checked = toggleTaskNoteLine(id, index);
+        if (checked !== null) btn.setAttribute('aria-checked', String(checked));
         break;
       }
       case 'notes-cancel':
@@ -13445,10 +13509,21 @@ function initTaskListDelegation(){
   list.addEventListener('click', handleTaskAction);
   list.addEventListener('input', e => {
     const input = e.target;
-    if (input?.matches?.('[data-task-notes-editor]')) taskNotesDrafts.set(input.dataset.taskId, input.value);
+    if (input?.matches?.('[data-task-notes-editor]')) {
+      const draft = taskNotesDrafts.get(input.dataset.taskId);
+      if (draft) draft.text = input.value;
+    }
+  });
+  list.addEventListener('change', e => {
+    const input = e.target;
+    if (input?.matches?.('[data-task-notes-mode]')) {
+      const draft = taskNotesDrafts.get(input.dataset.taskId);
+      if (draft) draft.mode = input.checked ? 'checklist' : 'text';
+    }
   });
   list.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
+    if (e.target.closest('[data-task-notes-panel]')) return;
 
     const groupToggle = e.target.closest('[data-task-group-toggle]');
     if (groupToggle) {
@@ -14747,6 +14822,8 @@ const task = {
   id: crypto.randomUUID(),
   title,
   notes: normalizeTaskNotes($('taskNotesInput')?.value),
+  notesMode: $('taskNotesChecklistInput')?.checked ? 'checklist' : 'text',
+  notesCheckedLines: [],
   importance: $('importanceInput').value,
   dueDateISO: $('dueDateInput').value || null,
   originalDueDateISO: $('dueDateInput').value || null,
@@ -14919,6 +14996,7 @@ function clearForm(){
   if ($('repeatCustomUnit')) $('repeatCustomUnit').value='day';
   if ($('tagsInput')) $('tagsInput').value='';          // ⬅ new
   if ($('taskNotesInput')) $('taskNotesInput').value='';
+  if ($('taskNotesChecklistInput')) $('taskNotesChecklistInput').checked=false;
   if (repeatCustomRow) repeatCustomRow.classList.add('hidden');
 }
 
@@ -17276,6 +17354,7 @@ function tpPerfMark(label) {
       >
 
       <textarea id="taskNotesInput" class="input task-notes-input" rows="2" aria-label="Notes (optional)" placeholder="Notes (optional)"></textarea>
+      <label class="task-notes-mode"><input type="checkbox" id="taskNotesChecklistInput"> Checklist notes <span class="muted">(one item per line)</span></label>
       <button id="addBtn" class="btn btn-primary">Add Task</button>
     </div>
   </div>
