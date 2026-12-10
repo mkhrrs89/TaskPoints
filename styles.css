@@ -3098,6 +3098,12 @@ header,
   box-shadow: 0 0 0 1px rgba(255,255,255,0.06) inset;
 }
 
+.habitDay.viceDay.failed.streak-freeze-used{
+  border:2px solid rgba(222,235,242,.96) !important;
+  box-shadow:0 0 0 1px rgba(222,235,242,.3) inset !important;
+  color:#f8fafc !important;
+  font-weight:800 !important;
+}
 .habitDay.viceDay.failed.past-failed{
   color: rgba(255,255,255,0.18) !important;
 }

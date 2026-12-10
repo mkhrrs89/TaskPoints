@@ -111,13 +111,13 @@ test('complete or half-complete manual dates are dormant and do not consume free
   assert.equal(core.getHabitManualFreezeEligibility(h, s, '2026-10-14', '2026-11-02').reason, 'completed');
 });
 
-test('manual spending rejects future/current dates, vices, disabled multipliers and zero credits', () => {
+test('manual spending rejects future/current dates, disabled multipliers and zero credits', () => {
   const done = ['2026-10-12']; // no silver week yet, so no credits exist
   const h = makeHabit(done);
   const s = state(h);
   assert.equal(core.getHabitManualFreezeEligibility(h, s, '2026-11-02', '2026-11-02').reason, 'not_closed');
   assert.equal(core.getHabitManualFreezeEligibility(h, s, '2026-11-03', '2026-11-02').reason, 'not_closed');
-  assert.equal(core.getHabitManualFreezeEligibility({ ...h, category: 'vice' }, s, '2026-10-20', '2026-11-02').reason, 'disabled');
+  assert.equal(core.getHabitManualFreezeEligibility({ ...h, category: 'vice' }, s, '2026-10-20', '2026-11-02').reason, 'no_credits');
   assert.equal(core.getHabitManualFreezeEligibility({ ...h, streakMultiplierEnabled: false }, s, '2026-10-20', '2026-11-02').reason, 'disabled');
   assert.equal(core.getHabitManualFreezeEligibility(h, s, '2026-10-20', '2026-11-02').reason, 'no_credits');
 });

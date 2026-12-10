@@ -8957,6 +8957,11 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
   // projection of canonical habit/completion history, not separate storage.
   const HABIT_FREEZE_EARN_START = '2026-10-12';
   const HABIT_FREEZE_SPEND_START = '2026-11-02';
+  // Vices inherit earned silver credits, but do not automatically rewrite pre-launch scoring.
+  const VICE_FREEZE_SPEND_START = '2026-12-09';
+  function habitFreezeSpendStart(habit) {
+    return habit?.category === 'vice' ? VICE_FREEZE_SPEND_START : HABIT_FREEZE_SPEND_START;
+  }
 
   // Manual freezes are per-habit, user-selected missed dates. A manual date
   // uses one earned silver credit but never adds a completion or awards points.
@@ -8964,7 +8969,6 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
   function getHabitFreezeStatus(habit, state, asOfDayKey = todayKey()) {
     const empty = { balance: 0, earned: 0, spent: 0, streak: 0, protectedDays: [] };
     if (!habit || habit.streakMultiplierEnabled !== true
-      || (habit.category || 'habit') === 'vice'
       || !/^\d{4}-\d{2}-\d{2}$/.test(String(asOfDayKey))) return empty;
 
     const done = new Set((Array.isArray(habit.doneKeys) ? habit.doneKeys : [])
@@ -8972,10 +8976,11 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     const failed = new Set((Array.isArray(habit.failedKeys) ? habit.failedKeys : [])
       .filter(key => /^\d{4}-\d{2}-\d{2}$/.test(String(key))));
     const fractions = new Map();
+    const isVice = habit.category === 'vice';
     for (const entry of (Array.isArray(state?.completions) ? state.completions : [])) {
-      if (entry?.source !== 'habit' || String(entry.habitId || '') !== String(habit.id)
+      if (entry?.source !== (isVice ? 'vice' : 'habit') || String(entry.habitId || '') !== String(habit.id)
         || !entry.dayKey || fractions.has(entry.dayKey)) continue;
-      fractions.set(entry.dayKey, getHabitCompletionFraction(entry));
+      fractions.set(entry.dayKey, isVice ? 1 : getHabitCompletionFraction(entry));
     }
     const lastClosed = addDaysToDateKey(asOfDayKey, -1);
     const isComplete = key => done.has(key) && !failed.has(key);
@@ -9027,7 +9032,7 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
           protectedDays.push(key);
           protectedMiss = true;
         } else {
-          const freezeCanSpend = key >= HABIT_FREEZE_SPEND_START
+          const freezeCanSpend = key >= habitFreezeSpendStart(habit)
             && (!habit.streakMultiplierStartDateKey
                 || key >= habit.streakMultiplierStartDateKey)
             && eligible && streak >= 2 && availableAuto > 0 && autoSpent < autoBudget;
@@ -9068,14 +9073,14 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     const spent = manualDays.size + autoSpent;
     return {
       balance: Math.max(0, earned - spent),
-      earned, spent, streak, protectedDays, manualProtectedDays
+      earned, spent, streak: isVice && failed.has(asOfDayKey) ? 0 : streak, protectedDays, manualProtectedDays
     };
   }
 
   function getHabitManualFreezeEligibility(habit, state, dayKeyStr, asOfDayKey = todayKey()) {
     const day = String(dayKeyStr || '');
     const asOf = String(asOfDayKey || '');
-    if (!habit || habit.streakMultiplierEnabled !== true || (habit.category || 'habit') === 'vice')
+    if (!habit || habit.streakMultiplierEnabled !== true)
       return { ok: false, reason: 'disabled' };
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !/^\d{4}-\d{2}-\d{2}$/.test(asOf) || day >= asOf)
       return { ok: false, reason: 'not_closed' };
@@ -9109,8 +9114,8 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
 
   function getHabitStreakDayForKey(habit, dayKeyStr, state = null) {
     if (!habit || !dayKeyStr) return 0;
-    if (state && habit.streakMultiplierEnabled === true && (habit.category || 'habit') !== 'vice'
-      && (dayKeyStr >= HABIT_FREEZE_SPEND_START
+    if (state && habit.streakMultiplierEnabled === true
+      && (dayKeyStr >= habitFreezeSpendStart(habit)
         || (Array.isArray(habit.manualStreakFreezeDays)
           && habit.manualStreakFreezeDays.some(key => key < dayKeyStr)))) {
       return getHabitFreezeStatus(habit, state, dayKeyStr).streak;
@@ -9258,9 +9263,8 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
 
       if (done.has(today) || failed.has(today)) continue;
       let streak = countStreakEndingOn(done, yesterday);
-      if (today >= HABIT_FREEZE_SPEND_START
-        && habit.streakMultiplierEnabled === true
-        && (habit.category || 'habit') !== 'vice') {
+      if ((today >= habitFreezeSpendStart(habit) || (Array.isArray(habit.manualStreakFreezeDays) && habit.manualStreakFreezeDays.some(key => key < today)))
+        && habit.streakMultiplierEnabled === true) {
         // A freeze preserves the accumulated streak even when yesterday (or
         // an earlier day) was missed. Keep "streaks at risk" in sync with
         // the Home streak display, including pending journal overlays.

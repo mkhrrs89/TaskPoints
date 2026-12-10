@@ -122,7 +122,7 @@ test('backfilling a missed day refunds its freeze; editing a half day also recom
   assert.equal(Object.hasOwn(h, 'freezesRemaining'), false);
 });
 
-test('disabled multipliers and vices do not use freezes', () => {
+test('disabled multipliers do not use freezes; vices retain opening credits without pre-launch automatic spending', () => {
   const h = habit(keys('2026-10-12', '2026-11-01'), { streakMultiplierEnabled: false });
   const s = state(h);
   assert.deepEqual(status(h, s, '2026-11-04'), {
@@ -130,7 +130,7 @@ test('disabled multipliers and vices do not use freezes', () => {
   });
   const vice = habit(h.doneKeys, { category: 'vice', streakMultiplierEnabled: true });
   assert.equal(status(vice, state(vice), '2026-11-04').spent, 0);
-  assert.equal(status(vice, state(vice), '2026-11-04').earned, 0);
+  assert.equal(status(vice, state(vice), '2026-11-04').earned, 3);
 });
 
 test('freeze threshold earns one as soon as met, never twice in one week', () => {
@@ -185,7 +185,7 @@ test('Home indexes completion rows once for all habit freeze status calculations
 test('Streaks completed table follows canonical freeze-aware streak length', () => {
   assert.match(streaksPage, /currentStreak = core\.getHabitFreezeStatus\(projectedHabit, state, todayKey\)\.streak/);
   assert.match(streaksPage, /if \(currentStreak > 0\) current\.push\(makeRow\(habit, currentStreak, todayKey, state\)\)/);
-  assert.match(streaksPage, /src="scoring_core\.js\?v=20261102-freeze-silver-credit-2"/);
+  assert.match(streaksPage, /src="scoring_core\.js\?v=20261209-vice-freezes-1"/);
 });
 
 test('a spent freeze uses bordered brushed-metal styling without changing freeze behavior', () => {
@@ -220,4 +220,38 @@ test('a refunded or spent freeze changes the protected-day projection without ch
   assert.equal(after.balance, 3);
   assert.equal(after.earned, before.earned, 'backfilling a frozen day cannot earn the same silver week twice');
   assert.ok(!after.protectedDays.includes('2026-11-02'));
+});
+
+test('vice freeze launch protects neutral and failed closed days without changing old scores or recording completions', () => {
+  const h = habit(keys('2026-12-01','2026-12-08').concat('2026-12-11'), {category:'vice',failedKeys:['2026-12-09'],daysPerCompleteWeek:2});
+  const s = state(h,h.doneKeys.map(key=>({...entry(key),source:'vice'})));
+  const before = JSON.stringify(s);
+  const opening = status(h,s,'2026-12-09');
+  assert.equal(opening.balance,2);
+  assert.equal(opening.spent,0);
+  assert.equal(opening.streak,0,'today explicitly failed');
+  const after = status(h,s,'2026-12-11');
+  assert.deepEqual(after.protectedDays,['2026-12-09','2026-12-10']);
+  assert.equal(after.streak,9);
+  assert.equal(core.pointsForCompletion({...entry('2026-12-11'),source:'vice'},s),10.83);
+  assert.equal(core.pointsForCompletion({...entry('2026-12-08'),source:'vice'},s),10.72);
+  assert.equal(JSON.stringify(s),before);
+  const risk = core.getAtRiskStreakRows(s,{todayKey:'2026-12-10',pendingDeltas:[]});
+  assert.equal(risk[0].streak,8);
+  const manually = {...h,doneKeys:h.doneKeys.filter(d=>d!=='2026-12-04')};
+  const elig = core.getHabitManualFreezeEligibility(manually,state(manually),'2026-12-04','2026-12-08');
+  assert.equal(elig.ok,true);
+  const frozen = {...manually,manualStreakFreezeDays:['2026-12-04']};
+  assert.deepEqual(core.normalizeImportedFullBackupState({habits:[frozen],tasks:[],completions:[]},{}).habits[0].manualStreakFreezeDays,['2026-12-04']);
+  assert.equal(status({...h,streakMultiplierEnabled:false},s,'2026-12-11').spent,0);
+});
+test('vice UI retains failed red state with freeze border and supports the shared long press',()=>{
+  const section=home.slice(home.indexOf('function renderVices(){'),home.indexOf('function openHabitModal()'));
+  assert.match(section,/getHabitFreezeStatus/);
+  assert.match(section,/habit-silver-weeks/);
+  assert.match(section,/streak-freeze-used/);
+  assert.match(section,/showHabitFreezePopup\(gesture\.habitId, gesture\.dayKey\)/);
+  assert.match(section,/if \(gesture\.longPressed\)/);
+  assert.match(section,/clearLongPressTimer\(tap\)/);
+  assert.match(section,/contextmenu/);
 });

@@ -288,7 +288,7 @@
 
   <div id="bottomToolbarMount"></div>
 
-  <script src="scoring_core.js?v=20261102-freeze-silver-credit-2"></script>
+  <script src="scoring_core.js?v=20261209-vice-freezes-1"></script>
   <script>
     (function () {
       'use strict';
@@ -575,7 +575,6 @@
             let currentStreak = countStreakEndingOn(status.done, todayKey);
             if (todayKey >= '2026-11-02'
               && habit.streakMultiplierEnabled === true
-              && (habit.category || 'habit') !== 'vice'
               && typeof core?.getHabitFreezeStatus === 'function') {
               // Include previously frozen days in the displayed streak without
               // counting them as completed days or mutating the journal.

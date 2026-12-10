@@ -210,14 +210,14 @@ Nothing visible on the page is built here. === -->
   
   <!-- Your app scripts + CSS -->
 <link rel="preload" href="assets/tailwind.css" as="style">
-<link rel="preload" href="styles.css?v=20261209-task-notes-1" as="style">
+<link rel="preload" href="styles.css?v=20261209-vice-freezes-1" as="style">
 
 <link rel="stylesheet" href="assets/tailwind.css" media="print" onload="this.media='all'">
-<link rel="stylesheet" href="styles.css?v=20261209-task-notes-1" media="print" onload="this.media='all'">
+<link rel="stylesheet" href="styles.css?v=20261209-vice-freezes-1" media="print" onload="this.media='all'">
 
 <noscript>
   <link rel="stylesheet" href="assets/tailwind.css">
-  <link rel="stylesheet" href="styles.css?v=20261209-task-notes-1">
+  <link rel="stylesheet" href="styles.css?v=20261209-vice-freezes-1">
 </noscript>
   <style>
 
@@ -1842,7 +1842,7 @@ Nothing visible on the page is built here. === -->
     window.__tpCompleteBootView(window.__tpBootRevealPending);
   }
 </script>
-<script src="/scoring_core.js"></script>  
+<script src="/scoring_core.js?v=20261209-vice-freezes-1"></script>  
 <script src="home_rank_percentile_line.js?v=20261104-season4-opponent-record-1"></script>
 <script src="gold_season_interest.js?v=20261111-season-interest-1"></script>
 <script>
@@ -9596,7 +9596,8 @@ function isHabitWeeklyCompleteForDays(h, days, visibleLookup = null, protectedDa
   const completedCountForVisibleWeek = days.reduce((count, d) => {
     // A white frozen day counts as ONE toward silver, but is never a
     // completion and never awards habit points or an extra streak day.
-    if (!h.doneKeys.includes(d.key)) return count + (protectedDayKeys.has(d.key) ? 1 : 0);
+    if (!h.doneKeys.includes(d.key) || (h.category === 'vice' && (h.failedKeys || []).includes(d.key))) return count + (protectedDayKeys.has(d.key) ? 1 : 0);
+    if (h.category === 'vice') return count + 1;
 
     const completion = findHabitCompletionForDay(h.id, d.key, visibleLookup);
 
@@ -9619,7 +9620,7 @@ function computeHabitSilverWeekCounts(habits, completions, currentDayKey = getCu
   const result = new Map();
   const fractionsByHabit = new Map();
   for (const completion of (Array.isArray(completions) ? completions : [])) {
-    if (completion?.source !== 'habit' || !completion.habitId || !completion.dayKey) continue;
+    if (!['habit','vice'].includes(completion?.source) || !completion.habitId || !completion.dayKey) continue;
     const habitId = String(completion.habitId);
     if (!fractionsByHabit.has(habitId)) fractionsByHabit.set(habitId, new Map());
     const fractionMap = fractionsByHabit.get(habitId);
@@ -9630,7 +9631,7 @@ function computeHabitSilverWeekCounts(habits, completions, currentDayKey = getCu
 
   const currentWeekKey = dateKey(startOfWeek(fromKey(currentDayKey)));
   for (const habit of (Array.isArray(habits) ? habits : [])) {
-    if (!habit?.id || (habit.category || 'habit') === 'vice') continue;
+    if (!habit?.id) continue;
     const rawThreshold = Number(habit.daysPerCompleteWeek);
     if (!Number.isFinite(rawThreshold) || rawThreshold <= 0 || rawThreshold > 7) {
       result.set(String(habit.id), 0);
@@ -9645,7 +9646,8 @@ function computeHabitSilverWeekCounts(habits, completions, currentDayKey = getCu
       if (typeof key !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(key) || key > currentDayKey) continue;
       const weekKey = dateKey(startOfWeek(fromKey(key)));
       if (weekKey < HABIT_SILVER_WEEK_COUNTER_START || weekKey > currentWeekKey) continue;
-      const fraction = fractions?.get(key) ?? 1;
+      if (habit.category === 'vice' && (habit.failedKeys || []).includes(key)) continue;
+      const fraction = habit.category === 'vice' ? 1 : (fractions?.get(key) ?? 1);
       totalsByWeek.set(weekKey, (totalsByWeek.get(weekKey) || 0) + fraction);
     }
     const earnedWeeks = Array.from(totalsByWeek.values())
@@ -10001,7 +10003,7 @@ function closeHabitFreezePopup() {
 
 function showHabitFreezePopup(habitId, dayKey) {
   const habit = (state.habits || []).find(h => String(h?.id) === String(habitId));
-  if (!habit || habit.retired || (habit.category || 'habit') === 'vice') return;
+  if (!habit || habit.retired) return;
   const asOf = getCurrentTaskPointsDayKey();
   const selected = Array.isArray(habit.manualStreakFreezeDays) && habit.manualStreakFreezeDays.includes(dayKey);
   const status = TaskPointsCore?.getHabitFreezeStatus?.(habit, state, asOf);
@@ -10012,7 +10014,7 @@ function showHabitFreezePopup(habitId, dayKey) {
   closeHabitFreezePopup();
 
   const messages = {
-    disabled: 'Only habits with streak multipliers enabled can spend freezes.',
+    disabled: 'Only habits and vices with streak multipliers enabled can spend freezes.',
     not_closed: 'This day is not finished yet. You can freeze it after the 5 a.m. rollover.',
     completed: 'Already completed, including half-completed days. No freeze is needed.',
     already_auto: 'An automatic streak freeze is already protecting this date.',
@@ -10039,7 +10041,7 @@ function showHabitFreezePopup(habitId, dayKey) {
   overlay.querySelector('.habit-freeze-action-description').textContent = selected
     ? 'Remove this manual override. If the day was missed, its streak protection is removed and the freeze is refunded.'
     : canApply.ok
-      ? 'Spend one streak freeze on this missed day? It protects a streak without adding a completion, streak day, or points—even before automatic freezes began.'
+      ? 'Spend one streak freeze on this missed day? It protects a streak without adding a completion, streak day, or points—even before automatic freezes began.' + (habit.category === 'vice' ? ' A recorded failure remains a failure.' : '')
       : (messages[canApply.reason] || 'A manual freeze cannot be applied to this day.');
   const apply = overlay.querySelector('[data-habit-freeze-action="apply"]');
   apply.textContent = selected ? 'Remove manual freeze' : 'Apply 1 streak freeze';
@@ -10088,11 +10090,13 @@ function showHabitFreezePopup(habitId, dayKey) {
       }
       closeHabitFreezePopup();
       renderHabits();
+      renderVices();
       alert('The manual freeze could not be safely saved. Nothing was applied.');
       return;
     }
     closeHabitFreezePopup();
     renderHabits();
+    renderVices();
     renderHomeStreakBonusSidecar();
     scheduleHomeStreaksAtRiskRender();
     scheduleHabitTodayScoreReconciliation();
@@ -10417,9 +10421,23 @@ function renderVices(){
     const field = viceSortMode === 'timeOfDay' ? 'timeOfDay' : 'tag';
     habits.sort((a,b) => String(a[field] || '\uffff').localeCompare(String(b[field] || '\uffff')));
   }
+  const silverWeekCounts = computeHabitSilverWeekCounts(habits, state.completions);
+  const freezeStatuses = new Map(), completedRowsByHabit = new Map();
+  for (const completion of (Array.isArray(state.completions) ? state.completions : [])) {
+    if (completion?.source !== 'vice' || completion.habitId == null) continue;
+    const id = String(completion.habitId);
+    if (!completedRowsByHabit.has(id)) completedRowsByHabit.set(id, []);
+    completedRowsByHabit.get(id).push(completion);
+  }
+  const currentFreezeDay = getCurrentTaskPointsDayKey();
+  for (const h of habits) {
+    if (h.streakMultiplierEnabled !== true) continue;
+    const status = TaskPointsCore?.getHabitFreezeStatus?.(h, { completions: completedRowsByHabit.get(String(h.id)) || [] }, currentFreezeDay);
+    if (status) freezeStatuses.set(String(h.id), status);
+  }
   const renderedViceRows = habits.map(h => ({
     h,
-    isWeeklyComplete: isHabitWeeklyCompleteForDays(h, days)
+    isWeeklyComplete: isHabitWeeklyCompleteForDays(h, days, null, freezeStatuses.get(String(h.id))?.protectedDays || [])
   }));
   const appendViceRow = createHabitWeekCompleteAppender(wrap);
 
@@ -10443,8 +10461,12 @@ function renderVices(){
     }
     h.doneKeys = Array.isArray(h.doneKeys) ? h.doneKeys : [];
     h.failedKeys = Array.isArray(h.failedKeys) ? h.failedKeys : [];
-    const streak       = computeHabitStreak(h);
-    const failedStreak = computeHabitFailedStreak(h);
+    const freezeStatus = freezeStatuses.get(String(h.id));
+    const freezeEnabled = freezeStatuses.has(String(h.id));
+    const silverWeeks = freezeStatus?.balance ?? (silverWeekCounts.get(String(h.id)) || 0);
+    const protectedDayKeys = new Set(freezeStatus?.protectedDays || []);
+    const streak = freezeStatus?.streak ?? computeHabitStreak(h);
+    const failedStreak = streak ? 0 : computeHabitFailedStreak(h);
     const completion   = computeHabitCompletion(h);
     const streakBonusText = getHabitCurrentStreakBonusText(h, streak);
     const row = document.createElement('div');
@@ -10464,10 +10486,11 @@ const daysHtml = days.map(d => {
   const on = h.doneKeys.includes(d.key);
   const failed = h.failedKeys.includes(d.key);
   const statusClass = on ? 'on' : (failed ? 'failed' : 'off');
-  const isPastIncomplete = !on && !failed && d.key < dateKey(new Date());
-  const isPastFailed = failed && d.key < dateKey(new Date());
+  const isFreezeProtected = !on && protectedDayKeys.has(d.key);
+  const isPastIncomplete = !on && !failed && !isFreezeProtected && d.key < dateKey(new Date());
+  const isPastFailed = failed && !isFreezeProtected && d.key < dateKey(new Date());
   const styleAttr = getHabitBubbleStyleAttr(h.tag, statusClass);
-  return `<div class="habitDay viceDay ${statusClass}${isPastIncomplete ? ' past-incomplete' : ''}${isPastFailed ? ' past-failed' : ''}"${styleAttr} data-habit="${h.id}" data-day="${d.key}">
+  return `<div class="habitDay viceDay ${statusClass}${isPastIncomplete ? ' past-incomplete' : ''}${isPastFailed ? ' past-failed' : ''}${isFreezeProtected ? ' streak-freeze-used' : ''}"${styleAttr}${isFreezeProtected ? ' title="Streak freeze used"' : ''} data-habit="${h.id}" data-day="${d.key}">
     ${d.date.getDate()}
   </div>`;
 }).join('');
@@ -10542,6 +10565,7 @@ const nameHtml = `
     <div class="tag bg-zinc-200/60 dark:bg-zinc-700/60 text-orange-400">
       ${completion}%
     </div>
+    <span class="tag habit-silver-weeks" data-silver-weeks="${silverWeeks}" title="${freezeEnabled ? 'Available streak freezes (earned by silver weeks; missed days spend one)' : 'Silver weeks completed since Oct 12, 2026 (enable the streak multiplier to use freezes)'}" aria-label="${silverWeeks} ${freezeEnabled ? 'available streak freezes' : 'silver weeks'}" style="display:inline-flex;align-items:center;justify-content:center;min-width:20px;padding:1px 5px !important;border:1px solid rgba(255,255,255,.95) !important;border-radius:4px !important;background:transparent !important;color:#fff !important">${silverWeeks}</span>
   </div>
 `;
 
@@ -10563,57 +10587,85 @@ const nameHtml = `
   });
 
   if (!viceTapHandlerBound) {
-    viceTapHandlerBound = true;
+  viceTapHandlerBound = true;
 
-    let tap = null; // { pointerId, habitId, dayKey, category, startX, startY, moved }
+  let tap = null;
+  const clearLongPressTimer = gesture => {
+    if (gesture?.longPressTimerId != null) clearTimeout(gesture.longPressTimerId);
+    if (gesture) gesture.longPressTimerId = null;
+  };
 
-    const getViceBubble = (e) =>
-      e.target.closest('.habitDay.viceDay[data-habit][data-day]');
+  wrap.addEventListener('pointerdown', (e) => {
+    const bubble = e.target.closest('.habitDay.viceDay[data-habit][data-day]');
+    if (!bubble || !wrap.contains(bubble) || (e.pointerType === 'mouse' && e.button !== 0)) return;
 
-    wrap.addEventListener('pointerdown', (e) => {
-      const bubble = getViceBubble(e);
-      if (!bubble || !wrap.contains(bubble)) return;
-
-      tap = {
-        pointerId: e.pointerId, habitId: bubble.dataset.habit, dayKey: bubble.dataset.day,
-        category: 'vice', startX: e.clientX, startY: e.clientY, moved: false
-      };
-      activeHabitPointerGesture = tap;
-    }, { passive: true });
-
-    wrap.addEventListener('pointermove', (e) => {
-      if (!tap || e.pointerId !== tap.pointerId) return;
-
-      const dx = Math.abs(e.clientX - tap.startX);
-      const dy = Math.abs(e.clientY - tap.startY);
-
-      // if you dragged, it's a scroll, not a tap
-      if (dx > 12 || dy > 12) tap.moved = true;
-    }, { passive: true });
-
-    wrap.addEventListener('pointerup', (e) => {
-      if (!tap || e.pointerId !== tap.pointerId) return;
-      const gesture = tap;
-      tap = null; activeHabitPointerGesture = null;
-      const ended = getViceBubble(e);
-      if (gesture.moved || !ended || ended.dataset.habit !== gesture.habitId || ended.dataset.day !== gesture.dayKey) {
-        scheduleDeferredHabitRestack(); return;
-      }
-      const bubble = wrap.querySelector(`.habitDay.viceDay[data-habit="${CSS.escape(gesture.habitId)}"][data-day="${CSS.escape(gesture.dayKey)}"]`);
-      if (bubble) handleHabitBubbleTap(bubble);
-      scheduleDeferredHabitRestack();
-    }, { passive: true });
-
-    const clearViceGestureFromDocument = (e) => {
-      if (!tap || e.pointerId !== tap.pointerId) return;
-      tap = null; activeHabitPointerGesture = null;
-      scheduleDeferredHabitRestack();
+    tap = {
+      pointerId: e.pointerId, habitId: bubble.dataset.habit, dayKey: bubble.dataset.day,
+      category: 'vice', startX: e.clientX, startY: e.clientY, moved: false,
+      longPressed: false, longPressTimerId: null
     };
-    wrap.addEventListener('pointercancel', clearViceGestureFromDocument, { passive: true });
-    document.addEventListener('pointerup', clearViceGestureFromDocument, { passive: true });
-    document.addEventListener('pointercancel', clearViceGestureFromDocument, { passive: true });
-  }
+    const gesture = tap;
+    gesture.longPressTimerId = setTimeout(() => {
+      if (tap !== gesture || gesture.moved) return;
+      gesture.longPressed = true;
+      gesture.longPressTimerId = null;
+      showHabitFreezePopup(gesture.habitId, gesture.dayKey);
+    }, 550);
+    activeHabitPointerGesture = tap;
+  }, { passive: true });
 
+  wrap.addEventListener('pointermove', (e) => {
+    if (!tap || e.pointerId !== tap.pointerId) return;
+
+    const dx = Math.abs(e.clientX - tap.startX);
+    const dy = Math.abs(e.clientY - tap.startY);
+
+    if (dx > 12 || dy > 12) {
+      tap.moved = true;
+      clearLongPressTimer(tap);
+    }
+  }, { passive: true });
+
+  wrap.addEventListener('pointerup', (e) => {
+    if (!tap || e.pointerId !== tap.pointerId) return;
+    const gesture = tap;
+    clearLongPressTimer(gesture);
+    tap = null; activeHabitPointerGesture = null;
+    if (gesture.longPressed) {
+      scheduleDeferredHabitRestack();
+      return; // a long press never also toggles completion
+    }
+    // Compare stable identity, not a DOM node that a delayed render may replace.
+    const ended = e.target.closest('.habitDay.viceDay[data-habit][data-day]');
+    if (gesture.moved || !ended || ended.dataset.habit !== gesture.habitId || ended.dataset.day !== gesture.dayKey) {
+      scheduleDeferredHabitRestack(); return;
+    }
+    const bubble = wrap.querySelector(`.habitDay.viceDay[data-habit="${CSS.escape(gesture.habitId)}"][data-day="${CSS.escape(gesture.dayKey)}"]`);
+    if (bubble) handleHabitBubbleTap(bubble);
+    scheduleDeferredHabitRestack();
+  }, { passive: true });
+
+  const clearViceGestureFromDocument = (e) => {
+    if (!tap || e.pointerId !== tap.pointerId) return;
+    clearLongPressTimer(tap);
+    tap = null; activeHabitPointerGesture = null;
+    scheduleDeferredHabitRestack();
+  };
+  wrap.addEventListener('pointercancel', clearViceGestureFromDocument, { passive: true });
+  // A release outside the list does not bubble through wrap; clean it up without toggling.
+  document.addEventListener('pointerup', clearViceGestureFromDocument, { passive: true });
+  document.addEventListener('pointercancel', clearViceGestureFromDocument, { passive: true });
+  wrap.addEventListener('contextmenu', e => {
+    const bubble = e.target.closest('.habitDay.viceDay[data-habit][data-day]');
+    if (!bubble || !wrap.contains(bubble)) return;
+    e.preventDefault();
+    if (tap && tap.habitId === bubble.dataset.habit && tap.dayKey === bubble.dataset.day) {
+      clearLongPressTimer(tap);
+      tap.longPressed = true;
+    }
+    showHabitFreezePopup(bubble.dataset.habit, bubble.dataset.day);
+  });
+}
 
 
   // Edit / delete

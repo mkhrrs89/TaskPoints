@@ -86,14 +86,14 @@ test('Habit created after launch week starts at zero and can earn its first week
   assert.equal(count([legacy], [], '2026-10-18').get('legacy'), 0);
 });
 
-test('no configured threshold cannot earn new weeks; Vices remain unchanged', () => {
+test('no configured threshold cannot earn new weeks; vices earn silver credits', () => {
   const count = setup();
   const unconfigured = habit('no-threshold', ['2026-10-19', '2026-10-20'], 0);
   const vice = { ...habit('vice', ['2026-10-19', '2026-10-20']), category: 'vice' };
   const snapshot = JSON.stringify([unconfigured, vice]);
   const result = count([unconfigured, vice], [], '2026-10-20');
   assert.equal(result.get('no-threshold'), 0);
-  assert.equal(result.has('vice'), false);
+  assert.equal(result.get('vice'), 1);
   assert.equal(JSON.stringify([unconfigured, vice]), snapshot, 'counter must be read-only');
 });
 
