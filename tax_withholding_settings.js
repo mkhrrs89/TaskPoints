@@ -104,9 +104,12 @@
   const api = { installed: true, parsePercent, savedPercent, init };
   global.TaskPointsTaxWithholdingSettings = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
-  if (global.document?.readyState === 'loading') {
-    global.document.addEventListener('DOMContentLoaded', init, { once: true });
-  } else if (global.document) {
-    init();
+  function installOnReady() {
+    const onOpen = global.TaskPointsSettingsStartup?.whenSectionOpened;
+    if (typeof onOpen === 'function') onOpen('hourlyWageSettingsSection', init);
+    else init();
   }
+  if (global.document?.readyState === 'loading') {
+    global.document.addEventListener('DOMContentLoaded', installOnReady, { once: true });
+  } else if (global.document) installOnReady();
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -440,7 +440,9 @@
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 
   function install() {
-    installSettings();
+    const onOpen = global.TaskPointsSettingsStartup?.whenSectionOpened;
+    if (typeof onOpen === 'function') onOpen('goldInterestSettingsSection', installSettings);
+    else installSettings();
     const pathname = String(global.location?.pathname || '');
     if (global.document?.body && typeof global.setTimeout === 'function'
       && (pathname === '/' || pathname === '/index.html' || pathname === '')) {

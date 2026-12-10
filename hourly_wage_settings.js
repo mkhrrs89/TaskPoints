@@ -95,7 +95,12 @@
   const api = { installed: true, parseAmount, savedAmount, init };
   global.TaskPointsHourlyWageSettings = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  function installOnReady() {
+    const onOpen = global.TaskPointsSettingsStartup?.whenSectionOpened;
+    if (typeof onOpen === 'function') onOpen('hourlyWageSettingsSection', init);
+    else init();
+  }
   if (global.document?.readyState === 'loading') {
-    global.document.addEventListener('DOMContentLoaded', init, { once: true });
-  } else if (global.document) init();
+    global.document.addEventListener('DOMContentLoaded', installOnReady, { once: true });
+  } else if (global.document) installOnReady();
 })(typeof window !== 'undefined' ? window : globalThis);

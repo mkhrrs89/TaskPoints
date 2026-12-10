@@ -721,7 +721,40 @@
   </div>
 
   <script src="scoring_core.js"></script>
-  <script src="gold_season_interest.js?v=20261111-season-interest-1"></script>
+  <script id="tp-settings-on-demand">
+  // Initialize controls from the latest saved state on first use, not while
+  // every collapsed panel is being painted. Also works without the edge worker.
+  (function installSettingsStartup() {
+    function whenSectionOpened(id, initialize) {
+      const section = document.getElementById(id);
+      if (!section || section.tagName !== 'DETAILS') return initialize();
+      let initialized = false;
+      function run() {
+        if (!section.open || initialized) return;
+        initialized = true;
+        try {
+          const result = initialize();
+          if (result && typeof result.catch === 'function') result.catch(error => {
+            initialized = false;
+            console.error('Settings section initialization failed:', id, error);
+          });
+        } catch (error) {
+          initialized = false;
+          console.error('Settings section initialization failed:', id, error);
+        }
+      }
+      section.addEventListener('toggle', run);
+      // Also support keyboard focus and controls activated immediately after opening.
+      section.addEventListener('focusin', run);
+      run();
+    }
+    window.TaskPointsSettingsStartup = { whenSectionOpened };
+    // Older deployed edge workers use this same flag; avoid a second wrapper
+    // and duplicate initialization when their deferred runtime finishes.
+    window.__tpSettingsLazyInitializersInstalled = true;
+  })();
+  </script>
+  <script src="gold_season_interest.js?v=20261210-settings-lazy-1"></script>
 <script>
     const SETTINGS_STORAGE_KEY = (window.TaskPointsCore && TaskPointsCore.STORAGE_KEY) || "taskpoints_v1";
 
@@ -4783,8 +4816,7 @@ rows.push([
       return Number.isNaN(date.getTime()) ? dateStr : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
     }
 
-    function getHealthMetricSortedEntries(mode) {
-      const current = normalizeSettingsState(loadSettingsState());
+    function getHealthMetricSortedEntries(mode, current = normalizeSettingsState(loadSettingsState())) {
       const list = mode === 'weight' ? current.weightHistory : current.vo2MaxHistory;
       return (Array.isArray(list) ? list : [])
         .map((entry) => {
@@ -4809,9 +4841,12 @@ rows.push([
       const vo2El = document.getElementById('settingsVo2EntriesList');
       if (!weightEl || !vo2El) return;
 
+      // Both lists are read from one fresh snapshot instead of decoding and
+      // normalizing the full state separately for Weight and VO2 Max.
+      const current = normalizeSettingsState(loadSettingsState());
       const renderList = (mode, targetEl) => {
         const isWeight = mode === 'weight';
-        const entries = getHealthMetricSortedEntries(mode);
+        const entries = getHealthMetricSortedEntries(mode, current);
         if (!entries.length) {
           targetEl.innerHTML = `<div class="muted text-xs">No ${isWeight ? 'Weight' : 'VO2 Max'} entries yet.</div>`;
           return;
@@ -4994,7 +5029,7 @@ rows.push([
       document.getElementById('settingsSeasonRepairBtn')?.addEventListener('click', handleSeasonRepairData);
       document.getElementById('runShadowMigrationBtn')?.addEventListener('click', handleRunShadowMigration);
       document.getElementById('downloadShadowMigrationDiagnosticsBtn')?.addEventListener('click', downloadShadowMigrationDiagnostics);
-      refreshShadowMigrationStatus();
+      window.TaskPointsSettingsStartup.whenSectionOpened('shadowMigrationSection', refreshShadowMigrationStatus);
       document.getElementById('settingsExportMatchupsBtn')?.addEventListener('click', exportMatchupsAndHistoryCsv);
       document.getElementById('settingsExportPersonalScoresBtn')?.addEventListener('click', exportPersonalScoreHistoryCsv);
       document.getElementById('categoryReportBtn')?.addEventListener('click', generateCategoryReport);
@@ -5080,21 +5115,25 @@ rows.push([
         missingScoreDateInput.addEventListener("change", () => setMissingScoreStatus(""));
       }
       if (missingScoreTypeSelect) {
-        populateMissingFlexOptions();
-        setMissingScoreFieldVisibility(missingScoreTypeSelect.value);
+        // Selecting Flex populates its choices on demand; do not decode the
+        // complete game snapshot just to fill a hidden select at startup.
+        window.TaskPointsSettingsStartup.whenSectionOpened('missingScoresSection', () => {
+          setMissingScoreFieldVisibility(missingScoreTypeSelect.value);
+        });
         missingScoreTypeSelect.addEventListener("change", () => {
           setMissingScoreFieldVisibility(missingScoreTypeSelect.value);
           setMissingScoreStatus("");
         });
       }
       missingScoreSaveBtn?.addEventListener("click", applyMissingScoreEntry);
-      scheduleRender(renderScoringSettings);
-      scheduleRender(renderHabitTagColors);
-      scheduleRender(renderTimeOfDayColors);
+      const onOpen = window.TaskPointsSettingsStartup.whenSectionOpened;
+      onOpen('scoringSettingsSection', renderScoringSettings);
+      onOpen('habitTagColorsSection', renderHabitTagColors);
+      onOpen('timeOfDayColorsSection', renderTimeOfDayColors);
       initializeTimeOfDayControls();
-      scheduleRender(renderHabitCalendarSelector);
-      scheduleRender(renderStorageHealthPanel);
-      scheduleRender(renderHealthDataManager);
+      onOpen('habitCalendarReportSection', renderHabitCalendarSelector);
+      onOpen('storageHealthSection', renderStorageHealthPanel);
+      onOpen('healthDataManagerSection', renderHealthDataManager);
 
       const scoringInputIds = [
         'sleepBaseDivisor',
@@ -5312,7 +5351,7 @@ return;
     else bind();
   })();
   </script>
-  <script src="hourly_wage_settings.js?v=20261121-1"></script>
-  <script src="tax_withholding_settings.js?v=20261124-1"></script>
+  <script src="hourly_wage_settings.js?v=20261210-settings-lazy-1"></script>
+  <script src="tax_withholding_settings.js?v=20261210-settings-lazy-1"></script>
 </body>
 </html>
