@@ -210,14 +210,14 @@ Nothing visible on the page is built here. === -->
   
   <!-- Your app scripts + CSS -->
 <link rel="preload" href="assets/tailwind.css" as="style">
-<link rel="preload" href="styles.css?v=20261210-note-checklists-1" as="style">
+<link rel="preload" href="styles.css?v=20261210-urgent-priority-1" as="style">
 
 <link rel="stylesheet" href="assets/tailwind.css" media="print" onload="this.media='all'">
-<link rel="stylesheet" href="styles.css?v=20261210-note-checklists-1" media="print" onload="this.media='all'">
+<link rel="stylesheet" href="styles.css?v=20261210-urgent-priority-1" media="print" onload="this.media='all'">
 
 <noscript>
   <link rel="stylesheet" href="assets/tailwind.css">
-  <link rel="stylesheet" href="styles.css?v=20261210-note-checklists-1">
+  <link rel="stylesheet" href="styles.css?v=20261210-urgent-priority-1">
 </noscript>
   <style>
 
@@ -9242,7 +9242,7 @@ function labelForDay(d,baseToday){
   if(k===dateKey(addDays(baseToday,1))) return 'Tomorrow';
   return d.toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'});
 }
-function cmpImportance(a,b){ const o={Low:0,Medium:1,High:2,Critical:3}; return (o[a.importance]||0)-(o[b.importance]||0); }
+function cmpImportance(a,b){ const o={Low:0,Medium:1,High:2,Urgent:3,Critical:4}; return (o[a.importance]||0)-(o[b.importance]||0); }
 
 /* ---------- HABITS ---------- */
 function renderHabitWeekLabels(){
@@ -12435,6 +12435,7 @@ if (hasWorkTag) cardClasses.push('task-work-tagged');
       if (t.importance === 'Low') cardClasses.push('task-priority-low');
       else if (t.importance === 'Medium') cardClasses.push('task-priority-medium');
       else if (t.importance === 'Critical') cardClasses.push('critical-card');
+      else if (t.importance === 'Urgent') cardClasses.push('urgent-card');
       else if (t.importance === 'High') cardClasses.push('high-card');
       if (isTaskExpanded) cardClasses.push('task-card-expanded');
       card.className = cardClasses.join(' ');
@@ -12459,6 +12460,7 @@ if (hasWorkTag) cardClasses.push('task-work-tagged');
                     <option ${t.importance==='Low'?'selected':''}>Low</option>
                     <option ${t.importance==='Medium'?'selected':''}>Medium</option>
                     <option ${t.importance==='High'?'selected':''}>High</option>
+                    <option ${t.importance==='Urgent'?'selected':''}>Urgent</option>
                     <option ${t.importance==='Critical'?'selected':''}>Critical</option>
                   </select>
                 </div>
@@ -15269,7 +15271,7 @@ function saveTaskEdit(id,card){
   const dueVal = (dueInput.value||'').trim();
   t.dueDateISO = dueVal || null;
   const impVal = impSel.value;
-  if(['Low','Medium','High','Critical'].includes(impVal)) t.importance = impVal;
+  if(['Low','Medium','High','Urgent','Critical'].includes(impVal)) t.importance = impVal;
 
   trackDueDatePush(t, prevDue, t.dueDateISO);
 
@@ -17308,6 +17310,7 @@ function tpPerfMark(label) {
           <option>Low</option>
           <option selected>Medium</option>
           <option>High</option>
+          <option>Urgent</option>
           <option>Critical</option>
         </select>
 

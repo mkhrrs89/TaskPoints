@@ -2460,7 +2460,7 @@ function formatBriefTaskLine(task) {
   if (!task || typeof task !== 'object') return 'Untitled task';
   const title = typeof task.title === 'string' && task.title.trim() ? task.title.trim() : 'Untitled task';
   const due = task.dueDateISO ? ` (due ${task.dueDateISO})` : '';
-  const importance = (task.importance === 'High' || task.importance === 'Critical') ? ` [${task.importance}]` : '';
+  const importance = (['High', 'Urgent', 'Critical'].includes(task.importance)) ? ` [${task.importance}]` : '';
   return `${title}${importance}${due}`;
 }
 
@@ -2480,15 +2480,15 @@ function buildDailyBriefMarkdown(snapshot) {
   const hasDueDates = activeTasks.some((task) => typeof task?.dueDateISO === 'string' && task.dueDateISO);
 
   let topPriorityTasks = [];
-  const highPriorityTasks = activeTasks.filter((task) => task && (task.importance === 'High' || task.importance === 'Critical'));
+  const highPriorityTasks = activeTasks.filter((task) => task && (['High', 'Urgent', 'Critical'].includes(task.importance)));
 
   if (highPriorityTasks.length) {
-    const importanceOrder = { Critical: 0, High: 1 };
+    const importanceOrder = { Critical: 0, Urgent: 1, High: 2 };
     topPriorityTasks = highPriorityTasks
       .slice()
       .sort((a, b) => {
-        const impA = importanceOrder[a.importance] ?? 2;
-        const impB = importanceOrder[b.importance] ?? 2;
+        const impA = importanceOrder[a.importance] ?? 3;
+        const impB = importanceOrder[b.importance] ?? 3;
         if (impA !== impB) return impA - impB;
         return String(a.dueDateISO || '').localeCompare(String(b.dueDateISO || ''));
       });

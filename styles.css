@@ -1919,6 +1919,12 @@ body {
       color: #f6c899 !important;
       box-shadow: 0 0 10px rgba(180, 83, 9, 0.28);
     }
+    .tag-urgent{
+      background: linear-gradient(180deg, rgba(166, 51, 21, 0.46), rgba(116, 30, 14, 0.40)) !important;
+      border: 1px solid #bd4b29 !important;
+      color: #ffdacb !important;
+      box-shadow: 0 0 11px rgba(180, 56, 24, 0.29);
+    }
     .tag-critical{
       background: linear-gradient(180deg, rgba(140, 34, 38, 0.60), rgba(110, 26, 30, 0.50)) !important;
       border: 1px solid #b33a3a !important;
@@ -2467,6 +2473,16 @@ header,
   ) !important;
 }
 
+/* Urgent: red-orange between High's muted burnt orange and Critical's red. */
+.urgent-card {
+  background: linear-gradient(
+    180deg,
+    rgba(166, 55, 18, 0.29),
+    rgba(104, 40, 16, 0.20)
+  ) !important;
+  border: none !important;
+}
+
 /* High priority card tint */
 .high-card {
   background: linear-gradient(
@@ -2570,6 +2586,18 @@ header,
       font-weight:900 !important;
       -webkit-text-stroke:1.6px currentColor;
       border:none !important;
+      box-shadow:none !important;
+    }
+
+    .urgent-card .btn-check,
+    .urgent-card .btn-check:hover{
+      background:linear-gradient(
+        180deg,
+        rgba(166, 55, 18, 0.29),
+        rgba(104, 40, 16, 0.20)
+      ) !important;
+      color:#ffffff !important;
+      border:1px solid rgba(166, 55, 18, 0.20) !important;
       box-shadow:none !important;
     }
 

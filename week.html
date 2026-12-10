@@ -6,7 +6,7 @@
 <title>TaskPoints — Week</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='48' fill='%230b0d10'/><text x='50' y='62' font-size='60' text-anchor='middle' fill='white'>TP</text></svg>"><link rel="stylesheet" href="assets/tailwind.css">
 
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=20261210-urgent-priority-1">
 
   <link rel="preload" href="toolbar.js" as="script">
 <script src="toolbar.js" defer></script>
@@ -133,6 +133,14 @@
         rgba(78, 20, 24, 0.18)
       ) !important;
       border-color: #4f1f23 !important;
+    }
+    .task.urgent-card{
+      background: linear-gradient(
+        180deg,
+        rgba(155, 45, 17, 0.18),
+        rgba(104, 27, 14, 0.12)
+      ) !important;
+      border-color: #432019 !important;
     }
     .task.high-card{
       background: linear-gradient(
@@ -1187,18 +1195,21 @@ function renderWeekTasks(baseDate){
       const importance = t.importance || 'Medium';
       const taskClasses = ['task'];
       if (importance === 'Critical') taskClasses.push('critical-card');
+      else if (importance === 'Urgent') taskClasses.push('urgent-card');
       else if (importance === 'High') taskClasses.push('high-card');
 
       const importanceClass = ({
         Low:      'tag bg-transparent text-zinc-500 border border-zinc-700',
         Medium:   'tag bg-teal-400/40 text-teal-950',
         High:     'tag tag-high',
+        Urgent:   'tag tag-urgent',
         Critical: 'tag tag-critical'
       }[importance]) || 'tag bg-teal-400/40 text-teal-950';
       const importanceLabel = ({
         Low: 'L',
         Medium: 'M',
         High: 'H',
+        Urgent: 'U',
         Critical: 'C'
       }[importance]) || 'M';
       const importanceBadge = `<span class="${importanceClass}">${importanceLabel}</span>`;
@@ -1726,6 +1737,7 @@ renderAll(currentBaseDate);
           <option>Low</option>
           <option selected>Medium</option>
           <option>High</option>
+          <option>Urgent</option>
           <option>Critical</option>
         </select>
 

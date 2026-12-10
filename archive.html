@@ -6,7 +6,7 @@
 <title>TaskPoints — Archive</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='48' fill='%230b0d10'/><text x='50' y='62' font-size='60' text-anchor='middle' fill='white'>TP</text></svg>"><link rel="stylesheet" href="assets/tailwind.css">
 
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=20261210-urgent-priority-1">
   <link rel="preload" href="toolbar.js" as="script">
 <script src="scoring_core.js"></script>
 <script src="toolbar.js" defer></script>
@@ -278,6 +278,7 @@ function renderArchive(){
       Low:      'bg-transparent text-zinc-500 border border-zinc-700',
       Medium:   'bg-teal-400/40 text-teal-950',
       High:     'tag-high',
+      Urgent:   'tag-urgent',
       Critical: 'tag-critical'
     }[t.importance] || 'bg-zinc-300/60 text-zinc-950';
 
@@ -291,6 +292,7 @@ function renderArchive(){
     const div = document.createElement('div');
     const cardClasses = ['glass'];
     if (t.importance === 'Critical') cardClasses.push('critical-card');
+    else if (t.importance === 'Urgent') cardClasses.push('urgent-card');
     else if (t.importance === 'High') cardClasses.push('high-card');
     div.className = cardClasses.join(' ');
 
