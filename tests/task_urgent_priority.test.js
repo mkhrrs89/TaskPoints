@@ -26,7 +26,7 @@ test('Home, Week, and Archive use dedicated Urgent styling, with existing colors
   assert.match(week,/Urgent:\s*'tag tag-urgent'/);assert.match(week,/Urgent:\s*'U'/);
   assert.match(archive,/Urgent:\s*'tag-urgent'/);
   assert.match(css,/\.urgent-card\s*\{[^}]*#a65308,[^}]*#773b08/);
-  assert.match(css,/\.urgent-card \.btn-check,[\s\S]*?color:#ffffff !important/);
+  assert.match(css,/\.urgent-card \.btn-check,[^}]*color:#c56b0b !important/);
   assert.match(css,/\.tag-urgent\s*\{/);
   assert.match(css,/\.critical-card\s*\{[^}]*rgba\(153, 27, 27, 0\.34\)/);
   assert.match(css,/\.high-card\s*\{[^}]*rgba\(180, 83, 9, 0\.24\)/);
@@ -70,8 +70,8 @@ test('Urgent uses saturated orange instead of red-brown midpoint, across all vie
   // Both endpoints are orange (green approximately halfway from blue to red),
   // not the previous red-brown gradient.
   for(const [r,g,b] of stops)assert.ok((g-b)/(r-b)>.4 && (g-b)/(r-b)<.6);
-  assert.match(css,/\.urgent-card \.btn-check,[^}]*#a65308,[^}]*#773b08/);
+  assert.match(css,/\.urgent-card \.btn-check,[^}]*#ffffff,[^}]*#9ca3af/);
   assert.match(css,/\.tag-urgent\s*\{[^}]*#a65308,[^}]*#773b08/);
   assert.match(week,/\.task\.urgent-card\s*\{[^}]*#7d430d,[^}]*#522b0b/);
-  for(const page of [home,week,archive])assert.match(page,/styles\.css\?v=20261211-(?:urgent-orange-3|critical-shake-1)/);
+  for(const page of [home,week,archive])assert.match(page,/styles\.css\?v=20261211-priority-freeze-polish-1/);
 });

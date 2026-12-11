@@ -25,6 +25,6 @@ test('shake respects reduced motion and does not fight swipes, notes, editing, c
   assert.match(css,/transform: translate3d\(var\(--task-swipe-reschedule-offset, 0px\), 0, 0\)/);
 });
 test('Home and Week request updated CSS and the island stays Critical-only',()=>{
-  for(const page of [home,week])assert.match(page,/styles\.css\?v=20261211-critical-shake-1/);
+  for(const page of [home,week])assert.match(page,/styles\.css\?v=20261211-priority-freeze-polish-1/);
   assert.match(toolbar,/if \(t.importance !== 'Critical'\) continue;/);
 });

@@ -148,7 +148,13 @@ test('general Habits tag reset cannot erase the white outlined silver-week badge
   assert.ok(genericRule, 'general Habit metric styles must remain available');
   assert.match(genericRule[1], /:not\(\.habit-silver-weeks\)/,
     'silver week counter must not inherit border:none !important');
-  assert.match(home, /class="tag habit-silver-weeks"[^>]*style="[^"]*border:1px solid rgba\(255,255,255,\.95\) !important/);
+  const badges = [...home.matchAll(/<span class="tag habit-silver-weeks"[^>]*>/g)];
+  assert.equal(badges.length, 2, 'Habit and Vice badges remain present');
+  for (const badge of badges) {
+    assert.match(badge[0], /data-silver-weeks="\$\{silverWeeks\}"/);
+    assert.doesNotMatch(badge[0], /(?:;|")\s*(?:color|border|border-color)\s*:/);
+  }
+  assert.match(styles, /\.habitRow \.habitLeft \.tag\.habit-silver-weeks\[data-silver-weeks="0"\]\s*\{[^}]*color:#808995 !important;[^}]*border-color:#808995 !important;/);
 });
 
 test('Home requests updated CSS instead of a potentially stale iPhone stylesheet', () => {

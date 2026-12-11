@@ -2610,11 +2610,13 @@ header,
     .urgent-card .btn-check:hover{
       background:linear-gradient(
         180deg,
-        #a65308,
-        #773b08
+        #ffffff,
+        #9ca3af
       ) !important;
-      color:#ffffff !important;
-      border:1px solid rgba(255, 174, 83, 0.55) !important;
+      color:#c56b0b !important;
+      font-weight:900 !important;
+      -webkit-text-stroke:1.6px currentColor;
+      border:none !important;
       box-shadow:none !important;
     }
 
@@ -2640,6 +2642,12 @@ header,
 .task-priority-card.task-work-tagged .taskPointsNumber,
 .task-priority-card.task-work-tagged .task-title{
   color:#bfdcff;
+}
+/* Low priority text stays subdued even on work-tagged tasks. */
+.task-priority-low .task-title,
+.task-priority-low .taskPointsNumber,
+.task-priority-low .task-point-value{
+  color:#b4bbc5 !important;
 }
 .task-priority-card.task-card-expanded{position:relative;isolation:isolate}
 .task-card-shell{cursor:pointer;position:relative;z-index:1}
@@ -3218,6 +3226,12 @@ header,
   line-height: 1.35;
   white-space: nowrap;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+}
+
+/* An empty freeze bank uses gray; earned/available credits stay white. */
+.habitRow .habitLeft .tag.habit-silver-weeks[data-silver-weeks="0"] {
+  color:#808995 !important;
+  border-color:#808995 !important;
 }
 
 /* Habits/Vices reorder arrows: remove faint outer ring from base .btn styles */

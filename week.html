@@ -6,7 +6,7 @@
 <title>TaskPoints — Week</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='48' fill='%230b0d10'/><text x='50' y='62' font-size='60' text-anchor='middle' fill='white'>TP</text></svg>"><link rel="stylesheet" href="assets/tailwind.css">
 
-<link rel="stylesheet" href="styles.css?v=20261211-critical-shake-1">
+<link rel="stylesheet" href="styles.css?v=20261211-priority-freeze-polish-1">
 
   <link rel="preload" href="toolbar.js" as="script">
 <script src="toolbar.js" defer></script>
@@ -1197,6 +1197,7 @@ function renderWeekTasks(baseDate){
       if (importance === 'Critical') taskClasses.push('critical-card');
       else if (importance === 'Urgent') taskClasses.push('urgent-card');
       else if (importance === 'High') taskClasses.push('high-card');
+      else if (importance === 'Low') taskClasses.push('task-priority-low');
 
       const importanceClass = ({
         Low:      'tag bg-transparent text-zinc-500 border border-zinc-700',
@@ -1216,7 +1217,7 @@ function renderWeekTasks(baseDate){
 
       const tags = Array.isArray(t.tags) ? t.tags : [];
       const tagsHtml = tags.length ? tags.map(tag => `<span class="tag bg-zinc-700/40">${escapeHtml(tag)}</span>`).join('') : '';
-      const pointsLabel = Number.isFinite(Number(t.points)) ? `<span class="tag bg-teal-500/20 text-teal-100 border border-teal-500/40">${Number(t.points)} pts</span>` : '';
+      const pointsLabel = Number.isFinite(Number(t.points)) ? `<span class="tag task-point-value bg-teal-500/20 text-teal-100 border border-teal-500/40">${Number(t.points)} pts</span>` : '';
 
       const div=document.createElement('div');
       div.className=taskClasses.join(' ');
@@ -1237,7 +1238,7 @@ function renderWeekTasks(baseDate){
             ${tagsHtml}
             <div class="task-inline-actions ml-auto">
               <button class="btn btn-ghost" onclick="addOneDay('${t.id}')">+1 day</button>
-              <button class="btn btn-teal" onclick="completeTask('${t.id}')" title="Done">✓</button>
+              <button class="btn btn-teal${importance === 'Urgent' ? ' btn-check' : ''}" onclick="completeTask('${t.id}')" title="Done">✓</button>
             </div>
           </div>
           ${overdue ? `<div class="flex gap-1 flex-wrap mt-1"><button class="btn btn-warn" onclick="postponeTask('${t.id}')">Postpone</button></div>` : ''}
