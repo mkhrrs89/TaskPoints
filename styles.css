@@ -2473,6 +2473,23 @@ header,
   ) !important;
 }
 
+/* Brief attention cue for active Critical cards only. Keep still while
+   interacting, editing, swiping, completing or showing the island jump pulse.
+   No JS timers, layout animation, or device vibration API is needed. */
+@media (prefers-reduced-motion: no-preference) {
+  #taskList .task-priority-card.critical-card:not(.task-card-expanded):not(.task-card-editing):not(.task-swipe-delete-active):not(.task-swipe-reschedule-active):not(.task-completion-animating):not(.task-dusting):not(.tp-task-critical-pulse):not(.task-reminder-jump-target):not(:active):not(:focus-within),
+  #weekGrid .task.critical-card:not(:active):not(:focus-within) {
+    animation: tpCriticalTaskShake 3.8s ease-in-out infinite;
+  }
+}
+
+@keyframes tpCriticalTaskShake {
+  0%, 16%, 100% { transform: translateX(0); }
+  2%, 6%, 10% { transform: translateX(-2px); }
+  4%, 8%, 12% { transform: translateX(2px); }
+  14% { transform: translateX(-1px); }
+}
+
 /* Urgent: saturated orange, brighter than High and distinct from Critical. */
 .urgent-card {
   background: linear-gradient(

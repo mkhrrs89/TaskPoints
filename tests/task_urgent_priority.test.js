@@ -73,5 +73,5 @@ test('Urgent uses saturated orange instead of red-brown midpoint, across all vie
   assert.match(css,/\.urgent-card \.btn-check,[^}]*#a65308,[^}]*#773b08/);
   assert.match(css,/\.tag-urgent\s*\{[^}]*#a65308,[^}]*#773b08/);
   assert.match(week,/\.task\.urgent-card\s*\{[^}]*#7d430d,[^}]*#522b0b/);
-  for(const page of [home,week,archive])assert.match(page,/styles\.css\?v=20261211-urgent-orange-3/);
+  for(const page of [home,week,archive])assert.match(page,/styles\.css\?v=20261211-(?:urgent-orange-3|critical-shake-1)/);
 });

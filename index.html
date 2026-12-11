@@ -210,14 +210,14 @@ Nothing visible on the page is built here. === -->
   
   <!-- Your app scripts + CSS -->
 <link rel="preload" href="assets/tailwind.css" as="style">
-<link rel="preload" href="styles.css?v=20261211-urgent-orange-3" as="style">
+<link rel="preload" href="styles.css?v=20261211-critical-shake-1" as="style">
 
 <link rel="stylesheet" href="assets/tailwind.css" media="print" onload="this.media='all'">
-<link rel="stylesheet" href="styles.css?v=20261211-urgent-orange-3" media="print" onload="this.media='all'">
+<link rel="stylesheet" href="styles.css?v=20261211-critical-shake-1" media="print" onload="this.media='all'">
 
 <noscript>
   <link rel="stylesheet" href="assets/tailwind.css">
-  <link rel="stylesheet" href="styles.css?v=20261211-urgent-orange-3">
+  <link rel="stylesheet" href="styles.css?v=20261211-critical-shake-1">
 </noscript>
   <style>
 
@@ -12438,6 +12438,7 @@ if (hasWorkTag) cardClasses.push('task-work-tagged');
       else if (t.importance === 'Urgent') cardClasses.push('urgent-card');
       else if (t.importance === 'High') cardClasses.push('high-card');
       if (isTaskExpanded) cardClasses.push('task-card-expanded');
+      if (editingTaskId === t.id) cardClasses.push('task-card-editing');
       card.className = cardClasses.join(' ');
 
       if (editingTaskId === t.id) {
