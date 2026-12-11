@@ -25,7 +25,7 @@ test('Home, Week, and Archive use dedicated Urgent styling, with existing colors
   for(const source of [home,week,archive])assert.match(source,/importance === 'Urgent'\) [a-zA-Z]+\.push\('urgent-card'\)/);
   assert.match(week,/Urgent:\s*'tag tag-urgent'/);assert.match(week,/Urgent:\s*'U'/);
   assert.match(archive,/Urgent:\s*'tag-urgent'/);
-  assert.match(css,/\.urgent-card\s*\{[^}]*rgba\(166, 55, 18, 0\.29\)/);
+  assert.match(css,/\.urgent-card\s*\{[^}]*#6a2119,[^}]*#401d1b/);
   assert.match(css,/\.urgent-card \.btn-check,[\s\S]*?color:#ffffff !important/);
   assert.match(css,/\.tag-urgent\s*\{/);
   assert.match(css,/\.critical-card\s*\{[^}]*rgba\(153, 27, 27, 0\.34\)/);
@@ -61,4 +61,16 @@ test('Urgent survives real task journal replay and backup normalization, without
   const saved=imported.tasks.find(t=>t.id==='a');
   assert.equal(saved.importance,'Urgent');assert.equal(saved.points,7);assert.deepEqual(Array.from(saved.notesCheckedLines),[0]);
   assert.equal(imported.tasks.find(t=>t.id==='b').importance,'Critical');
+});
+
+test('Urgent uses an opaque midpoint of the actual rendered iPhone High and Critical gradients',()=>{
+  const rule=css.match(/\.urgent-card\s*\{([^}]+)\}/)[1];
+  const stops=Array.from(rule.matchAll(/#([0-9a-f]{6})/g),m=>m[1].match(/../g).map(x=>parseInt(x,16)));
+  // Gradient endpoints estimated from the Dec 10 iPhone screenshot.
+  const high=[[59,38,22],[39,30,25]],critical=[[153,27,27],[88,28,28]];
+  assert.equal(stops.length,2);
+  for(let i=0;i<2;i++)for(let c=0;c<3;c++)
+    assert.ok(Math.abs(stops[i][c]-(high[i][c]+critical[i][c])/2)<=1,'midpoint channel');
+  assert.match(css,/\.urgent-card \.btn-check,[^}]*#6a2119,[^}]*#401d1b/);
+  for(const page of [home,week,archive])assert.match(page,/styles\.css\?v=20261210-urgent-midpoint-2/);
 });
