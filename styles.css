@@ -1920,10 +1920,10 @@ body {
       box-shadow: 0 0 10px rgba(180, 83, 9, 0.28);
     }
     .tag-urgent{
-      background: linear-gradient(180deg, rgba(166, 51, 21, 0.46), rgba(116, 30, 14, 0.40)) !important;
-      border: 1px solid #bd4b29 !important;
-      color: #ffdacb !important;
-      box-shadow: 0 0 11px rgba(180, 56, 24, 0.29);
+      background: linear-gradient(180deg, #a65308, #773b08) !important;
+      border: 1px solid #ed963e !important;
+      color: #fff1db !important;
+      box-shadow: 0 0 11px rgba(230, 130, 35, 0.29);
     }
     .tag-critical{
       background: linear-gradient(180deg, rgba(140, 34, 38, 0.60), rgba(110, 26, 30, 0.50)) !important;
@@ -2473,14 +2473,12 @@ header,
   ) !important;
 }
 
-/* Urgent uses opaque, screenshot-calibrated midpoint stops between the
-   rendered High and Critical cards. A translucent tint over the dark
-   task panel was almost indistinguishable from High on iPhone. */
+/* Urgent: saturated orange, brighter than High and distinct from Critical. */
 .urgent-card {
   background: linear-gradient(
     180deg,
-    #6a2119,
-    #401d1b
+    #a65308,
+    #773b08
   ) !important;
   border: none !important;
 }
@@ -2595,11 +2593,11 @@ header,
     .urgent-card .btn-check:hover{
       background:linear-gradient(
         180deg,
-        #6a2119,
-        #401d1b
+        #a65308,
+        #773b08
       ) !important;
       color:#ffffff !important;
-      border:1px solid rgba(230, 104, 69, 0.38) !important;
+      border:1px solid rgba(255, 174, 83, 0.55) !important;
       box-shadow:none !important;
     }
 

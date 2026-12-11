@@ -25,7 +25,7 @@ test('Home, Week, and Archive use dedicated Urgent styling, with existing colors
   for(const source of [home,week,archive])assert.match(source,/importance === 'Urgent'\) [a-zA-Z]+\.push\('urgent-card'\)/);
   assert.match(week,/Urgent:\s*'tag tag-urgent'/);assert.match(week,/Urgent:\s*'U'/);
   assert.match(archive,/Urgent:\s*'tag-urgent'/);
-  assert.match(css,/\.urgent-card\s*\{[^}]*#6a2119,[^}]*#401d1b/);
+  assert.match(css,/\.urgent-card\s*\{[^}]*#a65308,[^}]*#773b08/);
   assert.match(css,/\.urgent-card \.btn-check,[\s\S]*?color:#ffffff !important/);
   assert.match(css,/\.tag-urgent\s*\{/);
   assert.match(css,/\.critical-card\s*\{[^}]*rgba\(153, 27, 27, 0\.34\)/);
@@ -63,14 +63,15 @@ test('Urgent survives real task journal replay and backup normalization, without
   assert.equal(imported.tasks.find(t=>t.id==='b').importance,'Critical');
 });
 
-test('Urgent uses an opaque midpoint of the actual rendered iPhone High and Critical gradients',()=>{
+test('Urgent uses saturated orange instead of red-brown midpoint, across all views',()=>{
   const rule=css.match(/\.urgent-card\s*\{([^}]+)\}/)[1];
   const stops=Array.from(rule.matchAll(/#([0-9a-f]{6})/g),m=>m[1].match(/../g).map(x=>parseInt(x,16)));
-  // Gradient endpoints estimated from the Dec 10 iPhone screenshot.
-  const high=[[59,38,22],[39,30,25]],critical=[[153,27,27],[88,28,28]];
-  assert.equal(stops.length,2);
-  for(let i=0;i<2;i++)for(let c=0;c<3;c++)
-    assert.ok(Math.abs(stops[i][c]-(high[i][c]+critical[i][c])/2)<=1,'midpoint channel');
-  assert.match(css,/\.urgent-card \.btn-check,[^}]*#6a2119,[^}]*#401d1b/);
-  for(const page of [home,week,archive])assert.match(page,/styles\.css\?v=20261210-urgent-midpoint-2/);
+  assert.deepEqual(stops,[[166,83,8],[119,59,8]]);
+  // Both endpoints are orange (green approximately halfway from blue to red),
+  // not the previous red-brown gradient.
+  for(const [r,g,b] of stops)assert.ok((g-b)/(r-b)>.4 && (g-b)/(r-b)<.6);
+  assert.match(css,/\.urgent-card \.btn-check,[^}]*#a65308,[^}]*#773b08/);
+  assert.match(css,/\.tag-urgent\s*\{[^}]*#a65308,[^}]*#773b08/);
+  assert.match(week,/\.task\.urgent-card\s*\{[^}]*#7d430d,[^}]*#522b0b/);
+  for(const page of [home,week,archive])assert.match(page,/styles\.css\?v=20261211-urgent-orange-3/);
 });
