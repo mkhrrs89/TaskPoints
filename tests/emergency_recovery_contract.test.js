@@ -38,3 +38,33 @@ test('storage status exposes the emergency recovery page', () => {
   assert.match(status, /href="emergency_recovery\.html"/);
   assert.match(status, /Emergency Data Recovery/);
 });
+
+test('vault recovery independently validates each snapshot without writing to storage', async () => {
+  const vm = require('node:vm');
+  const inline = recovery.match(/    async function scanSafetyVaultCandidates\(errors\) \{[\s\S]*?\n    \}\n/)[0];
+  const counts = Object.fromEntries(['tasks','completions','habits','players','flexActions','gameHistory','matchups','schedule','seasonHistory','reminders','majorTotal'].map(key => [key, key === 'tasks' || key === 'majorTotal' ? 1 : 0]));
+  const valid = { id:'latest', raw:'valid', rawHash:'good', counts, createdAtISO:'2026-12-12T21:30:20Z' };
+  const slots = [valid, {...valid,id:'prev1',rawHash:'bad'}, {...valid,id:'prev2',counts:{...counts,tasks:2}}, {...valid,id:'prev3',raw:'empty',counts:Object.fromEntries(Object.keys(counts).map(key=>[key,0]))}];
+  const found = [], errors = [];
+  const context = {
+    window:{TaskPointsStorageHealth:{
+      readSafetyVault:async()=>({slots}),
+      rawHash:()=> 'good',
+      parseStoredRaw:raw=>({state:raw==='empty'?{tasks:[]}:{tasks:[{id:'task'}]}})
+    }},
+    countsFor:state=>state.tasks.length?counts:Object.fromEntries(Object.keys(counts).map(key=>[key,0])),
+    addCandidate:candidate=>found.push(candidate),
+    errors
+  };
+  await vm.runInNewContext(inline + '\nscanSafetyVaultCandidates(errors)', context);
+  assert.equal(found.length,1);
+  assert.equal(found[0].id,'safety-vault-latest');
+  assert.equal(found[0].timestamp,valid.createdAtISO);
+  assert.equal(errors.length,3);
+  assert.match(errors[0],/hash mismatch/);
+  assert.match(errors[1],/counts do not match/);
+  assert.match(errors[2],/empty/);
+  assert.match(recovery,/await scanSafetyVaultCandidates\(errors\)/);
+  assert.match(recovery,/storage_health_codec\.js/);
+  assert.match(recovery,/storage_health_readers\.js/);
+});
