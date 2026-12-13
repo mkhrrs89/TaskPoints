@@ -21,6 +21,8 @@
   </script>
   <script src="emergency_recovery_lock_authorization.js" defer></script>
   <script src="scoring_core.js" defer></script>
+  <script src="storage_health_codec.js" defer></script>
+  <script src="storage_health_readers.js" defer></script>
   <style>
     html,body{background:#0b0d10;color:#f8fafc}.panel{background:#15191d;border:1px solid #2b333b;border-radius:18px;padding:16px}.candidate{background:#111519;border:1px solid #303943;border-radius:14px;padding:14px}.candidate.recommended{border-color:#fb923c;box-shadow:0 0 0 1px rgba(251,146,60,.25)}.grid-counts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px}.count-row{display:flex;justify-content:space-between;gap:10px;font-size:13px}.muted{color:#94a3b8}.warning{background:#3a1d13;border:1px solid #9a4b27;color:#fed7aa;border-radius:14px;padding:12px}.success{background:#123126;border:1px solid #277654;color:#bbf7d0;border-radius:14px;padding:12px}.danger{background:#3a1518;border:1px solid #8f3038;color:#fecdd3;border-radius:14px;padding:12px}.source-chip{display:inline-flex;border:1px solid #475569;border-radius:999px;padding:2px 8px;font-size:11px;color:#cbd5e1}.candidate-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;background:#0b0d10;border-radius:12px;padding:12px}@media(min-width:640px){.grid-counts{grid-template-columns:repeat(4,minmax(0,1fr))}}
   </style>
@@ -236,6 +238,43 @@
       }
     }
 
+    // The safety vault is independent of the shadow database and local backups.
+    // Read and verify its raw snapshots without ever rotating or writing slots.
+    async function scanSafetyVaultCandidates(errors) {
+      const api = window.TaskPointsStorageHealth;
+      if (!api?.readSafetyVault || !api?.parseStoredRaw || !api?.rawHash) {
+        throw new Error('Safety vault reader unavailable');
+      }
+      const vault = await api.readSafetyVault();
+      if (vault.error) throw new Error(vault.error);
+      for (const slot of vault.slots || []) {
+        try {
+          if (!['latest','prev1','prev2','prev3'].includes(slot.id)) throw new Error('Unknown slot');
+          if (typeof slot.raw !== 'string' || !slot.rawHash || api.rawHash(slot.raw) !== slot.rawHash) {
+            throw new Error('Raw snapshot hash mismatch');
+          }
+          const state = api.parseStoredRaw(slot.raw).state;
+          if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('Invalid state');
+          const counts = countsFor(state);
+          const keys = ['tasks','completions','habits','players','flexActions','gameHistory','matchups','schedule','seasonHistory','reminders','majorTotal'];
+          if (!slot.counts || keys.some(key => slot.counts[key] !== counts[key])) {
+            throw new Error('Snapshot record counts do not match');
+          }
+          if (counts.majorTotal <= 0) throw new Error('Snapshot is empty');
+          addCandidate({
+            id: 'safety-vault-' + slot.id,
+            source: 'Safety Vault — ' + slot.id,
+            kind: 'safety-vault',
+            timestamp: slot.createdAtISO || slot.updatedAtISO || '',
+            reason: slot.reason || '',
+            state
+          });
+        } catch (error) {
+          errors.push('Safety vault ' + String(slot?.id || 'unknown') + ': ' + (error?.message || error));
+        }
+      }
+    }
+
     function escapeHtml(value) {
       return String(value ?? '').replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
     }
@@ -414,6 +453,7 @@
       const errors = [];
       try { scanLocalCandidates(); } catch (error) { errors.push(`Local scan: ${error?.message || error}`); }
       try { await scanIndexedDbCandidates(); } catch (error) { errors.push(`IndexedDB scan: ${error?.message || error}`); }
+      try { await scanSafetyVaultCandidates(errors); } catch (error) { errors.push(`Safety vault scan: ${error?.message || error}`); }
       try {
         const backup = await window.TaskPointsCore?.readVerifiedGoldRepairBackup?.();
         if (backup?.state) addCandidate({
