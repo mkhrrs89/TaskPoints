@@ -19,6 +19,7 @@
   let navObserver = null;
   let decorating = false;
   let navRefreshQueued = false;
+  let decorationQueued = false;
 
   function normalizeName(value) {
     return String(value || '').trim().toLocaleLowerCase();
@@ -385,15 +386,14 @@
     if (!list?.querySelectorAll) return false;
 
     ensureTrophyStyles();
+    const rows = Array.from(list.querySelectorAll('.ranking-row'));
+    if (!rows.length) return false;
     const state = stateInput && typeof stateInput === 'object' ? stateInput : (loadState() || {});
     refreshChampionCounts(state);
-    const rows = Array.from(list.querySelectorAll('.ranking-row'));
     // Power Rankings no longer necessarily matches canonical Win% order.
     // Bind badges to explicit rendered player IDs rather than card positions.
     const ids = rows.every((row) => row?.getAttribute?.('data-player-id'))
       ? [] : rankedPlayerIds(state);
-    if (!rows.length) return false;
-
     decorating = true;
     try {
       rows.forEach((row, index) => {
@@ -413,6 +413,9 @@
         renderDecoratedName(nameElement, canonicalName, count, retroWinner);
       });
     } finally {
+      // MutationObserver callbacks run later, after decorating is false. Drain
+      // mutations produced by this synchronous pass to avoid reloading state.
+      rankingsObserver?.takeRecords?.();
       decorating = false;
     }
     return true;
@@ -466,7 +469,10 @@
   }
 
   function scheduleDecoration() {
+    if (decorationQueued) return;
+    decorationQueued = true;
     const run = () => {
+      decorationQueued = false;
       renameRankingsLinks();
       decorateRankingsDom();
     };
@@ -492,11 +498,7 @@
 
   function installRankingsWhenReady() {
     const observing = startRankingsObserver();
-    if (observing) {
-      refreshChampionCounts();
-      scheduleDecoration();
-      return;
-    }
+    if (observing) return;
     installAttempts += 1;
     if (installAttempts < MAX_INSTALL_ATTEMPTS) global.setTimeout?.(installRankingsWhenReady, 50);
   }
