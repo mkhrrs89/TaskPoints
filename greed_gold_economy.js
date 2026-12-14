@@ -405,6 +405,12 @@
       return { state, changed: false, initialized: false, blocked: true };
     }
 
+    // The storage guard detects a missing established save even when all
+    // evidence of Gold has disappeared from the loaded state itself.
+    if (core.isTaskPointsStorageRecoveryRequired?.() === true) {
+      return { state, changed: false, initialized: false, blocked: true };
+    }
+
     const launchedAtISO = String(options.nowISO || new Date().toISOString());
     const launchDateKey = String(options.dateKey || localDateKey(launchedAtISO)).slice(0, 10);
     const openingBalances = new Map(participantIds(state).map((playerId) => [playerId, legacyGoldForPlayer(state, playerId, launchDateKey)]));
