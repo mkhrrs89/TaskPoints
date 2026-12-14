@@ -3638,7 +3638,8 @@ document.addEventListener('DOMContentLoaded', () => {
       // Keep the existing complete-reader fallback for older bundles.
       try {
         if (typeof window.TaskPointsCore?.readTaskPointsStoredUiFields === 'function') {
-          state = window.TaskPointsCore.readTaskPointsStoredUiFields(['tasks']);
+          state = localStorage.getItem(STORAGE_KEY_FALLBACK)
+            ? window.TaskPointsCore.readTaskPointsStoredUiFields(['tasks']) : {};
           source = 'stored-state+projection';
         }
       } catch (_) {}
