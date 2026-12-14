@@ -186,6 +186,9 @@
       const state = sharedSource?.state || parse(raw);
       if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('secondary_unreadable');
       const sourceCounts = counts(state);
+      // Matching hashes do not make an empty snapshot a useful recovery copy.
+      // Reject before opening IndexedDB, preserving both promoted records.
+      if (sourceCounts.majorTotal === 0) throw new Error('secondary_empty_major_records');
       const sourceFingerprint = fingerprint(raw);
       const sourceStateHash = sharedSource?.summary?.hashes?.state || stateHash(state);
       db = await open();
@@ -415,6 +418,7 @@
     if (pending === value || activeRaw === value) return true;
     const existing = json(get(DIAG), {}) || {};
     const alreadyVerified = existing.phase5cLastStatus === 'passed_verification'
+      && Number(existing.phase5cLastVerifiedCounts?.majorTotal) > 0
       && existing.phase5cMirrorsCurrentSave === true
       && existing.phase5cLastVerifiedRawHash === hash(value)
       && journalCount() === 0;
@@ -516,11 +520,13 @@
   const verifiedStillCurrent = Boolean(hookInstalled
     && currentRaw
     && existingStatus.phase5cLastStatus === 'passed_verification'
+    && Number(existingStatus.phase5cLastVerifiedCounts?.majorTotal) > 0
     && existingStatus.phase5cMirrorsCurrentSave === true
     && existingStatus.phase5cLastVerifiedRawHash === currentRawHash
     && journalCount() === 0);
   const homeNativeKnownCurrent = Boolean(currentRaw
     && existingStatus.phase5cHomeNativeStatus === 'passed_verification'
+    && Number(existingStatus.phase5cLastVerifiedCounts?.majorTotal) > 0
     && existingStatus.phase5cHomeNativeRawHash === currentRawHash
     && journalCount() === 0);
   status({
