@@ -3626,7 +3626,10 @@ document.addEventListener('DOMContentLoaded', () => {
     let state;
     let source = 'stored-state';
     if (hasProvidedState) {
-      if (typeof window.TaskPointsCore?.applyPendingTaskMutations === 'function') {
+      if (typeof window.TaskPointsCore?.getPendingTaskUiList === 'function') {
+        state = { tasks: window.TaskPointsCore.getPendingTaskUiList(stateInput.tasks) };
+        source = 'provided-state+journal-task-only';
+      } else if (typeof window.TaskPointsCore?.applyPendingTaskMutations === 'function') {
         state = window.TaskPointsCore.applyPendingTaskMutations(stateInput);
         source = 'provided-state+journal';
       } else {
