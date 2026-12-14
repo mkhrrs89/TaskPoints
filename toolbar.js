@@ -3634,7 +3634,15 @@ document.addEventListener('DOMContentLoaded', () => {
         source = 'provided-state';
       }
     } else {
-      state = loadRawStateFallback();
+      // This island only consumes tasks, not matchup/Gold/completion history.
+      // Keep the existing complete-reader fallback for older bundles.
+      try {
+        if (typeof window.TaskPointsCore?.readTaskPointsStoredUiFields === 'function') {
+          state = window.TaskPointsCore.readTaskPointsStoredUiFields(['tasks']);
+          source = 'stored-state+projection';
+        }
+      } catch (_) {}
+      if (!state) state = loadRawStateFallback();
     }
     try {
       const endedAt = window.performance?.now?.() ?? resolveStartedAt;
