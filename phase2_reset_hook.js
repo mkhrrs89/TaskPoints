@@ -219,8 +219,8 @@
     if (get(PRIMARY_LIFECYCLE_KEY) !== 'present') set(PRIMARY_LIFECYCLE_KEY, 'present');
   }
 
-  function detectUnexpectedPrimaryAbsence() {
-    if (get(STORAGE_KEY) !== null) return null;
+  function detectUnexpectedPrimaryAbsence(primaryRaw = get(STORAGE_KEY)) {
+    if (primaryRaw !== null) return null;
     const existing = readIncident();
     if (existing) return existing;
     if (core.hasConfirmedTaskPointsReset?.() === true
@@ -548,9 +548,10 @@
             // physical removal first. This keeps the prior authoritative raw
             // present while the candidate is evaluated.
             cancelPendingAuthoritativeRemoval();
-            if (!authorizedRecoveryWrite() && (readIncident() || detectUnexpectedPrimaryAbsence())) blockIncidentWrite(candidateRaw);
+            const currentRaw = get(STORAGE_KEY);
+            if (!authorizedRecoveryWrite() && (readIncident() || detectUnexpectedPrimaryAbsence(currentRaw))) blockIncidentWrite(candidateRaw);
             if (destructiveAllowanceDepth === 0 && global.__taskPointsEmergencyRecoveryAuthorized !== true) {
-              const previousRaw = get(STORAGE_KEY) || rememberedRemovedRaw;
+              const previousRaw = currentRaw || rememberedRemovedRaw;
               const details = suspiciousReplacement(previousRaw, candidateRaw);
               if (details) blockReplacement(details, previousRaw);
             }
@@ -599,9 +600,10 @@
         const candidateRaw = String(value);
         if (this === storage && targetKey === STORAGE_KEY) {
           cancelPendingAuthoritativeRemoval();
-          if (!authorizedRecoveryWrite() && (readIncident() || detectUnexpectedPrimaryAbsence())) blockIncidentWrite(candidateRaw);
+          const currentRaw = get(STORAGE_KEY);
+          if (!authorizedRecoveryWrite() && (readIncident() || detectUnexpectedPrimaryAbsence(currentRaw))) blockIncidentWrite(candidateRaw);
           if (destructiveAllowanceDepth === 0 && global.__taskPointsEmergencyRecoveryAuthorized !== true) {
-            const previousRaw = get(STORAGE_KEY) || rememberedRemovedRaw;
+            const previousRaw = currentRaw || rememberedRemovedRaw;
             const details = suspiciousReplacement(previousRaw, candidateRaw);
             if (details) blockReplacement(details, previousRaw);
           }
@@ -773,6 +775,8 @@
     queueVaultSnapshot(startupRaw, 'startup-known-good');
   }
   installStorageHooks();
-  reconcileLegacyPhase5BJournal();
+  // Preserve pending operations for explicit recovery; no startup replay
+  // against an untrusted or absent base, even if an old replay marker exists.
+  if (!readIncident()) reconcileLegacyPhase5BJournal();
   writeDiagnostics({ installedAtISO: new Date().toISOString(), lastInstallError: null });
 })(typeof window !== 'undefined' ? window : globalThis);
