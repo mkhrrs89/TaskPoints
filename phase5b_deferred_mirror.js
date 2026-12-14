@@ -135,20 +135,45 @@
     req.onblocked = () => reject(new Error('secondary_open_blocked'));
   });
 
+  // Compare semantic counts, not compressed byte length. This is a backup
+  // promotion guard only: legitimate primary imports/deletions remain intact.
+  function secondaryLossReason(previous, next) {
+    const oldTotal = Number(previous?.majorTotal || 0);
+    const newTotal = Number(next?.majorTotal || 0);
+    if (oldTotal >= 100 && oldTotal - newTotal >= 50 && newTotal <= oldTotal * 0.5)
+      return 'major_total';
+    for (const key of ['completions', 'matchups', 'gameHistory', 'tasks', 'habits', 'players', 'seasonHistory']) {
+      const before = Number(previous?.[key] || 0);
+      const after = Number(next?.[key] || 0);
+      const minimum = key === 'players' ? 10 : key === 'seasonHistory' ? 3 : ['tasks', 'habits'].includes(key) ? 30 : 100;
+      if (before >= minimum && after <= before * 0.25) return key;
+    }
+    return '';
+  }
+
   function promoteCandidate(db, candidate, raw, verifiedAtISO, nativeRecord) {
     return new Promise((resolve, reject) => {
       let intendedAbort = '';
       let promotedRevision = '';
+      let rejectedLoss = null;
       const transaction = db.transaction(STORE, 'readwrite');
       const store = transaction.objectStore(STORE);
       const latestRequest = store.get('latest');
       latestRequest.onerror = () => reject(latestRequest.error || new Error('secondary_latest_check_failed'));
-      latestRequest.onsuccess = () => {
+      const attemptPromotion = (baseline) => {
         const currentRaw = get(KEY);
         const pendingJournal = journalCount();
         if (currentRaw !== raw || pendingJournal) {
           intendedAbort = pendingJournal ? 'journal_pending' : 'authoritative_changed';
           try { transaction.abort(); } catch (_) {}
+          return;
+        }
+        // The read and promotion are in the same readwrite transaction.
+        // A rejected candidate stays available for diagnostics; neither known
+        // good record is replaced. Never retry unchanged rejected data here.
+        const reason = secondaryLossReason(baseline?.counts, candidate.counts);
+        if (reason) {
+          rejectedLoss = { reason, previous: baseline.counts, candidate: candidate.counts };
           return;
         }
         promotedRevision = String(get(REVISION) || '');
@@ -162,7 +187,21 @@
         });
         store.delete(candidate.id);
       };
-      transaction.oncomplete = () => resolve({ promoted: true, reason: '', revision: promotedRevision });
+      latestRequest.onsuccess = () => {
+        const latest = latestRequest.result;
+        if (Number(latest?.counts?.majorTotal || 0) > 0) {
+          attemptPromotion(latest);
+          return;
+        }
+        // Only read the larger native object if no populated latest baseline
+        // survives. Avoid an extra full-state clone on ordinary saves.
+        const nativeRequest = store.get(HOME_NATIVE_ID);
+        nativeRequest.onerror = () => reject(nativeRequest.error || new Error('secondary_native_baseline_check_failed'));
+        nativeRequest.onsuccess = () => attemptPromotion(nativeRequest.result);
+      };
+      transaction.oncomplete = () => resolve(rejectedLoss
+        ? { promoted: false, reason: 'secondary_suspicious_record_loss', loss: rejectedLoss, revision: '' }
+        : { promoted: true, reason: '', revision: promotedRevision });
       transaction.onabort = () => intendedAbort
         ? resolve({ promoted: false, reason: intendedAbort, revision: '' })
         : reject(transaction.error || new Error('secondary_promotion_aborted'));
@@ -230,6 +269,13 @@
       };
       const promotion = await promoteCandidate(db, readBack, raw, verifiedAtISO, nativeRecord);
       if (!promotion.promoted) {
+        if (promotion.loss) {
+          status({
+            phase5cLastRejectedLoss: promotion.loss,
+            phase5cLastRejectedAtISO: new Date().toISOString()
+          });
+          throw new Error('secondary_suspicious_record_loss:' + promotion.loss.reason);
+        }
         const currentRaw = get(KEY);
         const pendingJournal = journalCount();
         status({
@@ -276,6 +322,7 @@
         phase5cLastVerifiedRawHash: sourceFingerprint.rawHash,
         phase5cLastVerifiedStateHash: sourceStateHash,
         phase5cLastVerifiedCounts: sourceCounts,
+        phase5cLastRejectedLoss: null,
         phase5cMirrorsCurrentSave: current,
         phase5cPendingWrite: false,
         phase5cLastError: null,
@@ -489,6 +536,7 @@
       lastVerifiedCounts: d.phase5cLastVerifiedCounts || null,
       mirrorsCurrentSave: d.phase5cMirrorsCurrentSave === true,
       lastError: d.phase5cLastError || null,
+      lastRejectedLoss: d.phase5cLastRejectedLoss || null,
       pendingWrite: running || pending !== null,
       authoritativeSource: 'localStorage',
       indexedDbReadsEnabled: false,
