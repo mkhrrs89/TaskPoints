@@ -438,6 +438,9 @@
     let db = null;
     try {
       db = await openShadowDb(indexedDb);
+      if (core.hasConfirmedTaskPointsReset?.() !== true || safeGet(core.STORAGE_KEY) !== null) {
+        return writeDiagnostics({ effectiveSource: 'localStorage', lastFallbackReason: 'authoritative_missing_unconfirmed', lastFallbackAt: nowIso(), resetTombstone: false });
+      }
       const stores = [...ARRAY_STORES, 'collections', 'values', 'metadata'];
       const tx = db.transaction(stores, 'readwrite');
       [...ARRAY_STORES, 'collections'].forEach((name) => tx.objectStore(name).clear());
@@ -490,7 +493,17 @@
     const indexedDb = options.indexedDB || global.indexedDB;
     const writeSequence = Number(options.sequence) || 0;
     const rawBefore = safeGet(core.STORAGE_KEY);
-    if (rawBefore === null) return writeResetTombstone(indexedDb, writeSequence);
+    if (rawBefore === null) {
+      clearCaches();
+      if (core.hasConfirmedTaskPointsReset?.() === true) return writeResetTombstone(indexedDb, writeSequence);
+      return writeDiagnostics({
+        effectiveSource: 'localStorage',
+        latestQueuedSequence: writeSequence,
+        lastFallbackAt: nowIso(),
+        lastFallbackReason: 'authoritative_missing_unconfirmed',
+        resetTombstone: false
+      });
+    }
 
     const pendingJournalCount = journalCount();
     if (pendingJournalCount > 0) {
