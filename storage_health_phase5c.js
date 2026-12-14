@@ -82,6 +82,8 @@
     const recordCountsMatch = MAJOR_KEYS.every((key) => Number(currentCounts[key] || 0) === Number(recordCounts[key] || 0));
     const installed = diagnostics.phase5cEnabled === true && diagnostics.phase5cHookInstalled === true;
     const verified = installed
+      && Number(currentCounts.majorTotal) > 0
+      && Number(recordCounts.majorTotal) > 0
       && secondary.record?.status === 'passed_verification'
       && recordRawMatches
       && recordHashMatches
@@ -94,7 +96,11 @@
     let detail = installed
       ? 'Make one successful TaskPoints change, then refresh this page.'
       : 'Open the normal TaskPoints app once after deployment, then return here.';
-    if (verified) {
+    if (secondary.record && Number(recordCounts.majorTotal || 0) === 0) {
+      level = 'bad';
+      title = 'Verified secondary copy contains no major records';
+      detail = 'Matching bytes alone do not establish a healthy backup. If your history is missing, inspect Emergency Data Recovery and the Safety Vault.';
+    } else if (verified) {
       level = 'good';
       title = 'Verified secondary mirror matches the current save';
       detail = `${Number(recordCounts.majorTotal || 0).toLocaleString()} major records were directly read, hash-checked, and count-verified in independent IndexedDB storage.`;
