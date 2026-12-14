@@ -16,8 +16,9 @@ const env={ASSETS:{async fetch(req){
     {headers:{'content-type':'text/javascript',etag:'"'+name+'-'+fs.statSync(file).size+'"'}});
 }}};
 const server = http.createServer(async (req,res)=>{
-  const name = new URL(req.url,'http://localhost').pathname.slice(1);
-  if(name==='production-core.js'){
+  const url = new URL(req.url,'http://localhost');
+  const name = url.pathname.slice(1);
+  if(name==='production-core.js'||(name==='scoring_core.js'&&!url.searchParams.has('raw'))){
     try{
       const response=await worker.fetch(new Request('http://localhost/scoring_core.js'),env,{});
       res.writeHead(response.status,{'content-type':'text/javascript','cache-control':'no-store'});
@@ -25,7 +26,7 @@ const server = http.createServer(async (req,res)=>{
     }catch(error){res.writeHead(500);res.end(String(error));}
     return;
   }
-  if (modules.includes(name)) {
+  if (modules.includes(name)||name==='gold_incident_repair_apply.js'||name==='storage_health_codec.js') {
     res.writeHead(200,{'content-type':'text/javascript','cache-control':'no-store'});
     res.end(fs.readFileSync(path.join(root,name)));
   } else {
@@ -62,7 +63,7 @@ async function main(){
     const p=await context.newPage(), stale=await context.newPage();
     for(const page of [p,stale]){
       await page.goto(origin+'/fixture.html');
-      await page.addScriptTag({url:origin+'/scoring_core.js'});
+      await page.addScriptTag({url:origin+'/scoring_core.js?raw=1'});
     }
     const input=fixture();
     const before=await p.evaluate(({state})=>{
@@ -117,7 +118,7 @@ async function main(){
     const second=await browser.newContext();
     const q=await second.newPage();
     await q.goto(origin+'/fixture.html');
-    await q.addScriptTag({url:origin+'/scoring_core.js'});
+    await q.addScriptTag({url:origin+'/scoring_core.js?raw=1'});
     await q.addScriptTag({url:origin+'/gold_incident_repair_preview.js'});
     const rejection=await q.evaluate(async ({state,evidence})=>{
       const c=TaskPointsCore, key='taskpoints_v1';
@@ -141,7 +142,7 @@ async function main(){
     const production=await browser.newContext();
     const seed=await production.newPage();
     await seed.goto(origin+'/fixture.html');
-    await seed.addScriptTag({url:origin+'/scoring_core.js'});
+    await seed.addScriptTag({url:origin+'/scoring_core.js?raw=1'});
     const prodBefore=await seed.evaluate(({state})=>{
       const c=TaskPointsCore;
       const normalized=c.normalizeState(state);
@@ -183,6 +184,57 @@ async function main(){
     assert.equal(prod.mode,'off');
     console.log('PASS: actual worker-assembled production bundle, installed guards, preserved restored hold and exact non-Gold data');
     await production.close();
+    const guarded=await browser.newContext();
+    const seedPage=await guarded.newPage();
+    await seedPage.goto(origin+'/fixture.html');
+    await seedPage.addScriptTag({url:origin+'/scoring_core.js?raw=1'});
+    const guardedRaw=await seedPage.evaluate(({state})=>{
+      const c=TaskPointsCore;
+      const raw=c.buildOptimizedTaskPointsStorageRaw(c.normalizeState(state)).chosenRaw;
+      localStorage.setItem('taskpoints_v1',raw);
+      localStorage.setItem('taskpoints_phase4_storage_mode_v1','off');
+      return raw;
+    },input);
+    await seedPage.close();
+    const previewPage=await guarded.newPage();
+    previewPage.on('dialog',d=>d.dismiss());
+    await previewPage.goto(origin+'/fixture.html');
+    for(const script of ['storage_health_codec.js','gold_incident_repair_preview.js','gold_incident_repair_apply.js'])
+      await previewPage.addScriptTag({url:origin+'/'+script});
+    await previewPage.evaluate(evidence=>{
+      const raw=localStorage.getItem('taskpoints_v1');
+      window.approved={raw,evidence,preview:TaskPointsGoldIncidentRepairPreview.plan(
+        TaskPointsStorageHealth.parseStoredRaw(raw).state,evidence)};
+    },input.evidence);
+    const blocker=await guarded.newPage();
+    await blocker.goto(origin+'/fixture.html');
+    await blocker.evaluate(()=>new Promise(resolve=>{
+      navigator.locks.request('taskpoints_active_page_v1',{mode:'shared'},()=>new Promise(release=>{
+        window.releaseTestLock=release;resolve();
+      }));
+    }));
+    const rejected=await previewPage.evaluate(async ()=>{
+      try{await TaskPointsGoldIncidentApply.apply(window.approved);return false;}
+      catch(e){return /Another TaskPoints page is active/.test(e.message)&&!window.TaskPointsCore;}
+    });
+    assert.equal(rejected,true);
+    assert.equal(await previewPage.evaluate(()=>localStorage.getItem('taskpoints_v1')),guardedRaw);
+    await blocker.evaluate(()=>window.releaseTestLock());
+    await blocker.close();
+    const done=await previewPage.evaluate(async ()=>{
+      const response=await TaskPointsGoldIncidentApply.apply(window.approved);
+      const state=TaskPointsStorageHealth.parseStoredRaw(localStorage.getItem('taskpoints_v1')).state;
+      return {verified:response.result.verified,warning:response.lockWarning,launch:state.goldEconomy.launchDateKey,
+        ledgerCount:state.goldLedger.length,lock:JSON.parse(localStorage.getItem('taskpoints_recovery_write_lock_v1'))};
+    });
+    assert.equal(done.verified,true);
+    assert.equal(done.warning,'');
+    assert.equal(done.launch,'2026-11-05');
+    assert.equal(done.ledgerCount,5);
+    assert.equal(done.lock.reason,'gold_incident_repair_verified');
+    assert.ok(Number(done.lock.committedAtMs)>0);
+    console.log('PASS: real Web Locks rejects another active page, lazy production runtime and verified recovery commit succeed');
+    await guarded.close();
   } finally { await browser.close(); }
 }
 main().catch(error=>{console.error(String(error?.stack||error).slice(0,1800));process.exitCode=1;}).finally(()=>server.close());
