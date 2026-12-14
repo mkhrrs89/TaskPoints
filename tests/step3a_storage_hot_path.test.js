@@ -169,3 +169,50 @@ test('worker fingerprints and appends both Step 3A runtime modules', () => {
   assert.match(WORKER, /x-taskpoints-state-hot-cache/);
   assert.match(WORKER, /x-taskpoints-storage-idle/);
 });
+
+
+// Phase 7: quiet waiters share a single timer, but retain distinct jobs.
+test('maintenance waiters share polling and recheck active scrolling before release', async () => {
+  let clock = 10000;
+  const timers = [], events = new Map(), runs = [];
+  const document = {readyState:'complete',visibilityState:'visible',activeElement:null,
+    addEventListener(name,fn){events.set(name,fn);}};
+  const core = {};
+  const context = {TaskPointsCore:core,document,location:{pathname:'/rankings.html'},
+    performance:{now:()=>clock},setTimeout(fn){timers.push(fn);return timers.length;},
+    addEventListener(){},console};
+  context.window=context;context.globalThis=context;
+  vm.runInNewContext(IDLE,context);
+  events.get('touchstart')({});
+  const first=core.whenStorageMaintenanceQuiet(()=>{runs.push('first');return 1;});
+  const second=core.whenStorageMaintenanceQuiet(()=>{runs.push('second');return 2;});
+  assert.equal(timers.length,1);
+  assert.equal(core.getStorageMaintenanceIdleStatus().queuedQuietJobs,2);
+  clock+=4000;
+  events.get('scroll')({});
+  timers.shift()();
+  await Promise.resolve();
+  assert.deepEqual(runs,[]);
+  assert.equal(timers.length,1);
+  clock+=2000;
+  timers.shift()();
+  // User interaction after poll, before the microtask, must postpone the work.
+  events.get('touchmove')({});
+  await Promise.resolve();
+  assert.deepEqual(runs,[]);
+  assert.equal(timers.length,1);
+  clock+=2000;
+  timers.shift()();
+  await Promise.resolve();
+  assert.deepEqual(runs,['first']);
+  events.get('wheel')({});
+  timers.shift()();
+  await Promise.resolve();
+  assert.deepEqual(runs,['first']);
+  clock+=2000;
+  timers.shift()();
+  assert.equal(await first,1);
+  assert.equal(await second,2);
+  assert.deepEqual(runs,['first','second']);
+  assert.equal(core.getStorageMaintenanceIdleStatus().queuedQuietJobs,0);
+});
