@@ -43,3 +43,20 @@ Compared filtered GitHub Actions failure names (not raw logs in conversation).
 Separate small commits and targeted regression tests. Check CI results, preserve existing features, no V2 changes, no live-data tests. Capture a compact incident diagnostic (reason, time, source, count deltas, mode, revision, hash, reset intent and journal status; no raw personal state). Do not claim root cause resolved until supported by reproduction or incident evidence. If a safety change requires removing a feature, obtain user approval first.
 
 Next: Phase 1B with a focused entry-point map and reproducible tests, followed by Phase 2A once the safety contract is explicit.
+
+## December 14 — consolidated storage, Gold and performance plan
+Priority: storage safety first, then Gold metadata and transaction reconciliation, then cross-page consistency, then performance. The user's Dec 14 backup and performance trace are the evidence for this work; do not place personal backup contents in the repository.
+
+- [x] First narrow Phase 2A change: reject zero-major-record secondary candidates before any IndexedDB open/write; prevent stale empty verification diagnostics from qualifying as current. Commit bcf3de7.
+- [x] Secondary Storage Health and recovery preview distinguish matching empty copies from healthy copies. Commits ba7043b, 156d90a. Empty diagnostic copies remain downloadable; the preview does not offer empty restoration.
+- [x] Add three regression tests (9097d2b): healthy secondary/native preservation, fresh empty candidate rejection, matching empty health warning. Syntax checked; CI confirmation pending.
+- [ ] Phase 2A remaining: protect against severe partial loss relative to durable baseline; coordinate explicit reset/import authorization; cover races and recovery hold. Do not treat this first fix as complete storage hardening.
+- [ ] Finish original storage Phase 1B / 2B / 3: missing-key and reset pathways, fail-closed startup, Gold initialization guard, rolling backup health, exact initiating event investigation.
+- [ ] Gold repair: independently compare current/previous backup, retain all original and newer valid transactions, restore original launch metadata and interest setting, reconstruct settled identities and exclusions; verify suspected duplicate historical champion awards and theft/adjustment calculations. Preview and verify a minimal, idempotent repair of current state; do not import older backup or blindly recalculate.
+- [ ] Gold consistency: shared ledger balance index for Home, Standings, Rankings and Ledger; preserve 75/25 Power Rankings weighting, season scope and historical statistics separately. Verify all player balances across surfaces.
+- [ ] Performance: eliminate redundant state cloning and repeated full-state reads, starting with Rankings and shared Critical Tasks Island; use revision-scoped indexes and maintain defensive copies where necessary. Batch integrity maintenance, reduce avoidable compression, optimize Audit without removing checks, keep read-only vs repair actions explicit.
+- [ ] Full regression and iPhone trace validation. Dec 14 trace baseline: 55 stalls, 305 clone events, 25.3 seconds cumulative clone time; ordinary touch latency up to ~2.26 seconds. Treat timing targets as goals, not promises.
+- [ ] IndexedDB Primary remains Off until separately approved and requalified.
+
+No actual user records modified by this round. The narrow zero-record rule may flag a new empty installation or deliberate empty reset as having no useful recovery copy; it does not block primary saves or Reset All. Explicit reset semantics and nonempty partial-loss classification remain open. Keep the user's manual exports.
+
