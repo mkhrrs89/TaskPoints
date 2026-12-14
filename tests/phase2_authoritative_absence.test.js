@@ -4,9 +4,10 @@ const assert = require('node:assert/strict');
 test('an absent authoritative key never falls back to a stale captured save', async () => {
   const rows = new Map();
   const parsedInputs = [];
+  let openCalls = 0;
   global.window = global;
   global.Storage = undefined;
-  global.indexedDB = null;
+  global.indexedDB = { open() { openCalls += 1; throw new Error('unexpected shadow open after unconfirmed absence'); } };
   global.localStorage = {
     getItem: (key) => rows.has(String(key)) ? rows.get(String(key)) : null,
     setItem: (key, value) => { rows.set(String(key), String(value)); },
@@ -34,4 +35,5 @@ test('an absent authoritative key never falls back to a stale captured save', as
 
   assert.equal(localStorage.getItem('taskpoints_v1'), null);
   assert.deepEqual(parsedInputs, []);
+  assert.equal(openCalls, 0, 'unconfirmed absence must not open or overwrite the shadow database');
 });
