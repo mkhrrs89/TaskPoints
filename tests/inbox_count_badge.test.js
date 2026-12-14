@@ -186,3 +186,21 @@ test('does not emit an Inbox snapshot when the badge and page counts already agr
   assert.equal(window.TaskPointsInboxCountBadge.refresh(), 2);
   assert.equal(emitted, false);
 });
+
+
+test('badge prefers narrow Inbox projection and falls back to complete reader on error', () => {
+  const {window,body} = makeContext({inboxMessages:[{id:'old'}]});
+  const link = addLink(body,'inbox.html');
+  let full = 0, narrow = 0;
+  window.TaskPointsCore.readTaskPointsStoredState = () => {full++;return {inboxMessages:[{id:'old'}]};};
+  window.TaskPointsCore.readTaskPointsStoredUiFields = fields => {
+    assert.equal(JSON.stringify(fields),'["inboxMessages"]');
+    narrow++;return {inboxMessages:[{id:'a'},{id:'b'},{id:'c',archived:true}]};
+  };
+  assert.equal(window.TaskPointsInboxCountBadge.refresh(),2);
+  assert.equal(link.getAttribute('data-inbox-count'),'2');
+  assert.equal(narrow,1);assert.equal(full,0);
+  window.TaskPointsCore.readTaskPointsStoredUiFields = () => {throw Error('not available');};
+  assert.equal(window.TaskPointsInboxCountBadge.refresh(),1);
+  assert.equal(full,1);
+});
