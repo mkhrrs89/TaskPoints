@@ -290,3 +290,64 @@ test('secondary recovery health explicitly rejects matching empty copies', () =>
   assert.ok(preview.indexOf("Secondary copy contains no major records") < preview.indexOf("Verified copy matches current save"));
   assert.match(preview, /!exactRawMatch && Number\(secondary\.counts\?\.majorTotal \|\| 0\)>0/);
 });
+
+function establishedState(label) {
+  const state = makeState(label);
+  const rows = (key, n) => Array.from({length:n}, (_, i) => ({id:key+'-'+i}));
+  Object.assign(state, {
+    tasks: rows('task', 60), habits: rows('habit', 40), players: rows('player', 30),
+    completions: rows('completion', 150), matchups: rows('matchup', 150),
+    gameHistory: rows('game', 300), seasonHistory: rows('season', 3)
+  });
+  return state;
+}
+
+test('substantial record loss preserves both verified backups even when candidate bytes are larger', async () => {
+  const harness = install();
+  const healthy = establishedState('healthy');
+  const originalRaw = JSON.stringify(healthy);
+  harness.localStorage.setItem(STORAGE_KEY, originalRaw);
+  await harness.core.flushPhase5CVerifiedSecondaryWrites();
+  const latest = harness.indexedDB.read(DB_NAME, 'latest');
+  const native = harness.indexedDB.read(DB_NAME, 'home_native_latest');
+  assert.ok(latest && native);
+  const reduced = {...healthy, gameHistory: healthy.gameHistory.slice(0, 10), matchups: [], completions: [], padding: 'x'.repeat(originalRaw.length)};
+  const raw = JSON.stringify(reduced);
+  assert.ok(raw.length > originalRaw.length);
+  harness.localStorage.setItem(STORAGE_KEY, raw);
+  await harness.core.flushPhase5CVerifiedSecondaryWrites();
+  assert.equal(harness.localStorage.getItem(STORAGE_KEY), raw, 'secondary protection must not alter primary saves');
+  assert.deepEqual(harness.indexedDB.read(DB_NAME, 'latest'), latest);
+  assert.deepEqual(harness.indexedDB.read(DB_NAME, 'home_native_latest'), native);
+  assert.equal(harness.indexedDB.read(DB_NAME, 'candidate').raw, raw);
+  const status = harness.core.getPhase5CVerifiedSecondaryStatus();
+  assert.equal(status.lastStatus, 'verification_failed');
+  assert.equal(status.lastError, 'secondary_suspicious_record_loss:major_total');
+  assert.equal(status.lastRejectedLoss.previous.majorTotal, latest.counts.majorTotal);
+  assert.equal(status.lastRejectedLoss.candidate.gameHistory, 10);
+  assert.equal(status.mirrorsCurrentSave, false);
+});
+
+test('loss of an individual historical collection is rejected even when overall counts increase', async () => {
+  const harness = install();
+  const healthy = establishedState('healthy');
+  harness.localStorage.setItem(STORAGE_KEY, JSON.stringify(healthy));
+  await harness.core.flushPhase5CVerifiedSecondaryWrites();
+  const latest = harness.indexedDB.read(DB_NAME, 'latest');
+  const native = harness.indexedDB.read(DB_NAME, 'home_native_latest');
+  const candidate = {...healthy, completions: healthy.completions.slice(0, 20),
+    gameHistory: healthy.gameHistory.concat(Array.from({length:200}, (_,i)=>({id:'extra-'+i})))};
+  harness.localStorage.setItem(STORAGE_KEY, JSON.stringify(candidate));
+  await harness.core.flushPhase5CVerifiedSecondaryWrites();
+  assert.deepEqual(harness.indexedDB.read(DB_NAME, 'latest'), latest);
+  assert.deepEqual(harness.indexedDB.read(DB_NAME, 'home_native_latest'), native);
+  assert.equal(harness.core.getPhase5CVerifiedSecondaryStatus().lastError, 'secondary_suspicious_record_loss:completions');
+  const recovered = {...healthy, tasks: healthy.tasks.slice(1), completions: healthy.completions.slice(1)};
+  const recoveredRaw = JSON.stringify(recovered);
+  harness.localStorage.setItem(STORAGE_KEY, recoveredRaw);
+  await harness.core.flushPhase5CVerifiedSecondaryWrites();
+  assert.equal(harness.indexedDB.read(DB_NAME, 'latest').raw, recoveredRaw);
+  assert.equal(harness.indexedDB.read(DB_NAME, 'home_native_latest').state.tasks.length, 59);
+  assert.equal(harness.core.getPhase5CVerifiedSecondaryStatus().lastRejectedLoss, null);
+  assert.equal(harness.core.getPhase5CVerifiedSecondaryStatus().mirrorsCurrentSave, true);
+});
