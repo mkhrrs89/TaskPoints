@@ -611,3 +611,24 @@ test('Audit catch-up executes inside the existing progress phase, before snapsho
   assert.match(execute,/const loadedState = loadAuditStateAfterPendingScores\(\);[\s\S]*?TaskPointsCore\.buildDaySnapshot\(dateKey, state\)/);
   assert.match(execute,/id: 'you-matchup-scores',[\s\S]*?status: matchupScoreIssues.length \? 'FAIL' : 'PASS'/);
 });
+
+
+test('task-only UI overlay matches full journal replay without touching completion history or persisting', () => {
+  const h = makeHarness();
+  const source = {tasks:[{id:'t1',title:'Old'},{id:'t2',title:'Unchanged'}],completions:[{id:'old'}]};
+  h.core.journalTaskMutation({task:{id:'t1',title:'Updated'},completionDeleteId:'old'});
+  h.core.journalTaskMutation({task:{id:'t3',title:'New'},completionUpsert:{id:'new',taskId:'t3',points:2}});
+  const before = h.storage.getItem(JOURNAL_KEY);
+  const expected = h.core.applyPendingTaskMutations(source);
+  const actual = h.core.getPendingTaskUiList(source.tasks);
+  assert.deepEqual(clone(actual),clone(expected.tasks));
+  assert.equal(source.tasks[0].title,'Old');
+  assert.equal(source.tasks.length,2);
+  assert.equal(h.storage.getItem(JOURNAL_KEY),before);
+  assert.equal(h.getSaveCalls(),0);
+  actual[0].title='Caller edit';
+  assert.equal(h.core.getPendingTaskUiList(source.tasks)[0].title,'Updated');
+  h.storage.setItem(JOURNAL_KEY,'invalid-json');
+  assert.deepEqual(clone(h.core.getPendingTaskUiList(source.tasks)),source.tasks);
+  assert.equal(h.storage.getItem(JOURNAL_KEY),'invalid-json');
+});
