@@ -596,3 +596,25 @@ test('a saved settled outcome cannot be silently re-awarded if its index key is 
   assert.equal(api.reconcileGoldEconomy(state).changed,false);
   assert.equal(JSON.stringify(state.goldLedger),before);
 });
+
+
+test('missing established primary recovery blocks automatic Gold initialization', () => {
+  const harness = install({}, { isTaskPointsStorageRecoveryRequired: () => true });
+  const state = { players: [], matchups: [], gameHistory: [], seasonHistory: [] };
+  const before = clone(state);
+  const result = harness.api.reconcileGoldEconomy(state, { dateKey: '2026-12-14', nowISO: '2026-12-14T12:00:00.000Z' });
+  assert.equal(result.blocked, true);
+  assert.equal(result.initialized, false);
+  assert.equal(result.changed, false);
+  assert.deepEqual(state, before);
+  assert.deepEqual(harness.getSaved(), {});
+});
+
+test('an allowed new install still initializes Gold normally', () => {
+  const harness = install({}, { isTaskPointsStorageRecoveryRequired: () => false });
+  const state = { players: [], matchups: [], gameHistory: [], seasonHistory: [] };
+  const result = harness.api.ensureGoldEconomy(state, { dateKey: '2026-12-14', nowISO: '2026-12-14T12:00:00.000Z' });
+  assert.equal(result.initialized, true);
+  assert.equal(state.goldEconomy.launchDateKey, '2026-12-14');
+  assert.ok(Array.isArray(state.goldLedger));
+});
