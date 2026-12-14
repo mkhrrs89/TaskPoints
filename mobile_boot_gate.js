@@ -144,11 +144,13 @@ const COORDINATOR_SCRIPT = `<script id="tp-mobile-boot-runtime-coordinator">
     notice.setAttribute("role", "alert");
     notice.style.cssText = "position:fixed;z-index:2147483647;left:14px;right:14px;bottom:max(28px,env(safe-area-inset-bottom));margin:0 auto;max-width:460px;padding:16px;border:1px solid #b86b45;border-radius:14px;background:#241817;color:#ffe3d6;font:14px/1.5 system-ui,sans-serif;box-shadow:0 8px 35px #000a;pointer-events:auto";
     const title = document.createElement("strong");
-    title.textContent = "TaskPoints could not finish opening.";
+    title.textContent = reason === "storage" ? "Storage protection activated" : "TaskPoints could not finish opening.";
     const explanation = document.createElement("div");
-    explanation.textContent = reason === "failed"
-      ? "The app encountered a startup error. Do not reset, import, or clear website data."
-      : "Loading is taking longer than expected. Do not reset, import, or clear website data.";
+    explanation.textContent = reason === "storage"
+      ? "TaskPoints detected an unexpectedly missing or protected save. Automatic state replacement is locked. Do not reset or clear website data; inspect your recovery copies."
+      : reason === "failed"
+        ? "The app encountered a startup error. Do not reset, import, or clear website data."
+        : "Loading is taking longer than expected. Do not reset, import, or clear website data.";
     const link = document.createElement("a");
     link.href = "/emergency_recovery.html";
     link.textContent = "Open Recovery to inspect saved copies";
@@ -207,7 +209,7 @@ const COORDINATOR_SCRIPT = `<script id="tp-mobile-boot-runtime-coordinator">
       .catch(error => {
         console.error("TaskPoints deferred Home startup failed", error);
         bootTraceStage('runtime-error');
-        showStartupRecovery("failed");
+        showStartupRecovery(error?.code === "TASKPOINTS_STORAGE_RECOVERY_REQUIRED" || window.TaskPointsCore?.isTaskPointsStorageRecoveryRequired?.() === true ? "storage" : "failed");
       });
     return runtimePromise;
   }
@@ -634,6 +636,11 @@ const RUNTIME_LOADER_SCRIPT = `<script id="tp-mobile-boot-runtime-loader">
 
   const starter = async () => {
     await replayDeferredRuntime();
+    if (!isSettingsPage && window.TaskPointsCore?.isTaskPointsStorageRecoveryRequired?.() === true) {
+      const error = new Error('TaskPoints storage recovery is required before Home can open');
+      error.code = 'TASKPOINTS_STORAGE_RECOVERY_REQUIRED';
+      throw error;
+    }
     installSettingsLazyInitializers();
     if (coordinator) coordinator.flushLateReadyListeners();
     else flushLocalReadyListeners();
@@ -641,6 +648,11 @@ const RUNTIME_LOADER_SCRIPT = `<script id="tp-mobile-boot-runtime-loader">
     await Promise.resolve();
     // A missing Home state means initialization failed, not that the user's
     // records are empty. Keep the fallback recovery screen instead.
+    if (!isSettingsPage && window.TaskPointsCore?.isTaskPointsStorageRecoveryRequired?.() === true) {
+      const error = new Error('TaskPoints storage recovery is required before Home can open');
+      error.code = 'TASKPOINTS_STORAGE_RECOVERY_REQUIRED';
+      throw error;
+    }
     if (!isSettingsPage && (
       typeof window.TaskPointsCore?.loadAppState !== 'function'
       || typeof window.TaskPointsHomeLiveState?.getState !== 'function'
