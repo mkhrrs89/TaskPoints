@@ -119,7 +119,9 @@
       const correctionId = 'gold:incident-champion-reversal:' + row.id;
       if (reversal) {
         if (reversal.id !== correctionId || reversal.type !== 'manual_adjustment'
-          || reversal.playerId !== row.playerId || tenth(reversal.amount) !== -tenth(row.amount))
+          || reversal.playerId !== row.playerId || reversal.seasonId !== row.seasonId
+          || reversal.meta?.reason !== 'gold_incident_historical_champion_reversal'
+          || reversal.meta?.originalDateKey !== row.dateKey || tenth(reversal.amount) !== -tenth(row.amount))
           fail('A prior correction conflicts with the proposed reversal.');
         continue;
       }
