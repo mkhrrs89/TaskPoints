@@ -847,7 +847,7 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
         packedRawJson: pending.expectedRaw
       });
       if (localStorage.getItem(storageKey) !== pending.expectedRaw) return false;
-      safeReplaceTaskPointsStorage(storageKey, plan.chosenRaw);
+      if (plan.chosenRaw !== pending.expectedRaw) safeReplaceTaskPointsStorage(storageKey, plan.chosenRaw);
       if (global?.TP_DEBUG_PERF) console.debug('[TP_DEBUG_PERF] idle-recompress', { ms: Date.now() - started, encoding: plan.chosenEncoding, storageKey });
       return true;
     } catch (error) {
@@ -862,14 +862,43 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
     if (pending) {
       pending.expectedRaw = expectedRaw;
       if (pending.timeoutId != null) clearTimeout(pending.timeoutId);
-      if (pending.idleId != null && typeof global.cancelIdleCallback === 'function') global.cancelIdleCallback(pending.idleId);
+      if (pending.idleId != null) {
+        if (typeof global.cancelIdleCallback === 'function') global.cancelIdleCallback(pending.idleId);
+        else if (typeof global.requestIdleCallback !== 'function') clearTimeout(pending.idleId);
+      }
+      pending.idleId = null;
     } else {
-      pending = { expectedRaw, timeoutId: null, idleId: null };
+      pending = { expectedRaw, timeoutId: null, idleId: null, generation: 0, quietQueued: false };
       pendingInteractiveRecompresses.set(storageKey, pending);
     }
+    const generation = ++pending.generation;
+    const current = () => pendingInteractiveRecompresses.get(storageKey) === pending;
     const scheduleIdle = () => {
+      if (!current() || generation !== pending.generation) return;
       pending.timeoutId = null;
-      const run = () => runPendingInteractiveRecompress(storageKey);
+      const run = () => {
+        if (!current() || generation !== pending.generation) return;
+        pending.idleId = null;
+        if (pending.quietQueued) return;
+        const gate = global.TaskPointsCore?.whenStorageMaintenanceQuiet;
+        if (typeof gate !== 'function') return runPendingInteractiveRecompress(storageKey);
+        pending.quietQueued = true;
+        const retry = () => {
+          pending.quietQueued = false;
+          if (current() && pending.timeoutId == null && pending.idleId == null) {
+            scheduleInteractiveRecompress(storageKey, pending.expectedRaw);
+          }
+        };
+        try {
+          Promise.resolve(gate(() => {
+            pending.quietQueued = false;
+            // A newer save can restart the debounce while this job is waiting.
+            // Explicit flush/cancel can also remove it. Never run either stale job.
+            if (!current() || pending.timeoutId != null || pending.idleId != null) return false;
+            return runPendingInteractiveRecompress(storageKey);
+          }, { reason: 'interactive_recompression' })).catch(retry);
+        } catch (_) { retry(); }
+      };
       pending.idleId = typeof global.requestIdleCallback === 'function'
         ? global.requestIdleCallback(run, { timeout: 1000 })
         : setTimeout(run, 0);
