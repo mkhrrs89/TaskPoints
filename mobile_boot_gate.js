@@ -634,7 +634,93 @@ const RUNTIME_LOADER_SCRIPT = `<script id="tp-mobile-boot-runtime-loader">
     lazySection("habitTagColorsSection", "renderHabitTagColors");
   }
 
+  // An origin may lose localStorage while retaining its independent IndexedDB
+  // backups. Probe only when no local lifecycle/backup evidence and no primary
+  // survive. A normal startup never opens these databases here.
+  function probeIndependentBackup(name, ids) {
+    return new Promise(resolve => {
+      let db = null, settled = false, timer;
+      const finish = value => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { db?.close(); } catch (_) {}
+        resolve(value);
+      };
+      timer = setTimeout(() => finish(null), 3000);
+      try {
+        const request = window.indexedDB.open(name);
+        request.onupgradeneeded = () => {
+          // Never create or upgrade a database just to inspect it.
+          try { request.transaction.abort(); } catch (_) {}
+          finish(null);
+        };
+        request.onerror = request.onblocked = () => finish(null);
+        request.onsuccess = () => {
+          if (settled) { try { request.result.close(); } catch (_) {} return; }
+          db = request.result;
+          try {
+            if (!db.objectStoreNames.contains('snapshots')) return finish(null);
+            const tx = db.transaction('snapshots', 'readonly');
+            const store = tx.objectStore('snapshots');
+            tx.onerror = tx.onabort = () => finish(null);
+            let index = 0;
+            const scan = () => {
+              if (settled || index >= ids.length) return finish(null);
+              const id = ids[index++];
+              const read = store.get(id);
+              read.onerror = () => finish(null);
+              read.onsuccess = () => {
+                const row = read.result;
+                if (Number(row?.counts?.majorTotal || 0) > 0) {
+                  return finish({ counts: row.counts, source: name + ':' + id });
+                }
+                scan();
+              };
+            };
+            scan();
+          } catch (_) { finish(null); }
+        };
+      } catch (_) { finish(null); }
+    });
+  }
+
+  async function preflightIndependentRecovery() {
+    const read = key => {
+      try { return window.localStorage?.getItem(key) ?? null; } catch (_) { return null; }
+    };
+    // The synchronous core guard already handles surviving local evidence.
+    if (read('taskpoints_primary_lifecycle_v1') !== null
+      || read('taskpoints_storage_guard_incident_v1')
+      || read('taskpoints_safety_vault_meta_v1')) return false;
+    let diag = {};
+    try { diag = JSON.parse(read('taskpoints_storage_data_loss_guard_v1') || '{}') || {}; } catch (_) {}
+    if (Number(diag.phase5cLastVerifiedCounts?.majorTotal || 0) > 0
+      || Number(diag.lastVaultCounts?.majorTotal || 0) > 0
+      || read('taskpoints_v1') !== null || !window.indexedDB) return false;
+    const evidence = await probeIndependentBackup('taskpoints_safety_vault_v1', ['latest','prev1','prev2','prev3'])
+      || await probeIndependentBackup('taskpoints_verified_secondary_v1', ['latest','home_native_latest']);
+    if (!evidence || read('taskpoints_v1') !== null
+      || read('taskpoints_primary_lifecycle_v1') === 'confirmed_reset') return false;
+    // Evidence is only a reason to STOP, not authorization to restore a copy.
+    window.__taskPointsIndependentRecoveryEvidence = evidence;
+    const incident = {
+      schemaVersion: 1, active: true, reason: 'established_primary_missing',
+      blockedAtISO: new Date().toISOString(), previousRawHash: null,
+      previousCounts: evidence.counts, candidateCounts: null
+    };
+    try { window.localStorage.setItem('taskpoints_storage_guard_incident_v1', JSON.stringify(incident)); } catch (_) {}
+    try { window.localStorage.setItem('taskpoints_phase4_storage_mode_v1', 'off'); } catch (_) {}
+    return true;
+  }
+
   const starter = async () => {
+    const independentRecoveryRequired = await preflightIndependentRecovery();
+    if (!isSettingsPage && independentRecoveryRequired) {
+      const error = new Error('TaskPoints found surviving recovery copies without a primary save');
+      error.code = 'TASKPOINTS_STORAGE_RECOVERY_REQUIRED';
+      throw error;
+    }
     await replayDeferredRuntime();
     if (!isSettingsPage && window.TaskPointsCore?.isTaskPointsStorageRecoveryRequired?.() === true) {
       const error = new Error('TaskPoints storage recovery is required before Home can open');
