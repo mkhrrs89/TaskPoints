@@ -238,9 +238,23 @@
   function buildPowerRankingTotalGoldMap(sourceState, scopedState = sourceState, options = {}) {
     const source = sourceState && typeof sourceState === 'object' ? sourceState : {};
     const scoped = scopedState && typeof scopedState === 'object' ? scopedState : source;
+    // Once launched, the ledger is authoritative. Legacy history is not a
+    // wallet floor, and champion awards must never be counted twice.
+    if (Number(source.goldEconomy?.version) === 1 && Array.isArray(source.goldLedger)) {
+      const wallets = core.buildGoldBalanceIndex?.(source);
+      if (wallets instanceof Map) return wallets;
+      // Compatibility for independent addon loading before the Gold runtime.
+      const fallback = new Map();
+      for (const row of source.goldLedger) {
+        const id = String(row?.playerId || '').trim();
+        if (id) fallback.set(id, (fallback.get(id) || 0) + (Number(row.amount) || 0));
+      }
+      for (const [id, value] of fallback) fallback.set(id, roundGold(value));
+      return fallback;
+    }
     const today = String(options.todayKey || todayDateKey()).slice(0, 10);
     const historical = new Map(), scopedMargins = new Map();
-    const wallets = new Map(), champions = new Map();
+    const champions = new Map();
     const add = (map, id, value) => {
       const key = String(id || '').trim();
       if (key) map.set(key, (map.get(key) || 0) + value);
@@ -263,11 +277,6 @@
       if (a > b) add(scopedMargins, match.playerAId, (a - b) / 10);
       else if (b > a && match.playerBId !== match.playerAId) add(scopedMargins, match.playerBId, (b - a) / 10);
     }
-    const officialLedger = Number(source.goldEconomy?.version) === 1;
-    if (officialLedger) {
-      for (const entry of (Array.isArray(source.goldLedger) ? source.goldLedger : []))
-        add(wallets, entry?.playerId, Number(entry?.amount) || 0);
-    }
     const seasons = [source.currentSeason, ...(Array.isArray(source.seasonHistory) ? source.seasonHistory : [])].filter(Boolean);
     const seen = new Set();
     for (let i = 0; i < seasons.length; i++) {
@@ -284,7 +293,7 @@
       if (player?.id && player.active !== false) ids.add(player.id);
     const totals = new Map();
     for (const id of ids) {
-      const current = roundGold(officialLedger ? (wallets.get(id) || 0) : (scopedMargins.get(id) || 0));
+      const current = roundGold(scopedMargins.get(id) || 0);
       const cumulative = roundGold(historical.get(id) || 0);
       totals.set(id, roundGold(Math.max(current, cumulative) + (champions.get(id) || 0)));
     }
@@ -436,9 +445,14 @@
     if (typeof original !== 'function') return false;
     if (original.__taskPointsChampionBonusIncluded) return true;
 
-    const wrapped = function computeRankingExtrasWithChampionBonus(player, row, state) {
+    const wrapped = function computeRankingExtrasWithChampionBonus(player, row, state, walletIndex) {
       const result = original.apply(this, arguments) || {};
       const playerId = String(row?.playerId || player?.id || '').trim();
+      if (walletIndex instanceof Map) return { ...result, gold: walletIndex.get(playerId) || 0 };
+      if (Number(state?.goldEconomy?.version) === 1 && Array.isArray(state.goldLedger)) {
+        const gold = core.getGoldBalance?.(state, playerId) ?? buildPowerRankingTotalGoldMap(state).get(playerId) ?? 0;
+        return { ...result, gold };
+      }
       const cumulative = getCumulativeMatchupGold(playerId, state);
       const marginGold = Math.max(Number(result.gold) || 0, cumulative);
       return {
