@@ -436,7 +436,8 @@
         const id = String(row?.playerId || '').trim();
         if (id) ids.add(id);
       });
-      const rows = [...ids].map((id) => ({ id, name: playerName(id), gold: core.getGoldBalance ? core.getGoldBalance(state, id) : 0 }))
+      const walletIndex = core.buildGoldBalanceIndex?.(state);
+      const rows = [...ids].map((id) => ({ id, name: playerName(id), gold: walletIndex instanceof Map ? (walletIndex.get(id) || 0) : (core.getGoldBalance ? core.getGoldBalance(state, id) : 0) }))
         .sort((a, b) => b.gold - a.gold || a.name.localeCompare(b.name));
       document.getElementById('goldBalances').innerHTML = rows.map((row) => `
         <div class="gold-balance-card">
