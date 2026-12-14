@@ -29,3 +29,35 @@ test('targeted task refresh passes live Home state through renderTasks without a
   const body = targeted.slice(start, end);
   assert.doesNotMatch(body, /global\.updateCriticalTasksIsland/);
 });
+
+
+test('startup, load and visibility retries share one queued island refresh and prefer live state', () => {
+  const vm = require('node:vm');
+  const frames = [], timers = [], updates = [], winEvents = {}, docEvents = {};
+  const island = {style:{},dataset:{bound:'1'},querySelector:()=>true};
+  const live = {tasks:[{id:'new'}]};
+  const window = {
+    matchMedia:()=>({matches:false}),
+    addEventListener:(name,fn)=>{winEvents[name]=fn;}
+  };
+  const document = {
+    visibilityState:'visible',
+    getElementById:()=>island,
+    addEventListener:(name,fn)=>{docEvents[name]=fn;}
+  };
+  const ctx = vm.createContext({window,document,STORAGE_KEY_FALLBACK:'taskpoints_v1',
+    requestAnimationFrame:fn=>frames.push(fn),setTimeout:fn=>timers.push(fn),
+    updateCriticalTasksIsland:state=>updates.push(state)});
+  vm.runInContext(between(toolbar,'function ensureCriticalTasksIsland','function getCriticalDueList'),ctx);
+  ctx.ensureCriticalTasksIsland();
+  assert.deepEqual(updates,[undefined],'early boot retains fallback');
+  window.TaskPointsHomeLiveState = {getState:()=>live};
+  winEvents.load(); winEvents.pageshow(); docEvents.visibilitychange(); timers.shift()();
+  assert.equal(frames.length,1);
+  frames.shift()();
+  assert.deepEqual(updates,[undefined,live]);
+  winEvents.storage({key:'taskpoints_v1'});
+  assert.equal(frames.length,1);
+  frames.shift()();
+  assert.deepEqual(updates,[undefined,live,live],'later storage changes still refresh');
+});
