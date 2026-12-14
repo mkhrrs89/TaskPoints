@@ -225,3 +225,59 @@ test('storageSafetyBypass alone is no longer an unrestricted destructive-write b
     /blocked a suspicious destructive state overwrite/i
   );
 });
+
+
+test('established primary absence fails closed before automatic startup writes', () => {
+  const journal = JSON.stringify({ schemaVersion: 1, operations: [] });
+  const harness = install({
+    initialRaw: null,
+    extraStorage: {
+      taskpoints_primary_lifecycle_v1: 'present',
+      taskpoints_phase4_storage_mode_v1: 'indexeddb_primary',
+      taskpoints_phase5b_pending_changes_v1: journal
+    }
+  });
+  assert.equal(harness.core.isTaskPointsStorageRecoveryRequired(), true);
+  assert.equal(harness.localStorage.getItem('taskpoints_phase4_storage_mode_v1'), 'off');
+  assert.equal(JSON.parse(harness.localStorage.getItem(INCIDENT_KEY)).reason, 'established_primary_missing');
+  assert.throws(() => harness.localStorage.setItem(STORAGE_KEY, '{}'),
+    error => error?.code === 'TASKPOINTS_STORAGE_FAIL_CLOSED');
+  assert.equal(harness.localStorage.getItem(STORAGE_KEY), null);
+  assert.equal(harness.localStorage.getItem('taskpoints_phase5b_pending_changes_v1'), journal);
+});
+
+test('surviving verification counts detect missing primary without lifecycle marker', () => {
+  const harness = install({ initialRaw: null, extraStorage: {
+    taskpoints_storage_data_loss_guard_v1: JSON.stringify({ phase5cLastVerifiedCounts: { majorTotal: 33963 } })
+  }});
+  assert.equal(harness.core.isTaskPointsStorageRecoveryRequired(), true);
+  assert.equal(JSON.parse(harness.localStorage.getItem(INCIDENT_KEY)).previousCounts.majorTotal, 33963);
+});
+
+test('fresh installations and confirmed reset reloads permit a new primary', () => {
+  const fresh = install({ initialRaw: null });
+  assert.equal(fresh.core.isTaskPointsStorageRecoveryRequired(), false);
+  fresh.localStorage.setItem(STORAGE_KEY, JSON.stringify(populated()));
+  assert.equal(fresh.localStorage.getItem('taskpoints_primary_lifecycle_v1'), 'present');
+  assert.equal(fresh.core.confirmedResetAllStorage(), true);
+  const reset = install({ initialRaw: null, extraStorage: {
+    taskpoints_primary_lifecycle_v1: fresh.localStorage.getItem('taskpoints_primary_lifecycle_v1'),
+    taskpoints_storage_data_loss_guard_v1: JSON.stringify({ lastVaultCounts: { majorTotal: 33963 } })
+  }});
+  assert.equal(reset.core.isTaskPointsStorageRecoveryRequired(), false);
+  reset.localStorage.setItem(STORAGE_KEY, '{}');
+  assert.equal(reset.localStorage.getItem('taskpoints_primary_lifecycle_v1'), 'present');
+});
+
+test('unexpected physical deletion during an active page blocks subsequent replacement', () => {
+  const harness = install();
+  // Bypass application wrappers to simulate browser-level loss of the key.
+  harness.localStorage.rows.delete(STORAGE_KEY);
+  assert.throws(() => harness.localStorage.setItem(STORAGE_KEY, '{}'),
+    error => error?.code === 'TASKPOINTS_STORAGE_FAIL_CLOSED');
+  assert.equal(harness.localStorage.getItem(STORAGE_KEY), null);
+  const recovered = JSON.stringify(populated('recovery'));
+  harness.core.withTaskPointsDestructiveWriteAllowed(() => harness.localStorage.setItem(STORAGE_KEY, recovered));
+  assert.equal(harness.localStorage.getItem(STORAGE_KEY), recovered);
+  assert.equal(harness.core.isTaskPointsStorageRecoveryRequired(), false);
+});
