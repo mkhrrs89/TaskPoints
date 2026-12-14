@@ -491,14 +491,16 @@ function isRankingMatchupCounted(matchup) {
   return key < today;
 }
 
-function computeRankingExtrasForPlayer(player, row, state, walletIndex = null) {
+function computeRankingExtrasForPlayer(player, row, state, walletIndex = null, matchupIndex = null) {
   const playerId = String(row?.playerId || player?.id || "").trim();
   if (!playerId) {
     return { gold: 0, mov: null, baseDelta: null };
   }
 
   const scopedState = walletIndex instanceof Map ? state : getRankingsMetricState(state);
-  const matchups = Array.isArray(scopedState?.matchups) ? scopedState.matchups : [];
+  const matchups = matchupIndex instanceof Map
+    ? (matchupIndex.get(playerId) || [])
+    : (Array.isArray(scopedState?.matchups) ? scopedState.matchups : []);
 
   let games = 0;
   let totalMargin = 0;
@@ -565,11 +567,23 @@ function computePowerRankedRows(scopedState, playerById = new Map()) {
     ? TaskPointsCore.computeCanonicalRankings(scopedState, { preindexed: true })
     : [];
   const walletIndex = window.TaskPointsCore?.buildGoldBalanceIndex?.(scopedState);
+  // Render-local index: never retain mutable matchups across renders or scopes.
+  // Keep the legacy pre-ledger fallback (and its addon behavior) unchanged.
+  const matchupIndex = walletIndex instanceof Map ? new Map() : null;
+  if (matchupIndex) {
+    for (const m of (Array.isArray(scopedState?.matchups) ? scopedState.matchups : [])) {
+      if (!m) continue;
+      for (const id of (m.playerAId === m.playerBId ? [m.playerAId] : [m.playerAId, m.playerBId])) {
+        if (!matchupIndex.has(id)) matchupIndex.set(id, []);
+        matchupIndex.get(id).push(m);
+      }
+    }
+  }
   const withGold = canonical.map((row, canonicalIndex) => {
     const player = playerById.get(row.playerId)
       || { id: row.playerId, name: row.name || row.playerId };
     // Also used on the card: no duplicate Gold computations for sorting.
-    const extras = computeRankingExtrasForPlayer(player, row, scopedState, walletIndex);
+    const extras = computeRankingExtrasForPlayer(player, row, scopedState, walletIndex, matchupIndex);
     // Final authority even if a display addon loaded in a different order.
     if (walletIndex instanceof Map) extras.gold = walletIndex.get(row.playerId) || 0;
     const displayedGold = Number(extras.gold);
