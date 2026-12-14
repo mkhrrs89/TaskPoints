@@ -12,6 +12,12 @@
 
   function readState() {
     try {
+      if (typeof core?.readTaskPointsStoredUiFields === 'function') {
+        const state = core.readTaskPointsStoredUiFields(['inboxMessages']);
+        if (state && typeof state === 'object') return state;
+      }
+    } catch (_) {}
+    try {
       if (typeof core?.readTaskPointsStoredState === 'function') {
         const state = core.readTaskPointsStoredState(STORAGE_KEY, {});
         return state && typeof state === 'object' ? state : {};
