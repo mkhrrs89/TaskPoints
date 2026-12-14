@@ -22,6 +22,7 @@ on:
       - rankings.html
       - tests/rankings_three_digit_fit.test.js
       - tests/power_rankings_weighted_gold.test.js
+      - tests/gold_wallet_display_consistency.test.js
       - tests/home_scoreboard_power_rank_sync.test.js
       - season_champion_gold_bonus.js
       - rankings_tournament_trophies.js
@@ -73,6 +74,7 @@ jobs:
           node --test
           tests/rankings_three_digit_fit.test.js
           tests/power_rankings_weighted_gold.test.js
+          tests/gold_wallet_display_consistency.test.js
           tests/home_scoreboard_power_rank_sync.test.js
           tests/home_scoreboard_rank_gold.test.js
           tests/home_scoreboard_season3_scope.test.js
