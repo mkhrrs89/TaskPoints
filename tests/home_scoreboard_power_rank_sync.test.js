@@ -90,7 +90,7 @@ test('Home rank helper remains read-only and the rank marker uses its order',()=
 });
 
 
-test('batched Home Gold equals individual existing Power Rankings Gold across historical quirks',()=>{
+test('Home uses exact wallets after launch and retains pre-ledger historical calculation',()=>{
   const helper=setupBonus();
   const state={
     players:[{id:'A',active:true},{id:'B',active:true},{id:'C',active:true}],
@@ -134,8 +134,8 @@ test('batched Home Gold equals individual existing Power Rankings Gold across hi
       const base=round(withLedger?wallet:scopedMargin);
       const cumulative=helper.getCumulativeMatchupGold(id,state,{todayKey:'2026-11-16'});
       const bonusGold=helper.getTournamentChampionGoldBonus(id,state);
-      assert.equal(totals.get(id),round(Math.max(base,cumulative)+bonusGold),
-        'batch equals previous Gold formula for '+id+' (ledger='+withLedger+')');
+      assert.equal(totals.get(id) ?? 0,withLedger ? round(wallet) : round(Math.max(base,cumulative)+bonusGold),
+        'wallet or preserved legacy Gold formula for '+id+' (ledger='+withLedger+')');
     }
     assert.ok(totals.get('A')<120,'self-match reverse side and today match cannot inflate Gold');
   }
