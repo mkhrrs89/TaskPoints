@@ -59,7 +59,7 @@ test('an already recorded matching reversal is not proposed again',()=>{
   const {state,evidence}=fixture();
   const p=plan(state,evidence),c=p.corrections[0];
   state.goldEconomy=p.proposedEconomy;
-  state.goldLedger.push({id:c.id,type:'manual_adjustment',playerId:c.playerId,amount:c.delta,balanceAfter:c.after,meta:{reversalOf:c.originalId}});
+  state.goldLedger.push({id:c.id,type:'manual_adjustment',playerId:c.playerId,amount:c.delta,balanceAfter:c.after,seasonId:c.seasonId,meta:{reversalOf:c.originalId,reason:'gold_incident_historical_champion_reversal',originalDateKey:c.effectiveOriginalDate}});
   const again=plan(state,evidence);
   assert.equal(again.metadataChanged,false);
   assert.equal(again.corrections.length,0);
@@ -89,4 +89,11 @@ test('a changed approved preview refuses candidate construction',()=>{
   const {state,evidence}=fixture(),p=plan(state,evidence);
   p.corrections[0].delta=-2;
   assert.throws(()=>buildCandidate(state,evidence,p,'2026-12-14T17:00:00.000Z'),/preview changed/);
+});
+
+
+test('an incomplete or ambiguous prior reversal is rejected rather than silently reused',()=>{
+  const {state,evidence}=fixture(),p=plan(state,evidence),c=p.corrections[0];
+  state.goldLedger.push({id:c.id,type:'manual_adjustment',playerId:c.playerId,amount:c.delta,balanceAfter:c.after,meta:{reversalOf:c.originalId}});
+  assert.throws(()=>plan(state,evidence),/prior correction conflicts/);
 });
