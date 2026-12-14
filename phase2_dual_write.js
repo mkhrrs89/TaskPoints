@@ -244,6 +244,9 @@
         };
       }
 
+      if (options.reset === true && core.hasConfirmedTaskPointsReset?.() !== true) {
+        return { status: 'skipped', reason: 'confirmed_reset_expired' };
+      }
       const reusableSummary = options[INTERNAL_SOURCE_SUMMARY];
       const sourceSummary = reusableSummary?.hashes?.state
         ? reusableSummary
@@ -339,10 +342,9 @@
   function sourceFromLatestStoredRaw(capturedRaw) {
     try {
       const latestRaw = global.localStorage?.getItem?.(core.STORAGE_KEY);
-      // A confirmed missing authoritative key represents an empty state. Never
-      // fall back to an older captured payload, which could resurrect data
-      // after Reset All in this page or another open TaskPoints tab.
-      if (latestRaw === null) return { state: {}, raw: '{}', summary: null };
+      // Absence alone is not permission to clear a surviving shadow copy.
+      // The explicit confirmed reset has its own queue entry.
+      if (latestRaw === null) return null;
       if (typeof latestRaw === 'string') return sourceForExactRaw(latestRaw);
     } catch (_) {
       // If localStorage cannot be read, the captured successful setItem payload
@@ -361,6 +363,9 @@
         const resolved = snapshot
           ? { state: snapshot, raw: null, summary: null }
           : sourceFromLatestStoredRaw(options.serializedCandidate);
+        if (!resolved || (options.reset === true && core.hasConfirmedTaskPointsReset?.() !== true)) {
+          return { status: 'skipped', reason: 'authoritative_missing_or_reset_expired' };
+        }
         // Both branches above are already detached from caller-owned/live state:
         // `snapshot` was cloned when queued, while the raw path was freshly parsed.
         // Reuse that private snapshot instead of cloning the entire multi-megabyte
