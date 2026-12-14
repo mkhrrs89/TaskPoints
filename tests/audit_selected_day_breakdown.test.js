@@ -88,7 +88,7 @@ test('Audit uses the selected-day optimization without removing existing checks'
   assert.match(source, /typeof selectedDayBuilder === 'function'\s*\? selectedDayBuilder\(state, dateKey, \{\s*normalizedState: snapshot\.state,\s*dailyTotals: snapshot\.rollups\.dailyTotals\s*\}\)/);
   assert.match(source, /:\s*\(TaskPointsCore\.buildDailyBreakdowns\(state\)\[dateKey\]/);
   assert.equal((source.match(/TaskPointsCore\.buildDailyBreakdowns\(state\)/g) || []).length, 1, 'legacy implementation kept only as fail-safe fallback');
-  assert.match(source, /checks\.push\(\.\.\.buildSeasonChampionshipAuditChecks\(state, dateKey\)\)/);
+  assert.match(source, /checks\.push\(\.\.\.buildSeasonChampionshipAuditChecks\(state, dateKey, \{ getHistoryPreservationAudit \}\)\)/);
   assert.match(source, /runNoOpPageVisitAudit\(state\)/);
   assert.match(source, /runStickyFieldPreservationAudit\(state\)/);
   assert.match(source, /runWeightVo2HistorySavePathAudit\(state\)/);
@@ -122,4 +122,25 @@ test('Audit catch-up uses real score math for an immediately journaled Sleep Sco
   assert.equal(result.state.matchups.find(m=>m.id==='npc').scoreA,60);
   assert.equal(result.state.matchups.find(m=>m.id==='npc').scoreB,50);
   assert.equal(result.auditPendingScoreCatchUp,true);
+});
+
+test('season and general history checks share a fresh lazy sentinel result per audit execution', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'audit.html'), 'utf8');
+  const start = source.indexOf('let historyPreservationResult;');
+  const end = source.indexOf('checks.push(...buildSeasonChampionshipAuditChecks',start);
+  assert.ok(start>=0&&end>start);
+  let runs=0, measured=0;
+  const make=new Function('state','window','AUDIT_PAGE_ADAPTERS','runWeightVo2HistorySavePathAudit',
+    source.slice(start,end)+'\\nreturn getHistoryPreservationAudit;');
+  const window = {TaskPointsPerf:{span(name){assert.equal(name,'audit.historyPreservation');return ()=>measured++;}}};
+  const check = state => {runs++;return {status:state.notes?'PASS':'FAIL',details:[]};};
+  const first=make({notes:'present'},window,Array(9),check);
+  assert.equal(runs,0,'no work before a check requests it');
+  assert.equal(first().status,'PASS');
+  assert.equal(first().status,'PASS');
+  assert.equal(runs,1);assert.equal(measured,1);
+  const second=make({notes:''},window,Array(9),check);
+  assert.equal(second().status,'FAIL');
+  assert.equal(runs,2);assert.equal(measured,2);
+  assert.match(source,/const weightHistoryAudit = getHistoryPreservationAudit\(\)/);
 });
