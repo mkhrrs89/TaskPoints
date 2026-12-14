@@ -239,6 +239,19 @@
     return state.goldLedger;
   }
 
+  // Render-local index: one ledger pass, no mutation and no cache across
+  // mutable state revisions. Null explicitly means no usable wallet ledger.
+  function buildGoldBalanceIndex(state) {
+    if (Number(state?.goldEconomy?.version) !== ECONOMY_VERSION || !Array.isArray(state.goldLedger)) return null;
+    const balances = new Map();
+    for (const row of state.goldLedger) {
+      const id = String(row?.playerId || '').trim();
+      if (id) balances.set(id, (balances.get(id) || 0) + (Number(row?.amount) || 0));
+    }
+    for (const [id, amount] of balances) balances.set(id, roundGold(amount));
+    return balances;
+  }
+
   function goldBalance(state, playerId) {
     const id = String(playerId || '').trim();
     if (!id) return 0;
@@ -1124,8 +1137,9 @@
     }
     if (typeof global.computeRankingExtrasForPlayer === 'function' && !global.computeRankingExtrasForPlayer.__taskPointsLedgerGold) {
       const original = global.computeRankingExtrasForPlayer;
-      global.computeRankingExtrasForPlayer = function ledgerRankingExtras(player, row, state) {
+      global.computeRankingExtrasForPlayer = function ledgerRankingExtras(player, row, state, walletIndex) {
         const result = original.apply(this, arguments) || {};
+        if (walletIndex instanceof Map) return { ...result, gold: walletIndex.get(String(row?.playerId || player?.id || '').trim()) || 0 };
         const source = state?.goldEconomy?.version === ECONOMY_VERSION ? state : loadCurrentState();
         const playerId = String(row?.playerId || player?.id || '').trim();
         return source?.goldEconomy?.version === ECONOMY_VERSION ? { ...result, gold: goldBalance(source, playerId) } : result;
@@ -1280,6 +1294,7 @@
     reconcileChampionBonuses,
     settleOneMatchup,
     goldBalance,
+    buildGoldBalanceIndex,
     getGoldLedgerViewState,
     activeNpcPlayers,
     richestActiveNpcGold,
@@ -1293,6 +1308,7 @@
     installLedgerNavLink
   };
   core.getGoldBalance = (state, playerId) => goldBalance(state || {}, playerId);
+  core.buildGoldBalanceIndex = buildGoldBalanceIndex;
   core.getRichestActiveNpcGold = (state) => richestActiveNpcGold(state || {});
   core.getOpponentGoldRating = (state, playerId) => opponentGoldRating(state || {}, playerId);
   core.getGreedPerformance = (state, player, opponent) => greedPerformance(state || {}, player || {}, opponent || {});
