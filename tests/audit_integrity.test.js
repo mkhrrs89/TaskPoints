@@ -279,3 +279,24 @@ test('audit page loads and wires read-only integrity builders and centralized li
   assert.doesNotMatch(source, /historical point mismatches for/);
   assert.doesNotMatch(source, /saveAppState|saveStateSnapshot|mergeAndSaveState|localStorage\.setItem|\bsync[A-Z]/);
 });
+
+
+test('indexed historical matchup dates retain duplicate, missing and pre-game classifications', () => {
+  const makeGame = (day,id,score) => matchup({id,dateKey:day,completedAtISO:day+'T12:00:00Z',scoreA:score});
+  const days = ['2026-07-01','2026-07-11','2026-07-12','2026-07-13','2026-07-14'];
+  const state = {...habitState({doneKeys:days}),completions:[],matchups:[
+    makeGame(days[4],'later',30),
+    makeGame(days[1],'earliest',50),
+    makeGame(days[2],'duplicate-a',20),
+    makeGame(days[2],'duplicate-b',20)
+  ]};
+  const result=audit.buildHabitLedgerConsistencyAudit(state,{
+    ...options,youDailyTotals:{[days[1]]:50,[days[2]]:20,[days[3]]:10,[days[4]]:25}
+  });
+  assert.equal(result.status,'WARN');
+  const details=result.details.join(' ');
+  assert.match(details,/2 stored You matchups/);
+  assert.match(details,/no stored You matchup is available/);
+  assert.match(details,/stored game 30, current ledger 25/);
+  assert.doesNotMatch(details,/2026-07-01|2026-07-11/);
+});
