@@ -6,8 +6,25 @@ const http = require('node:http');
 const { chromium } = require('playwright-core');
 const root = path.resolve(__dirname,'..');
 const modules = ['scoring_core.js','phase2_dual_write.js','phase2_reset_hook.js','greed_gold_economy.js','gold_incident_repair_preview.js'];
-const server = http.createServer((req,res)=>{
+const {loadProductionWorker}=require('../tests/worker_vm_loader.cjs');
+const worker=loadProductionWorker(class UnusedHTMLRewriter {});
+const env={ASSETS:{async fetch(req){
+  const name=new URL(req.url).pathname.slice(1);
+  if(!/^[a-zA-Z0-9_.-]+\.js$/.test(name)||!fs.existsSync(path.join(root,name)))return new Response('',{status:404});
+  const file=path.join(root,name);
+  return new Response(req.method==='HEAD'?null:fs.readFileSync(file,'utf8'),
+    {headers:{'content-type':'text/javascript',etag:'"'+name+'-'+fs.statSync(file).size+'"'}});
+}}};
+const server = http.createServer(async (req,res)=>{
   const name = new URL(req.url,'http://localhost').pathname.slice(1);
+  if(name==='production-core.js'){
+    try{
+      const response=await worker.fetch(new Request('http://localhost/scoring_core.js'),env,{});
+      res.writeHead(response.status,{'content-type':'text/javascript','cache-control':'no-store'});
+      res.end(await response.text());
+    }catch(error){res.writeHead(500);res.end(String(error));}
+    return;
+  }
   if (modules.includes(name)) {
     res.writeHead(200,{'content-type':'text/javascript','cache-control':'no-store'});
     res.end(fs.readFileSync(path.join(root,name)));
@@ -118,6 +135,54 @@ async function main(){
     assert.deepEqual(rejection,{rejected:true,preserved:true});
     console.log('PASS: real browser stale preview rejected without overwriting a newer save');
     await second.close();
+    // Seed with the raw codec, then navigate to a new page running the exact
+    // versioned worker bundle. The preview intentionally does not load state
+    // via a mutation-capable application read.
+    const production=await browser.newContext();
+    const seed=await production.newPage();
+    await seed.goto(origin+'/fixture.html');
+    await seed.addScriptTag({url:origin+'/scoring_core.js'});
+    const prodBefore=await seed.evaluate(({state})=>{
+      const c=TaskPointsCore;
+      const normalized=c.normalizeState(state);
+      const raw=c.buildOptimizedTaskPointsStorageRaw(normalized).chosenRaw;
+      localStorage.setItem('taskpoints_v1',raw);
+      localStorage.setItem('taskpoints_phase4_storage_mode_v1','off');
+      localStorage.setItem('taskpoints_emergency_recovery_hold_v1','{"active":true,"restored":true}');
+      return {raw,state:c.parseTaskPointsStorageJson(raw,null)};
+    },input);
+    await seed.close();
+    const full=await production.newPage();
+    full.on('dialog',d=>d.dismiss());
+    await full.goto(origin+'/fixture.html');
+    await full.addScriptTag({url:origin+'/production-core.js'});
+    await full.addScriptTag({url:origin+'/gold_incident_repair_preview.js'});
+    const prod=await full.evaluate(async ({evidence,expected})=>{
+      const c=TaskPointsCore,key='taskpoints_v1';
+      if(!c.__storageDataLossGuardInstalled||!c.__recoveryWriteLockGuardInstalled)
+        throw Error('Production bundle did not install both storage guards.');
+      const raw=localStorage.getItem(key);
+      if(raw!==expected)throw Error('Production runtime unexpectedly changed the primary during initialization.');
+      const p=TaskPointsGoldIncidentRepairPreview.plan(c.parseTaskPointsStorageJson(raw,null),evidence);
+      const token=await c.createVerifiedGoldRepairBackup(raw,'gold-incident-repair');
+      const recovered=await c.readVerifiedGoldRepairBackup();
+      const saved=c.commitGoldIncidentRepair(raw,evidence,p,token);
+      const current=c.parseTaskPointsStorageJson(localStorage.getItem(key),null);
+      return {recovered:recovered.state,current,verified:saved.verified,
+        hold:localStorage.getItem('taskpoints_emergency_recovery_hold_v1'),
+        mode:localStorage.getItem('taskpoints_phase4_storage_mode_v1')};
+    },{evidence:input.evidence,expected:prodBefore.raw});
+    assert.equal(prod.verified,true);
+    assert.deepEqual(prod.recovered,prodBefore.state);
+    assert.equal(prod.current.goldEconomy.launchDateKey,'2026-11-05');
+    assert.deepEqual(prod.current.goldLedger.slice(0,prodBefore.state.goldLedger.length),prodBefore.state.goldLedger);
+    const {goldEconomy:pe,goldLedger:pl,...po}=prod.current;
+    const {goldEconomy:be,goldLedger:bl,...bo}=prodBefore.state;
+    assert.deepEqual(po,bo);
+    assert.equal(prod.hold,'{"active":true,"restored":true}');
+    assert.equal(prod.mode,'off');
+    console.log('PASS: actual worker-assembled production bundle, installed guards, preserved restored hold and exact non-Gold data');
+    await production.close();
   } finally { await browser.close(); }
 }
 main().catch(error=>{console.error(String(error?.stack||error).slice(0,1800));process.exitCode=1;}).finally(()=>server.close());
