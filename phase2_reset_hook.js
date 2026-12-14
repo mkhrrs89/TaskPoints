@@ -10,6 +10,7 @@
   // inferred from absence or persisted across a reload.
   let resetRemovalInProgress = false;
   let confirmedReset = false;
+  const PRIMARY_LIFECYCLE_KEY = 'taskpoints_primary_lifecycle_v1';
   core.isTaskPointsResetRemovalAuthorized = () => resetRemovalInProgress;
   core.hasConfirmedTaskPointsReset = () => confirmedReset && storage.getItem(core.STORAGE_KEY) === null;
   core.invalidateConfirmedTaskPointsReset = () => { confirmedReset = false; };
@@ -20,6 +21,9 @@
       storage.removeItem(core.STORAGE_KEY);
       if (storage.getItem(core.STORAGE_KEY) !== null) throw new Error('confirmed_reset_removal_failed');
       confirmedReset = true;
+      // This marker permits a fresh start after an intentional reset, not
+      // asynchronous deletion of backups. Shadow reset authority stays local.
+      try { storage.setItem(PRIMARY_LIFECYCLE_KEY, 'confirmed_reset'); } catch (_) {}
     } finally { resetRemovalInProgress = false; }
     // No asynchronous reset is allowed to erase a newer primary save.
     try { core.clearPendingTaskMutations?.(); } catch (_) {}
@@ -49,6 +53,7 @@
   const HOLD_KEY = 'taskpoints_emergency_recovery_hold_v1';
   const DIAG_KEY = 'taskpoints_storage_data_loss_guard_v1';
   const INCIDENT_KEY = 'taskpoints_storage_guard_incident_v1';
+  const PRIMARY_LIFECYCLE_KEY = 'taskpoints_primary_lifecycle_v1';
   const LEGACY_JOURNAL_KEY = 'taskpoints_phase5b_pending_changes_v1';
   const LEGACY_JOURNAL_MARKER_KEY = 'taskpoints_phase5b_journal_reconciled_v1';
   const VAULT_DB_NAME = 'taskpoints_safety_vault_v1';
@@ -71,6 +76,7 @@
   let rememberedRemovedRaw = null;
   let pendingAuthoritativeRemoval = null;
   let pendingAuthoritativeRemovalToken = 0;
+  let volatileIncident = null;
 
   const clone = (value) => typeof global.structuredClone === 'function'
     ? global.structuredClone(value)
@@ -136,8 +142,8 @@
   function readIncident() {
     try {
       const parsed = JSON.parse(get(INCIDENT_KEY) || 'null');
-      return parsed && parsed.active === true ? parsed : null;
-    } catch (_) { return null; }
+      return parsed && parsed.active === true ? parsed : volatileIncident;
+    } catch (_) { return volatileIncident; }
   }
 
   function writeIncident(details, previousRaw) {
@@ -152,6 +158,8 @@
       previousCounts,
       candidateCounts: details?.candidate || null
     };
+    // Retain the latch in this page even if localStorage is failing.
+    volatileIncident = incident;
     try { storage.setItem(INCIDENT_KEY, JSON.stringify(incident)); } catch (_) {}
     try { storage.setItem(MODE_KEY, 'off'); } catch (_) {}
     return incident;
@@ -161,6 +169,7 @@
     const incident = readIncident();
     if (!incident) return false;
     try { storage.removeItem(INCIDENT_KEY); } catch (_) { return false; }
+    volatileIncident = null;
     writeDiagnostics({
       failClosedIncidentActive: false,
       failClosedIncidentClearedAtISO: new Date().toISOString(),
@@ -200,6 +209,40 @@
     if (meta.latestRawHash === candidateHash) return true;
     const latestMs = Date.parse(meta.latestCreatedAtISO || '');
     return Number.isFinite(latestMs) && nowMs - latestMs < VAULT_ROTATION_MS;
+  }
+
+  // A tiny durable marker plus existing verification metadata gives missing
+  // primary detection without decoding the healthy state on every save.
+  // A confirmed reset marker only exempts a missing key; it cannot authorize
+  // clearing backups and is superseded by the next successful primary write.
+  function markPrimaryPresent() {
+    if (get(PRIMARY_LIFECYCLE_KEY) !== 'present') set(PRIMARY_LIFECYCLE_KEY, 'present');
+  }
+
+  function detectUnexpectedPrimaryAbsence() {
+    if (get(STORAGE_KEY) !== null) return null;
+    const existing = readIncident();
+    if (existing) return existing;
+    if (core.hasConfirmedTaskPointsReset?.() === true
+      || get(PRIMARY_LIFECYCLE_KEY) === 'confirmed_reset') return null;
+    const diag = readDiagnostics();
+    const counts = [diag.phase5cLastVerifiedCounts, diag.lastVaultCounts]
+      .filter(value => Number(value?.majorTotal || 0) > 0)
+      .sort((a, b) => Number(b.majorTotal) - Number(a.majorTotal))[0] || null;
+    const evidence = get(PRIMARY_LIFECYCLE_KEY) === 'present' || counts || readVaultMeta();
+    if (!evidence) return null; // No local evidence of an established save.
+    const incident = writeIncident({
+      reason: 'established_primary_missing',
+      previous: counts,
+      candidate: null
+    }, null);
+    writeDiagnostics({
+      failClosedIncidentActive: true,
+      failClosedPrimaryPresent: false,
+      failClosedStartupAtISO: incident.blockedAtISO,
+      failClosedStartupReason: 'established_primary_missing'
+    });
+    return incident;
   }
 
   function suspiciousReplacement(previousRaw, candidateRaw) {
@@ -505,7 +548,7 @@
             // physical removal first. This keeps the prior authoritative raw
             // present while the candidate is evaluated.
             cancelPendingAuthoritativeRemoval();
-            if (readIncident() && !authorizedRecoveryWrite()) blockIncidentWrite(candidateRaw);
+            if (!authorizedRecoveryWrite() && (readIncident() || detectUnexpectedPrimaryAbsence())) blockIncidentWrite(candidateRaw);
             if (destructiveAllowanceDepth === 0 && global.__taskPointsEmergencyRecoveryAuthorized !== true) {
               const previousRaw = get(STORAGE_KEY) || rememberedRemovedRaw;
               const details = suspiciousReplacement(previousRaw, candidateRaw);
@@ -516,6 +559,7 @@
           if (targetKey === STORAGE_KEY) {
             clearRememberedRaw();
             core.invalidateConfirmedTaskPointsReset?.();
+            markPrimaryPresent();
             queueVaultSnapshot(candidateRaw, 'verified-state-write');
             if (authorizedRecoveryWrite() && readIncident()) clearIncident('authorized_recovery_write');
           }
@@ -555,7 +599,7 @@
         const candidateRaw = String(value);
         if (this === storage && targetKey === STORAGE_KEY) {
           cancelPendingAuthoritativeRemoval();
-          if (readIncident() && !authorizedRecoveryWrite()) blockIncidentWrite(candidateRaw);
+          if (!authorizedRecoveryWrite() && (readIncident() || detectUnexpectedPrimaryAbsence())) blockIncidentWrite(candidateRaw);
           if (destructiveAllowanceDepth === 0 && global.__taskPointsEmergencyRecoveryAuthorized !== true) {
             const previousRaw = get(STORAGE_KEY) || rememberedRemovedRaw;
             const details = suspiciousReplacement(previousRaw, candidateRaw);
@@ -566,6 +610,7 @@
         if (this === storage && targetKey === STORAGE_KEY) {
           clearRememberedRaw();
           core.invalidateConfirmedTaskPointsReset?.();
+          markPrimaryPresent();
           queueVaultSnapshot(candidateRaw, 'verified-state-write');
           if (authorizedRecoveryWrite() && readIncident()) clearIncident('authorized_recovery_write');
         }
@@ -692,6 +737,7 @@
   core.TASKPOINTS_STORAGE_GUARD_INCIDENT_KEY = INCIDENT_KEY;
   core.withTaskPointsDestructiveWriteAllowed = (fn) => withAllowance(fn);
   core.flushTaskPointsSafetyVault = () => vaultTail.catch(() => undefined);
+  core.isTaskPointsStorageRecoveryRequired = () => Boolean(readIncident() || detectUnexpectedPrimaryAbsence());
   core.getTaskPointsDataLossGuardStatus = () => ({
     installed: true,
     phase5bLiveBundleDisabled: true,
@@ -708,7 +754,7 @@
 
   if (get(HOLD_KEY)) set(MODE_KEY, 'off');
   const startupRaw = get(STORAGE_KEY);
-  const startupIncident = readIncident();
+  const startupIncident = readIncident() || (!startupRaw ? detectUnexpectedPrimaryAbsence() : null);
   if (startupIncident) {
     set(MODE_KEY, 'off');
     if (startupRaw && startupIncident.previousRawHash && rawHash(startupRaw) === startupIncident.previousRawHash) {
@@ -722,7 +768,10 @@
       });
     }
   }
-  if (startupRaw) queueVaultSnapshot(startupRaw, 'startup-known-good');
+  if (startupRaw && !readIncident()) {
+    markPrimaryPresent();
+    queueVaultSnapshot(startupRaw, 'startup-known-good');
+  }
   installStorageHooks();
   reconcileLegacyPhase5BJournal();
   writeDiagnostics({ installedAtISO: new Date().toISOString(), lastInstallError: null });
