@@ -159,7 +159,7 @@ test('sticky and history scenarios independently reuse only flagged page models 
   const adapters=['index','records','achievements','notes'].map(id=>({page:id+'.html',run:daily,sharedAuditModel:true}));
   adapters.splice(1,0,{page:'settings.html',run:other});
   const run=new Function('AUDIT_PAGE_ADAPTERS','cloneAuditState','buildStickySentinelState','STICKY_FIELDS','auditStickyFieldEqual',
-    source.slice(start,end)+'\\nreturn {runStickyFieldPreservationAudit,runWeightVo2HistorySavePathAudit};')(
+    source.slice(start,end)+'\nreturn {runStickyFieldPreservationAudit,runWeightVo2HistorySavePathAudit};')(
     adapters,clone,state=>({...clone(state),notes:'sentinel'}),['notes'],(field,a,b)=>a===b);
   const state={notes:'original',weightHistory:[{id:'real'}]};
   const previous=clone(state);
