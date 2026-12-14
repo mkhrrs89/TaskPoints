@@ -216,6 +216,7 @@ th.standings-gold-col{
 </div>
 
 
+      <p class="text-xs opacity-70 mb-2">Gold = current wallet across all seasons. Margin Gold = historical winning-margin total in the selected scope.</p>
       <div class="overflow-x-auto">
         <table>
           <thead>
@@ -234,6 +235,7 @@ th.standings-gold-col{
 <th data-sort="gold" class="standings-gold-col">
   Gold <span class="sort-indicator" data-indicator="gold"></span>
 </th>
+<th data-sort="marginGold" class="standings-gold-col" title="Historical winning-margin Gold in selected scope">Margin Gold <span class="sort-indicator" data-indicator="marginGold"></span></th>
             </tr>
           </thead>
           <tbody id="playersTableBody"></tbody>
@@ -721,9 +723,8 @@ const matchups = scoped && Array.isArray(scoped.matchups)
   return roundGoldValue(gold);
 }
 
-// Standings' Gold column is the historical winning-margin total, not the
-// Greed wallet ledger. One render-local pass reproduces computeGoldForPlayerId
-// for every active player; it never mutates state or persists any cached values.
+// Preserve the original scoped winning-margin statistic separately from
+// official wallet Gold. One pass, no mutation or persisted cache.
 function buildStandingsGoldIndex(scoped) {
   const totals = new Map();
   const matchups = scoped && Array.isArray(scoped.matchups) ? scoped.matchups : [];
@@ -756,7 +757,7 @@ function getGoldCount(p, goldIndex = null) {
   return goldIndex instanceof Map ? (goldIndex.get(id) ?? 0) : computeGoldForPlayerId(id);
 }
   
-    function getSortValue(p, key, cachedStats = null, goldIndex = null) {
+    function getSortValue(p, key, cachedStats = null, goldIndex = null, marginGoldIndex = null) {
       const stats = cachedStats || computePlayerStats(p);
       switch (key) {
         case "name":   return (p.name || "").toLowerCase();
@@ -771,6 +772,7 @@ case "matchups": return (stats.wins || 0) + (stats.losses || 0) + (stats.ties ||
         case "avgPpd": return stats.avgPPD || 0;
         case "lifetimePoints": return stats.totalPoints || 0;
           case "gold": return getGoldCount(p, goldIndex);
+          case "marginGold": return getGoldCount(p, marginGoldIndex);
         default:       return 0;
       }
     }
@@ -810,7 +812,8 @@ function formatOneDecimalNumber(value) {
       // refresh, never inside the O(players log players) sort comparisons.
       // The scope and its Gold index are short-lived and rebuilt on tab change.
       const scopedState = getScopedStandingsState();
-      const goldIndex = buildStandingsGoldIndex(scopedState);
+      const marginGoldIndex = buildStandingsGoldIndex(scopedState);
+      const goldIndex = window.TaskPointsCore?.buildGoldBalanceIndex?.(latestState) || marginGoldIndex;
       const statsByRow = new Map(players.map(p => [p, computePlayerStats(p, scopedState)]));
       const fragment = document.createDocumentFragment();
 
@@ -822,8 +825,8 @@ function formatOneDecimalNumber(value) {
           if (bIsYou && !aIsYou) return -1;
         }
 
-        const ak = getSortValue(a, sortKey, statsByRow.get(a), goldIndex);
-        const bk = getSortValue(b, sortKey, statsByRow.get(b), goldIndex);
+        const ak = getSortValue(a, sortKey, statsByRow.get(a), goldIndex, marginGoldIndex);
+        const bk = getSortValue(b, sortKey, statsByRow.get(b), goldIndex, marginGoldIndex);
 
         if (ak == null && bk == null) return 0;
         if (ak == null) return 1;
@@ -872,6 +875,7 @@ const goldDisplay = formatOneDecimalNumber(getGoldCount(p, goldIndex));
 <td>${avgPpdDisplay}</td>
 <td class="standings-lifetime-col">${lifetimeDisplay}</td>
 <td class="standings-gold-col">${goldDisplay}</td>
+<td class="standings-gold-col">${formatOneDecimalNumber(getGoldCount(p, marginGoldIndex))}</td>
         `;
         fragment.appendChild(tr);
       });
