@@ -182,13 +182,19 @@ test('a reload with the exact preserved primary automatically clears the inciden
   assert.equal(reopened.localStorage.getItem(INCIDENT_KEY), null);
 });
 
-test('ordinary explicit removal still completes after the microtask boundary', async () => {
+test('standalone unconfirmed removal preserves primary; explicit reset remains available', async () => {
   const harness = install();
-  assert.ok(harness.localStorage.getItem(STORAGE_KEY));
+  const raw = harness.localStorage.getItem(STORAGE_KEY);
   harness.localStorage.removeItem(STORAGE_KEY);
-  assert.ok(harness.localStorage.getItem(STORAGE_KEY), 'removal is deferred so a synchronous safe replacement can cancel it');
   await Promise.resolve();
+  assert.equal(harness.localStorage.getItem(STORAGE_KEY), raw);
+  assert.equal(harness.localStorage.physicalRemovals, 0);
+  assert.equal(harness.core.confirmedResetAllStorage(), true);
   assert.equal(harness.localStorage.getItem(STORAGE_KEY), null);
+  assert.equal(harness.localStorage.physicalRemovals, 1);
+  assert.equal(harness.core.hasConfirmedTaskPointsReset(), true);
+  harness.localStorage.setItem(STORAGE_KEY, JSON.stringify(populated('restored')));
+  assert.equal(harness.core.hasConfirmedTaskPointsReset(), false);
 });
 
 test('normal populated saves and explicitly authorized imports remain available', async () => {
