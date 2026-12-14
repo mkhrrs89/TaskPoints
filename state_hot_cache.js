@@ -25,6 +25,9 @@
   let storedStateHits = 0;
   let storedStateMisses = 0;
   let storedStateCloneFailures = 0;
+  let storedFieldHits = 0;
+  let storedFieldFallbacks = 0;
+  const UI_FIELDS = new Set(['tasks', 'inboxMessages']);
 
   const clone = (value) => {
     if (typeof global.structuredClone === 'function') return global.structuredClone(value);
@@ -39,6 +42,18 @@
   function authoritativeStoragePresent() {
     try { return storage.getItem(STORAGE_KEY) !== null; }
     catch (_) { return false; }
+  }
+
+  // A projected read must not trust a revision notification that has not
+  // arrived yet (e.g. another tab changed a journal or cleared storage).
+  function readTrackedInputs() {
+    try { return Array.from(TRACKED_KEYS, key => storage.getItem(key)); }
+    catch (_) { return null; }
+  }
+
+  function sameTrackedInputs(a, b) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length
+      && a.every((value, index) => value === b[index]);
   }
 
   function revisionToken() {
@@ -69,7 +84,7 @@
   }
 
   if (typeof originalReadStoredState === 'function') {
-    core.readTaskPointsStoredState = function taskPointsHotCachedReadTaskPointsStoredState(...args) {
+    const cachedRead = function taskPointsHotCachedReadTaskPointsStoredState(...args) {
       const requestedKey = args.length === 0 || args[0] == null || args[0] === ''
         ? STORAGE_KEY
         : String(args[0]);
@@ -87,6 +102,7 @@
       }
 
       storedStateMisses += 1;
+      const inputs = readTrackedInputs();
       const result = originalReadStoredState.apply(core, args);
       const explicitFallback = args.length > 1 ? args[1] : undefined;
       const returnedExplicitFallback = args.length > 1 && result === explicitFallback;
@@ -94,10 +110,39 @@
       if (snapshot !== null) {
         authoritativeReadCache = {
           token: revisionToken(),
+          inputs,
           result: snapshot
         };
       }
       return result;
+    };
+    core.readTaskPointsStoredState = cachedRead;
+
+    // Narrow UI-only copy. Never expose cached state or nested references, and
+    // never bypass a newer public reader wrapper (journal/guard extensions).
+    core.readTaskPointsStoredUiFields = function readTaskPointsStoredUiFields(fields) {
+      if (!Array.isArray(fields) || fields.some(key => !UI_FIELDS.has(key))) {
+        throw new TypeError('Unsupported stored UI field');
+      }
+      const project = state => Object.fromEntries(fields
+        .filter(key => Object.prototype.hasOwnProperty.call(state || {}, key))
+        .map(key => [key, state[key]]));
+      if (core.readTaskPointsStoredState === cachedRead && authoritativeReadCache) {
+        const current = readTrackedInputs();
+        if (authoritativeReadCache.token === revisionToken()
+          && current?.[0] != null && sameTrackedInputs(authoritativeReadCache.inputs, current)) {
+          const copy = cloneResult(project(authoritativeReadCache.result));
+          if (copy !== null) {
+            storedFieldHits += 1;
+            return copy;
+          }
+        }
+        // A changed input or unreadable cache must not feed the normal hit path.
+        invalidate();
+      }
+      storedFieldFallbacks += 1;
+      const state = core.readTaskPointsStoredState(STORAGE_KEY, {});
+      return clone(project(state));
     };
   }
 
@@ -204,6 +249,8 @@
     storedStateHits,
     storedStateMisses,
     storedStateCloneFailures,
+    storedFieldHits,
+    storedFieldFallbacks,
     invalidations
   });
 })(typeof window !== 'undefined' ? window : globalThis);
