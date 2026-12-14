@@ -226,7 +226,7 @@
     if (core.hasConfirmedTaskPointsReset?.() === true
       || get(PRIMARY_LIFECYCLE_KEY) === 'confirmed_reset') return null;
     const diag = readDiagnostics();
-    const counts = [diag.phase5cLastVerifiedCounts, diag.lastVaultCounts]
+    const counts = [diag.phase5cLastVerifiedCounts, diag.lastVaultCounts, global.__taskPointsIndependentRecoveryEvidence?.counts]
       .filter(value => Number(value?.majorTotal || 0) > 0)
       .sort((a, b) => Number(b.majorTotal) - Number(a.majorTotal))[0] || null;
     const evidence = get(PRIMARY_LIFECYCLE_KEY) === 'present' || counts || readVaultMeta();
