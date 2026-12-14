@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TaskPoints — Gold Incident Repair Preview</title>
+<style>
+:root{color-scheme:dark;font:15px/1.5 system-ui,sans-serif;background:#111418;color:#f2f3f5}
+*{box-sizing:border-box}body{margin:0}main{max-width:720px;margin:auto;padding:22px 16px max(28px,env(safe-area-inset-bottom))}
+a{color:#8ddbd2}h1{font-size:1.5rem;margin:16px 0 6px}h2{font-size:1.1rem;margin:0 0 12px}
+p{margin:8px 0 12px}.card{border:1px solid #3a414b;border-radius:12px;padding:16px;margin:14px 0;background:#1b2026}
+.muted{color:#b8c0ca;font-size:.88rem}.warn{color:#ffd18a}.good{color:#a3e2b9}.bad{color:#ffb1a4}
+input{display:block;max-width:100%;margin:12px 0}button{border:1px solid #55a39a;background:#23635e;color:white;padding:12px 16px;font:inherit;font-weight:650;border-radius:8px;min-height:44px}button:disabled{opacity:.55}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{padding:9px 5px;text-align:left;border-bottom:1px solid #3a414b;overflow-wrap:anywhere}td:not(:first-child),th:not(:first-child){text-align:right}th{color:#bbc3ce;font-weight:600;font-size:.84rem}.scroll{overflow-x:auto}.hidden{display:none}
+</style>
+</head>
+<body><main>
+<a href="gold_ledger.html">← Gold Ledger</a>
+<h1>Gold Incident Repair Preview</h1>
+<p class="muted">Compare the current device's saved Gold data with a verified incident evidence file. This page never saves or repairs anything.</p>
+<section class="card">
+<h2>1. Select the incident evidence</h2>
+<p>Use the Gold incident evidence JSON prepared from the before-and-after exports. Your original backups remain separate.</p>
+<label for="evidence">Gold incident evidence JSON</label>
+<input id="evidence" type="file" accept=".json,application/json">
+<button id="preview" type="button" disabled>Preview against current save</button>
+<p id="status" role="status" aria-live="polite" class="muted">Choose the evidence file to begin.</p>
+</section>
+<section id="results" class="card hidden" aria-live="polite">
+<h2>2. Proposed metadata repair</h2>
+<div class="scroll"><table><thead><tr><th>Field</th><th>Current</th><th>Proposed</th></tr></thead><tbody id="metadata"></tbody></table></div>
+<p id="history"></p>
+<h2>3. Proposed direct championship corrections</h2>
+<div class="scroll"><table><thead><tr><th>Player</th><th>Current</th><th>Correction</th><th>Proposed</th></tr></thead><tbody id="corrections"></tbody></table></div>
+<p id="net"></p>
+<p class="warn">This is a direct correction preview, not a historical replay. Any downstream effects on theft or other earnings still require separate review. Do not run Gold Recalculation while launch metadata remains incorrect.</p>
+<p class="good">Nothing has changed in your saved data. No apply action is available on this page.</p>
+</section>
+</main>
+<script src="storage_health_codec.js"></script>
+<script src="gold_incident_repair_preview.js"></script>
+<script>
+(function(){
+  'use strict';
+  const $=id=>document.getElementById(id);
+  const money=n=>Number(n).toFixed(1);
+  const row=(target,values)=>{
+    const tr=document.createElement('tr');
+    values.forEach(value=>{const td=document.createElement('td');td.textContent=String(value);tr.appendChild(td);});
+    target.appendChild(tr);
+  };
+  const stamp=v=>new Date(v).toLocaleString();
+  const rate=v=>v==null?'Missing':String(v)+'%';
+  const status=(message,error=false)=>{$('status').textContent=message;$('status').className=error?'bad':'muted';};
+  $('evidence').addEventListener('change',()=>{
+    $('preview').disabled=!$('evidence').files?.length;
+    $('results').classList.add('hidden');
+    status('Evidence selected. Preview when ready.');
+  });
+  $('preview').addEventListener('click',async()=>{
+    $('results').classList.add('hidden');$('preview').disabled=true;
+    try{
+      const file=$('evidence').files?.[0];
+      if(!file||file.size>20*1024*1024)throw Error('Select an incident evidence JSON under 20 MB.');
+      const evidence=JSON.parse(await file.text());
+      const raw=localStorage.getItem('taskpoints_v1');
+      if(!raw)throw Error('No current primary save is available. Open Emergency Data Recovery instead.');
+      const state=window.TaskPointsStorageHealth.parseStoredRaw(raw).state;
+      const p=window.TaskPointsGoldIncidentRepairPreview.plan(state,evidence);
+      if(localStorage.getItem('taskpoints_v1')!==raw)throw Error('The save changed during preview. Run a fresh preview.');
+      $('metadata').replaceChildren();$('corrections').replaceChildren();
+      row($('metadata'),['Launch',stamp(p.launchBefore),stamp(p.launchAfter)]);
+      row($('metadata'),['Settled matchup keys',p.settledBefore.toLocaleString(),p.settledAfter.toLocaleString()]);
+      row($('metadata'),['Excluded champions',p.excludedBefore,p.excludedAfter]);
+      row($('metadata'),['Interest rate',rate(p.interestBefore),rate(p.interestAfter)]);
+      $('history').textContent=p.originalRows.toLocaleString()+' pre-incident transactions and '+p.referenceRows.toLocaleString()+' total reference transactions match exactly. '+p.newerRows.toLocaleString()+' additional current transactions will be retained. All '+p.currentRows.toLocaleString()+' current rows remain unchanged.';
+      p.corrections.forEach(c=>row($('corrections'),[c.name,money(c.before),money(c.delta),money(c.after)]));
+      if(!p.corrections.length)row($('corrections'),['No direct corrections needed','—','—','—']);
+      $('net').textContent='Proposed direct Gold change: '+money(p.directGoldDelta)+'.';
+      $('results').classList.remove('hidden');
+      status('Read-only preview complete. Original ledger rows verified.');
+    }catch(error){status(error?.message||String(error),true);}
+    finally{$('preview').disabled=!$('evidence').files?.length;}
+  });
+})();
+</script>
+</body></html>
