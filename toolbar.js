@@ -3599,7 +3599,12 @@ document.addEventListener('DOMContentLoaded', () => {
         updateCriticalTasksIslandFromBestState();
       });
     };
-    window.addEventListener('load', updateCriticalTasksIsland);
+    // Use the same queued, live-state-aware path for startup and lifecycle retries.
+    // Keep the delayed retry for late-loading Home runtime; don't decode again
+    // for overlapping animation-frame, load and visibility notifications.
+    queueCriticalRefresh();
+    setTimeout(queueCriticalRefresh, 50);
+    window.addEventListener('load', queueCriticalRefresh);
     window.addEventListener('storage', (e) => {
       if (e && e.key === STORAGE_KEY_FALLBACK) queueCriticalRefresh();
     });
@@ -3890,8 +3895,6 @@ function updateCritIslandStacking() {
     consumeCriticalIslandNavigationIntent();
   }
 
-  requestAnimationFrame(() => updateCriticalTasksIsland());
-  setTimeout(updateCriticalTasksIsland, 50);
 
   // Hide the Today points island until user scrolls a bit (mobile)
   const todayIsland = document.getElementById('todayScoreIsland');
