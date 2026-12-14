@@ -261,7 +261,7 @@ test('shared loader injects the helper globally so dynamically rendered navs can
     const scripts = runLoader(pathname)
       .filter((node) => String(node.src || '').startsWith('rankings_tournament_trophies.js'));
     assert.equal(scripts.length, 1, pathname);
-    assert.equal(scripts[0].src, 'rankings_tournament_trophies.js?v=20260913-3');
+    assert.equal(scripts[0].src, 'rankings_tournament_trophies.js?v=20261214-phase6a');
     assert.equal(scripts[0].dataset.taskpointsRankingsTournamentTrophies, 'true');
   }
 });
