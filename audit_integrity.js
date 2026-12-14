@@ -114,9 +114,13 @@
         return date && score.valid ? { matchup, index, date, score: score.value } : null;
       })
       .filter(Boolean);
-    const earliestYouMatchupDay = youMatchups.length
-      ? youMatchups.map(item => item.date).sort()[0]
-      : '';
+    const youMatchupsByDay = new Map();
+    let earliestYouMatchupDay = '';
+    for (const item of youMatchups) {
+      if (!earliestYouMatchupDay || item.date < earliestYouMatchupDay) earliestYouMatchupDay = item.date;
+      if (!youMatchupsByDay.has(item.date)) youMatchupsByDay.set(item.date, []);
+      youMatchupsByDay.get(item.date).push(item);
+    }
 
     missingByDay.forEach((rows, day) => {
       const sample = rows.slice(0, 5).map(item => item.label).join(', ');
@@ -125,7 +129,7 @@
         return;
       }
 
-      const dayGames = youMatchups.filter(item => item.date === day);
+      const dayGames = youMatchupsByDay.get(day) || [];
       const currentTotal = dailyTotals && finiteValue(dailyTotals[day]) ? Number(dailyTotals[day]) : NaN;
       if (dayGames.length === 1 && Number.isFinite(currentTotal) && Math.abs(dayGames[0].score - currentTotal) <= 0.05) {
         return;
@@ -156,7 +160,13 @@
     const reuseReadOnlyBaseline = helpers.reuseReadOnlyBaseline === true;
     const retainFullResults = helpers.retainFullResults !== false;
     const baseline = reuseReadOnlyBaseline ? (state || {}) : null;
+    const reuseIdenticalModels = reuseReadOnlyBaseline && !retainFullResults && helpers.reuseIdenticalModels === true;
+    const modelResults = new Map();
     const results = (adapters || []).map(adapter => {
+      const reuseModel = reuseIdenticalModels && adapter.sharedAuditModel === true;
+      if (reuseModel && modelResults.has(adapter.run)) {
+        return { ...modelResults.get(adapter.run), adapter };
+      }
       const before = reuseReadOnlyBaseline ? baseline : clone(state || {});
       const runResult = adapter.run(clone(before));
       // An adapter may prepare a private display clone. Only the state that its
@@ -167,11 +177,13 @@
       const diffs = diff(before, persistedState);
       // Audit displays only mode and differences. Do not retain nine huge
       // modeled states after their comparisons have completed.
-      return {
+      const result = {
         adapter,
         diffs,
         runResult: retainFullResults ? runResult : { mode: runResult?.mode }
       };
+      if (reuseModel) modelResults.set(adapter.run, result);
+      return result;
     });
     return { results, failed: results.filter(result => result.diffs.length) };
   }
