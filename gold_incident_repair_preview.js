@@ -149,7 +149,27 @@
       playerCount:Array.isArray(state.players)?state.players.length:0};
   }
 
-  const api = {plan};
+  // Build an append-only candidate from the exact current save, never from
+  // the old export. Caller must independently verify the preview and backup.
+  function buildCandidate(state, evidence, approved, nowISO) {
+    const fresh = plan(state,evidence);
+    if (!approved || !same(approved,fresh)) fail('The repair preview changed. Preview again.');
+    if (!fresh.metadataChanged && !fresh.corrections.length) fail('No incident repair is needed.');
+    if (!Number.isFinite(Date.parse(nowISO))) fail('Invalid correction timestamp.');
+    const now = new Date(nowISO);
+    const dateKey = [now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-');
+    const adjustments = fresh.corrections.map(c => ({
+      id:c.id, type:'manual_adjustment', playerId:c.playerId, opponentId:'', matchupId:'',
+      seasonId:c.seasonId, dateKey, createdAtISO:now.toISOString(), amount:c.delta, balanceAfter:c.after,
+      meta:{reason:'gold_incident_historical_champion_reversal', reversalOf:c.originalId,
+        originalDateKey:c.effectiveOriginalDate, note:'Reverse prelaunch champion award duplicated after storage incident'}
+    }));
+    const candidate = {...state, goldEconomy:fresh.proposedEconomy, goldLedger:[...state.goldLedger,...adjustments]};
+    checkLedger(candidate.goldLedger);
+    return {candidate, adjustments, preview:fresh};
+  }
+
+  const api = {plan,buildCandidate};
   global.TaskPointsGoldIncidentRepairPreview = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
