@@ -90,10 +90,12 @@ test('Gold calculation visits matchup history once even with 120 players', () =>
 test('sort and render share scoped data, player statistics and Gold results once per refresh', () => {
   const render = slice('function renderTable() {', '    document.addEventListener("DOMContentLoaded"');
   assert.match(render, /const scopedState = getScopedStandingsState\(\)/);
-  assert.match(render, /const goldIndex = buildStandingsGoldIndex\(scopedState\)/);
+  assert.match(render, /const marginGoldIndex = buildStandingsGoldIndex\(scopedState\)/);
   assert.match(render, /new Map\(players\.map\(p => \[p, computePlayerStats\(p, scopedState\)\]\)\)/);
-  assert.match(render, /getSortValue\(a, sortKey, statsByRow\.get\(a\), goldIndex\)/);
+  assert.match(render, /getSortValue\(a, sortKey, statsByRow\.get\(a\), goldIndex, marginGoldIndex\)/);
   assert.match(render, /getGoldCount\(p, goldIndex\)/);
+  assert.match(render, /buildGoldBalanceIndex\?\.\(latestState\)/);
+  assert.match(render, /getGoldCount\(p, marginGoldIndex\)/);
   assert.match(render, /tbody\.replaceChildren\(fragment\)/);
   assert.doesNotMatch(render, /const stats = computePlayerStats\(p\);/);
   assert.doesNotMatch(render, /tbody\.appendChild\(tr\)/);
@@ -101,7 +103,7 @@ test('sort and render share scoped data, player statistics and Gold results once
   assert.match(source, /function computePlayerStats\(p, s = getScopedStandingsState\(\)\)/);
 });
 
-test('Standings Gold is still winning-margin history, not a Greed wallet lookup', () => {
+test('Separate Margin Gold preserves the original winning-margin history', () => {
   const scoped = harness([
     { dateKey: '2026-11-15', playerAId: 'NPC-1', playerBId: 'YOU', scoreA: 20, scoreB: 10 },
     { dateKey: '2026-11-16', playerAId: 'NPC-1', playerBId: 'YOU', scoreA: 60, scoreB: 0 },
