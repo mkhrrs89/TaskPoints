@@ -21,6 +21,9 @@
   let executedCalls = 0;
   let startupSaveChecks = 0;
   let startupSaveSkips = 0;
+  const quietWaiters = [];
+  let quietPollScheduled = false;
+  let quietPolls = 0;
 
   const extendNavigationQuiet = (durationMs = NAVIGATION_GRACE_MS) => {
     navigationQuietUntil = Math.max(navigationQuietUntil, now() + Math.max(0, Number(durationMs) || 0));
@@ -79,21 +82,44 @@
     return /(manual|recovery|import|reset|smoke|test|explicit|user_requested|migration|migrate|upgrade|reencode|encoding|compact|backfill|repair)/i.test(operationText(options));
   }
 
-  function whenQuiet(run) {
-    if (quietEnough()) return Promise.resolve().then(run);
+  function scheduleQuietPoll() {
+    if (quietPollScheduled || !quietWaiters.length) return;
+    quietPollScheduled = true;
+    global.setTimeout?.(() => {
+      quietPollScheduled = false;
+      quietPolls += 1;
+      if (quietEnough()) {
+        const waiter = quietWaiters.shift();
+        if (waiter) {
+          // Recheck after the timer boundary; a new interaction can arrive
+          // before the callback starts. Do not discard or merge distinct jobs.
+          Promise.resolve().then(() => {
+            if (!quietEnough()) {
+              quietWaiters.unshift(waiter);
+              scheduleQuietPoll();
+              return;
+            }
+            return Promise.resolve(waiter.run()).then(waiter.resolve, waiter.reject);
+          }).catch(waiter.reject);
+        }
+      }
+      // One waiter per turn gives rendering/input a chance between jobs.
+      // Do not wait for asynchronous completion: jobs may call the gate again.
+      scheduleQuietPoll();
+    }, POLL_MS);
+  }
+
+  function enqueueQuiet(run) {
     deferredCalls += 1;
     return new Promise((resolve, reject) => {
-      const retry = () => {
-        if (!quietEnough()) {
-          global.setTimeout?.(retry, POLL_MS);
-          return;
-        }
-        Promise.resolve()
-          .then(run)
-          .then(resolve, reject);
-      };
-      global.setTimeout?.(retry, POLL_MS);
+      quietWaiters.push({ run, resolve, reject });
+      scheduleQuietPoll();
     });
+  }
+
+  function whenQuiet(run) {
+    if (!quietEnough() || quietWaiters.length) return enqueueQuiet(run);
+    return Promise.resolve().then(() => quietEnough() ? run() : enqueueQuiet(run));
   }
 
   function wrapAsyncMaintenance(name) {
@@ -197,9 +223,12 @@
 
   installStartupNoopSaveGuard();
 
-  const interactionEvents = ['pointerdown', 'touchstart', 'keydown', 'beforeinput', 'input', 'focusin'];
+  const interactionEvents = ['pointerdown', 'touchstart', 'touchmove', 'wheel', 'scroll', 'keydown', 'beforeinput', 'input', 'focusin'];
   interactionEvents.forEach((name) => document?.addEventListener?.(name, markInteraction, { capture: true, passive: true }));
   document?.addEventListener?.('click', markPotentialNavigation, { capture: true, passive: true });
+  document?.addEventListener?.('visibilitychange', () => {
+    if (document.visibilityState !== 'hidden') markInteraction();
+  });
 
   global.addEventListener?.('beforeunload', () => { pageLeaving = true; });
   global.addEventListener?.('pagehide', () => { pageLeaving = true; });
@@ -240,6 +269,8 @@
     observedUserInteraction,
     deferredCalls,
     executedCalls,
+    queuedQuietJobs: quietWaiters.length,
+    quietPolls,
     startupSaveChecks,
     startupSaveSkips
   });
