@@ -47,8 +47,11 @@ function installHarness() {
     }
   };
 
+  const externalSet = storage.setItem.bind(storage);
+  const externalRemove = storage.removeItem.bind(storage);
   require(modulePath);
   return {
+    externalSet, externalRemove,
     core: global.TaskPointsCore,
     storage,
     get readCalls() { return readCalls; },
@@ -108,4 +111,61 @@ test('existing read-only loadAppState cache remains isolated from caller mutatio
   const second = harness.core.loadAppState({ syncDerived: false, persistSync: false });
   assert.equal(second.state.players[0].name, 'Alpha');
   assert.equal(harness.core.getStateHotCacheStatus().readOnlyHits, 1);
+});
+
+test('stored UI projections clone only selected fields and cannot mutate the full cache', () => {
+  const h = installHarness();
+  h.storage.setItem('taskpoints_v1', JSON.stringify({
+    tasks:[{id:'t',nested:{title:'Original'}}], inboxMessages:[{id:'i'}],
+    completions:Array.from({length:200},(_,id)=>({id})), goldLedger:[{amount:50}]
+  }));
+  h.core.readTaskPointsStoredState();
+  const originalClone = global.structuredClone;
+  const clonedKeys = [];
+  try {
+    global.structuredClone = value => { clonedKeys.push(Object.keys(value)); return originalClone(value); };
+    const projection = h.core.readTaskPointsStoredUiFields(['tasks']);
+    assert.deepEqual(clonedKeys,[['tasks']]);
+    projection.tasks[0].nested.title = 'caller mutation';
+    assert.deepEqual(h.core.readTaskPointsStoredUiFields(['tasks','inboxMessages']),{
+      tasks:[{id:'t',nested:{title:'Original'}}],inboxMessages:[{id:'i'}]
+    });
+    assert.equal(h.core.getStateHotCacheStatus().storedFieldHits,2);
+    assert.equal(h.readsFor('taskpoints_v1'),1);
+  } finally { global.structuredClone = originalClone; }
+  assert.equal(h.core.readTaskPointsStoredState().tasks[0].nested.title,'Original');
+  assert.throws(()=>h.core.readTaskPointsStoredUiFields(['goldLedger']),/Unsupported/);
+});
+
+test('stored UI projection invalidates on unnotified journal, primary, revision and removal changes', () => {
+  const h = installHarness();
+  h.storage.setItem('taskpoints_v1',JSON.stringify({tasks:[{id:'old'}]}));
+  assert.deepEqual(h.core.readTaskPointsStoredUiFields(['tasks']),{tasks:[{id:'old'}]});
+  assert.equal(h.readCalls,1);
+  h.externalSet('taskpoints_pending_task_mutations_v1','{"schemaVersion":1}');
+  h.core.readTaskPointsStoredUiFields(['tasks']);
+  assert.equal(h.readCalls,2,'journal change without storage event invalidates');
+  h.externalSet('taskpoints_v1',JSON.stringify({tasks:[{id:'new'}]}));
+  assert.deepEqual(h.core.readTaskPointsStoredUiFields(['tasks']),{tasks:[{id:'new'}]});
+  assert.equal(h.readCalls,3);
+  h.externalSet('taskpoints_state_revision_v1','external-revision');
+  h.core.readTaskPointsStoredUiFields(['tasks']);
+  assert.equal(h.readCalls,4);
+  h.externalRemove('taskpoints_v1');
+  assert.deepEqual(h.core.readTaskPointsStoredUiFields(['tasks']),{});
+  assert.equal(h.readCalls,5);
+});
+
+test('stored UI projection never bypasses a later public reader wrapper', () => {
+  const h = installHarness();
+  h.core.readTaskPointsStoredState();
+  const original = h.core.readTaskPointsStoredState;
+  let calls = 0;
+  h.core.readTaskPointsStoredState = (...args) => {
+    calls++;
+    return {...original(...args),tasks:[{id:'wrapper-task'}]};
+  };
+  assert.deepEqual(h.core.readTaskPointsStoredUiFields(['tasks']),{tasks:[{id:'wrapper-task'}]});
+  assert.equal(calls,1);
+  assert.equal(h.core.getStateHotCacheStatus().storedFieldHits,0);
 });
