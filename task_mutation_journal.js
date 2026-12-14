@@ -192,19 +192,22 @@
     return saved;
   }
 
-  function applyRecord(sourceState, suppliedRecord = null) {
-    const state = sourceState && typeof sourceState === 'object' && !Array.isArray(sourceState)
-      ? { ...sourceState }
-      : {};
-    const record = suppliedRecord || readRecord().record;
-
-    const tasks = Array.isArray(state.tasks) ? [...state.tasks] : [];
+  function applyTaskPatches(sourceTasks, record) {
+    const tasks = Array.isArray(sourceTasks) ? [...sourceTasks] : [];
     for (const patch of record.tasks) {
       const id = String(patch.id);
       const at = tasks.findIndex((task) => String(task?.id || '') === id);
       if (at >= 0) tasks[at] = clone(patch); else tasks.push(clone(patch));
     }
-    state.tasks = tasks;
+    return tasks;
+  }
+
+  function applyRecord(sourceState, suppliedRecord = null) {
+    const state = sourceState && typeof sourceState === 'object' && !Array.isArray(sourceState)
+      ? { ...sourceState }
+      : {};
+    const record = suppliedRecord || readRecord().record;
+    state.tasks = applyTaskPatches(state.tasks, record);
 
     const deleteIds = new Set(record.completionDeletes.map(String));
     const completions = (Array.isArray(state.completions) ? state.completions : [])
@@ -638,6 +641,8 @@
 
   core.readPendingTaskMutations = () => readRecord();
   core.applyPendingTaskMutations = applyRecord;
+  // UI-only task overlay; shares replay semantics without traversing completion history.
+  core.getPendingTaskUiList = tasks => applyTaskPatches(tasks, readRecord().record);
   core.assertTaskMutationJournalWritable = assertJournalWritable;
   core.journalTaskMutation = journalMutation;
   core.journalTaskMutations = journalTaskMutations;
