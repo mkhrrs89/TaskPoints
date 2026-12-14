@@ -1,0 +1,33 @@
+name: Gold Incident Browser Safety
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/validate-gold-incident-browser.cjs'
+      - 'gold_incident_repair_preview.js'
+      - 'gold_incident_repair_preview.html'
+      - 'scoring_core.js'
+      - 'phase2_dual_write.js'
+      - 'phase2_reset_hook.js'
+      - 'greed_gold_economy.js'
+      - '.github/workflows/gold-incident-browser-safety.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  disposable-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install isolated browser test driver
+        run: npm install --no-save --package-lock=false playwright-core@1.51.1
+      - name: Run real Chromium storage integration
+        run: |
+          export CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          test -n "$CHROME_BIN"
+          "$CHROME_BIN" --version
+          node scripts/validate-gold-incident-browser.cjs
