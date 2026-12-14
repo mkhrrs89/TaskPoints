@@ -265,3 +265,37 @@ test('shared loader injects the helper globally so dynamically rendered navs can
     assert.equal(scripts[0].dataset.taskpointsRankingsTournamentTrophies, 'true');
   }
 });
+
+
+test('rankings observer coalesces refreshes and drains its own decoration mutations', () => {
+  const { context, state } = makeContext();
+  const api = context.TaskPointsRankingsTournamentTrophies;
+  const frames = [];
+  let callback, drains = 0, reads = 0, rows = [];
+  context.requestAnimationFrame = fn => frames.push(fn);
+  context.MutationObserver = class {
+    constructor(fn) { callback = fn; }
+    observe() {}
+    takeRecords() { drains++; return []; }
+  };
+  context.TaskPointsCore.loadAppState = () => { reads++; return { state }; };
+  const list = {querySelectorAll: selector => selector === '.ranking-row' ? rows : []};
+  context.document.getElementById = id => id === 'rankingsList' ? list : null;
+  assert.equal(api.startRankingsObserver(),true);
+  callback(); callback();
+  assert.equal(frames.length,1);
+  frames.shift()();
+  assert.equal(reads,0,'empty list does not load state');
+  const name = {textContent:'Poppy'};
+  rows = [{getAttribute: key => key === 'data-player-id' ? 'POPPY' : null,
+    querySelector: selector => selector === '.ranking-name' ? name : null}];
+  callback(); callback();
+  assert.equal(frames.length,1);
+  frames.shift()();
+  assert.equal(reads,1);
+  assert.equal(drains,1);
+  assert.equal(name.textContent,'Poppy 🏆🏆🏆');
+  callback();
+  frames.shift()();
+  assert.equal(reads,2,'subsequent external renders still refresh data');
+});
