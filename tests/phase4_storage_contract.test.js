@@ -403,10 +403,11 @@ test('rapid saves commit only the newest valid sequence as primary', async () =>
   assert.equal(status.latestQueuedSequence, status.latestPassedSequence);
 });
 
-test('queued work re-reads the live mirror and never restores a removed pre-reset payload', async () => {
+test('explicit reset clears the primary shadow instead of restoring a removed pre-reset payload', async () => {
   const harness = await install({ mode: 'verify_primary_writes' });
   const stale = fixture(7);
   harness.localStorage.setItem(STORAGE_KEY, JSON.stringify(stale));
+  harness.core.hasConfirmedTaskPointsReset = () => harness.localStorage.getItem(STORAGE_KEY) === null;
   harness.localStorage.removeItem(STORAGE_KEY);
   await harness.core.flushPhase4PrimaryWrites();
 
@@ -627,4 +628,19 @@ test('Phase 4 restore prefers a current Phase 2 metadata snapshot before legacy 
   const restored = await harness.core.restorePhase4CommittedPrimary({ indexedDB: harness.indexedDB });
   assert.equal(restored.restored, true, JSON.stringify(restored));
   assert.equal(restored.cache.state.tasks[0].id, 'task-41');
+});
+
+
+test('unconfirmed primary disappearance leaves previously verified shadow records intact', async () => {
+  const harness = await install({ mode: 'verify_primary_writes' });
+  harness.localStorage.setItem(STORAGE_KEY, JSON.stringify(fixture(7)));
+  await harness.core.flushPhase4PrimaryWrites();
+  const previous = await getAll(harness.db, 'tasks');
+  assert.ok(previous.length > 0);
+  harness.localStorage.removeItem(STORAGE_KEY);
+  await harness.core.flushPhase4PrimaryWrites();
+  assert.deepEqual(await getAll(harness.db, 'tasks'), previous);
+  const status = await harness.core.getPhase4StorageStatus({ indexedDB: harness.indexedDB });
+  assert.equal(status.lastFallbackReason, 'authoritative_missing_unconfirmed');
+  assert.equal(status.resetTombstone, false);
 });
