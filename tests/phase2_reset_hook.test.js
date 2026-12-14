@@ -2,16 +2,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 async function flushDeferredRemovalAndResetMirror() {
-  // The data-loss guard now keeps taskpoints_v1 physically present for one
-  // microtask so a synchronous safe remove→set replacement can be validated
-  // before the previous authoritative raw is deleted. Once a direct removal is
-  // confirmed, the original Phase 2 reset hook schedules the shadow reset in a
-  // following microtask.
+  // Let an unconfirmed remove->set operation settle without deleting the primary.
   await Promise.resolve();
   await Promise.resolve();
 }
 
-test('confirmed removal mirrors an empty state but temporary safe-replace removal does not', async () => {
+test('only confirmed Reset All mirrors an empty state; unconfirmed removal and temporary replacement preserve data', async () => {
   const rows = new Map();
   const queued = [];
   global.window = global;
@@ -35,6 +31,14 @@ test('confirmed removal mirrors an empty state but temporary safe-replace remova
   localStorage.setItem('taskpoints_v1', '{"old":true}');
   localStorage.removeItem('taskpoints_v1');
   await flushDeferredRemovalAndResetMirror();
+  assert.equal(localStorage.getItem('taskpoints_v1'), '{"old":true}');
+  assert.deepEqual(queued, []);
+  assert.equal(TaskPointsCore.hasConfirmedTaskPointsReset(), false);
+
+  assert.equal(TaskPointsCore.confirmedResetAllStorage(), true);
+  await flushDeferredRemovalAndResetMirror();
+  assert.equal(localStorage.getItem('taskpoints_v1'), null);
+  assert.equal(TaskPointsCore.hasConfirmedTaskPointsReset(), true);
   assert.deepEqual(queued, [{ state: {}, options: { reset: true } }]);
 
   queued.length = 0;
@@ -44,4 +48,5 @@ test('confirmed removal mirrors an empty state but temporary safe-replace remova
   await flushDeferredRemovalAndResetMirror();
   assert.deepEqual(queued, []);
   assert.equal(localStorage.getItem('taskpoints_v1'), '{"new":true}');
+  assert.equal(TaskPointsCore.hasConfirmedTaskPointsReset(), false);
 });
