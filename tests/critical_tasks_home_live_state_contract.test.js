@@ -61,3 +61,34 @@ test('startup, load and visibility retries share one queued island refresh and p
   frames.shift()();
   assert.deepEqual(updates,[undefined,live,live],'later storage changes still refresh');
 });
+
+
+test('critical island uses only task projection or task journal overlay and retains full fallback', () => {
+  const vm = require('node:vm');
+  const due = {id:'critical',importance:'Critical',dueDateISO:'2026-12-01'};
+  const urgent = {...due,id:'urgent',importance:'Urgent'};
+  let projected = 0, overlaid = 0, full = 0, raw = 'saved';
+  const core = {
+    readTaskPointsStoredUiFields(fields) {
+      assert.equal(JSON.stringify(fields),'["tasks"]');
+      projected++; return {tasks:[due,urgent]};
+    },
+    getPendingTaskUiList(tasks) {overlaid++; return tasks.concat(due); }
+  };
+  const ctx=vm.createContext({
+    window:{TaskPointsCore:core},localStorage:{getItem:()=>raw},STORAGE_KEY_FALLBACK:'taskpoints_v1',
+    todayKeyFallback:()=> '2026-12-14',loadRawStateFallback:()=>{full++;return {tasks:[due]};}
+  });
+  vm.runInContext(between(toolbar,'function getCriticalDueList','const CRITICAL_ISLAND_NAV_INTENT_KEY'),ctx);
+  const ids = value => Array.from(value,t=>t.id);
+  assert.deepEqual(ids(ctx.getCriticalDueList()),['critical']);
+  assert.equal(projected,1);
+  assert.deepEqual(ids(ctx.getCriticalDueList({tasks:[urgent]})),['critical']);
+  assert.equal(overlaid,1);
+  raw=null;
+  assert.deepEqual(ids(ctx.getCriticalDueList()),[]);
+  assert.equal(projected,1);
+  raw='saved'; delete core.readTaskPointsStoredUiFields;
+  assert.deepEqual(ids(ctx.getCriticalDueList()),['critical']);
+  assert.equal(full,1);
+});
