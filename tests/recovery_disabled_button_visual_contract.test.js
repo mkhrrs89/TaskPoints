@@ -18,6 +18,6 @@ test('verified-secondary preview keeps exact-match restore visibly and functiona
   assert.match(html, /cursor:not-allowed!important/);
   assert.match(html, /<button id="restoreLink"[^>]*disabled>Restore unavailable<\/button>/);
   assert.match(html, /exactRawMatch[\s\S]*Restore unavailable — copies match/);
-  assert.match(html, /if\(!exactRawMatch\)\{\$\('restoreLink'\)\.disabled=false;\$\('restoreLink'\)\.textContent='Begin confirmed restore';\}/);
+  assert.match(html, /if\(!exactRawMatch && Number\(secondary\.counts\?\.majorTotal \|\| 0\)>0\)\{\$\('restoreLink'\)\.disabled=false;\$\('restoreLink'\)\.textContent='Begin confirmed restore';\}/);
   assert.match(html, /if\(!\$\('restoreLink'\)\.disabled\)global\.location\.href='verified_secondary_restore\.html'/);
 });
