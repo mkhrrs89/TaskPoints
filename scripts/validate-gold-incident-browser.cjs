@@ -26,6 +26,11 @@ const server = http.createServer(async (req,res)=>{
     }catch(error){res.writeHead(500);res.end(String(error));}
     return;
   }
+  if(name==='gold_incident_repair_preview.html'){
+    res.writeHead(200,{'content-type':'text/html','cache-control':'no-store'});
+    res.end(fs.readFileSync(path.join(root,name)));
+    return;
+  }
   if (modules.includes(name)||name==='gold_incident_repair_apply.js'||name==='storage_health_codec.js') {
     res.writeHead(200,{'content-type':'text/javascript','cache-control':'no-store'});
     res.end(fs.readFileSync(path.join(root,name)));
@@ -235,6 +240,45 @@ async function main(){
     assert.ok(Number(done.lock.committedAtMs)>0);
     console.log('PASS: real Web Locks rejects another active page, lazy production runtime and verified recovery commit succeed');
     await guarded.close();
+    // Actual UI: preview does not load the mutation-capable runtime or write
+    // data, cancel is harmless, and explicit confirmation uses the same
+    // independently verified backup and exclusive-lock path.
+    const ui=await browser.newContext();
+    const uiSeed=await ui.newPage();
+    await uiSeed.goto(origin+'/fixture.html');
+    await uiSeed.addScriptTag({url:origin+'/scoring_core.js?raw=1'});
+    const uiRaw=await uiSeed.evaluate(({state})=>{
+      const c=TaskPointsCore;
+      const raw=c.buildOptimizedTaskPointsStorageRaw(c.normalizeState(state)).chosenRaw;
+      localStorage.setItem('taskpoints_v1',raw);
+      localStorage.setItem('taskpoints_phase4_storage_mode_v1','off');
+      return raw;
+    },input);
+    await uiSeed.close();
+    const screen=await ui.newPage();
+    await screen.goto(origin+'/gold_incident_repair_preview.html');
+    assert.equal(await screen.locator('#apply').isDisabled(),true);
+    await screen.locator('#evidence').setInputFiles({name:'evidence.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(input.evidence))});
+    await screen.locator('#preview').click();
+    await screen.waitForFunction(()=>document.getElementById('status').textContent.includes('Read-only preview complete'));
+    assert.equal(await screen.locator('#apply').isEnabled(),true);
+    assert.equal(await screen.evaluate(()=>!window.TaskPointsCore&&localStorage.getItem('taskpoints_v1')),uiRaw);
+    screen.once('dialog',d=>d.dismiss());
+    await screen.locator('#apply').click();
+    assert.equal(await screen.evaluate(()=>!window.TaskPointsCore&&localStorage.getItem('taskpoints_v1')),uiRaw);
+    screen.once('dialog',d=>d.accept());
+    await screen.locator('#apply').click();
+    await screen.waitForFunction(()=>document.getElementById('status').textContent.includes('Gold incident repair complete'));
+    const uiResult=await screen.evaluate(()=>{
+      const state=TaskPointsStorageHealth.parseStoredRaw(localStorage.getItem('taskpoints_v1')).state;
+      return {launch:state.goldEconomy.launchDateKey,rows:state.goldLedger.length,
+        mode:localStorage.getItem('taskpoints_phase4_storage_mode_v1'),
+        lock:JSON.parse(localStorage.getItem('taskpoints_recovery_write_lock_v1'))?.reason,
+        disabled:document.getElementById('apply').disabled};
+    });
+    assert.deepEqual(uiResult,{launch:'2026-11-05',rows:5,mode:'off',lock:'gold_incident_repair_verified',disabled:true});
+    console.log('PASS: actual preview page file selection, cancel, explicit confirmation and verified result');
+    await ui.close();
   } finally { await browser.close(); }
 }
 main().catch(error=>{console.error(String(error?.stack||error).slice(0,1800));process.exitCode=1;}).finally(()=>server.close());
