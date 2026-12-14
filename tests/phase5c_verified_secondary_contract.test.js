@@ -247,3 +247,46 @@ test('reuses an exact shared source package while still parsing the IndexedDB re
   assert.ok(status.sharedSourceReuseCount >= 1);
   assert.equal(status.lastStatus, 'passed_verification');
 });
+
+test('empty authoritative state cannot overwrite a healthy verified or native snapshot', async () => {
+  const harness = install();
+  const healthy = JSON.stringify(makeState('healthy'));
+  harness.localStorage.setItem(STORAGE_KEY, healthy);
+  await harness.core.flushPhase5CVerifiedSecondaryWrites();
+  const native = harness.indexedDB.read(DB_NAME, 'home_native_latest');
+  const latest = harness.indexedDB.read(DB_NAME, 'latest');
+  assert.ok(latest && native);
+  const opens = harness.indexedDB.openCalls();
+  harness.localStorage.setItem(STORAGE_KEY, JSON.stringify({}));
+  await harness.core.flushPhase5CVerifiedSecondaryWrites();
+  assert.equal(harness.indexedDB.openCalls(), opens, 'empty state must be rejected before opening IndexedDB');
+  assert.deepEqual(harness.indexedDB.read(DB_NAME, 'latest'), latest);
+  assert.deepEqual(harness.indexedDB.read(DB_NAME, 'home_native_latest'), native);
+  assert.equal(harness.indexedDB.read(DB_NAME, 'candidate'), undefined);
+  const status = harness.core.getPhase5CVerifiedSecondaryStatus();
+  assert.equal(status.lastStatus, 'verification_failed');
+  assert.equal(status.lastError, 'secondary_empty_major_records');
+  assert.equal(status.mirrorsCurrentSave, false);
+  const recovered = JSON.stringify(makeState('recovered'));
+  harness.localStorage.setItem(STORAGE_KEY, recovered);
+  await harness.core.flushPhase5CVerifiedSecondaryWrites();
+  assert.equal(harness.indexedDB.read(DB_NAME, 'latest').raw, recovered);
+  assert.equal(harness.core.getPhase5CVerifiedSecondaryStatus().lastStatus, 'passed_verification');
+});
+
+test('an empty initial state is not promoted as a verified recovery copy', async () => {
+  const harness = install();
+  harness.localStorage.setItem(STORAGE_KEY, JSON.stringify({ tasks: [], completions: [], players: [] }));
+  await harness.core.flushPhase5CVerifiedSecondaryWrites();
+  assert.equal(harness.indexedDB.read(DB_NAME, 'latest'), undefined);
+  assert.equal(harness.indexedDB.read(DB_NAME, 'home_native_latest'), undefined);
+  assert.equal(harness.core.getPhase5CVerifiedSecondaryStatus().mirrorsCurrentSave, false);
+});
+
+test('secondary recovery health explicitly rejects matching empty copies', () => {
+  const preview = fs.readFileSync(path.join(ROOT, 'verified_secondary_recovery.html'), 'utf8');
+  assert.match(HEALTH_SOURCE, /Number\(currentCounts\.majorTotal\) > 0/);
+  assert.match(HEALTH_SOURCE, /Number\(recordCounts\.majorTotal\) > 0/);
+  assert.ok(preview.indexOf("Secondary copy contains no major records") < preview.indexOf("Verified copy matches current save"));
+  assert.match(preview, /!exactRawMatch && Number\(secondary\.counts\?\.majorTotal \|\| 0\)>0/);
+});
