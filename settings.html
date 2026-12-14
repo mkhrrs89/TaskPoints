@@ -1769,8 +1769,13 @@ ${summaryWithNotes}`)) return;
       if (!confirm(msg)) return;
 
       window.TaskPointsCore?.flushPendingSaves?.();
-      localStorage.removeItem(SETTINGS_STORAGE_KEY);
-      alert('All local TaskPoints data has been cleared.');
+      try {
+        if (window.TaskPointsCore?.confirmedResetAllStorage?.() !== true) throw new Error('Confirmed reset API unavailable');
+        alert('All local TaskPoints data has been cleared.');
+      } catch (error) {
+        console.error('Confirmed reset failed', error);
+        alert('Reset could not be completed. Your saved data was not intentionally cleared.');
+      }
     }
 
     function loadSettingsState() {
