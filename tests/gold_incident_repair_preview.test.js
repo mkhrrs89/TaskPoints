@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {plan} = require('../gold_incident_repair_preview.js');
+const {plan,buildCandidate} = require('../gold_incident_repair_preview.js');
 
 function fixture() {
   const start = '2026-11-05T12:00:00Z';
@@ -63,4 +63,30 @@ test('an already recorded matching reversal is not proposed again',()=>{
   const again=plan(state,evidence);
   assert.equal(again.metadataChanged,false);
   assert.equal(again.corrections.length,0);
+});
+
+
+test('candidate construction appends a stable correction and preserves every other field',()=>{
+  const {state,evidence}=fixture(), original=structuredClone(state);
+  const result=buildCandidate(state,evidence,plan(state,evidence),'2026-12-14T17:00:00.000Z');
+  assert.deepEqual(state,original);
+  assert.deepEqual(result.candidate.goldLedger.slice(0,state.goldLedger.length),state.goldLedger);
+  assert.equal(result.adjustments.length,1);
+  const row=result.adjustments[0];
+  assert.equal(row.id,'gold:incident-champion-reversal:bonus');
+  assert.equal(row.meta.reversalOf,'bonus');
+  assert.equal(row.meta.reason,'gold_incident_historical_champion_reversal');
+  assert.equal(row.amount,-25);
+  assert.equal(row.balanceAfter,112);
+  const {goldEconomy,goldLedger,...other}=result.candidate;
+  const {goldEconomy:oldEconomy,goldLedger:oldLedger,...oldOther}=state;
+  assert.deepEqual(other,oldOther);
+  assert.equal(plan(result.candidate,evidence).corrections.length,0);
+  assert.throws(()=>buildCandidate(result.candidate,evidence,plan(result.candidate,evidence),'2026-12-14T17:00:00.000Z'),/No incident repair/);
+});
+
+test('a changed approved preview refuses candidate construction',()=>{
+  const {state,evidence}=fixture(),p=plan(state,evidence);
+  p.corrections[0].delta=-2;
+  assert.throws(()=>buildCandidate(state,evidence,p,'2026-12-14T17:00:00.000Z'),/preview changed/);
 });
