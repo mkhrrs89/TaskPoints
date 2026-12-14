@@ -1207,15 +1207,15 @@ function buildLogNormalizeShape(state) {
     }
 
     const AUDIT_PAGE_ADAPTERS = [
-      { id: 'index', page: 'index.html', run: adapterDaily },
+      { id: 'index', page: 'index.html', run: adapterDaily, sharedAuditModel: true },
       { id: 'log', page: 'log.html', run: adapterLog },
       { id: 'settings', page: 'settings.html', run: adapterSettings },
       { id: 'week', page: 'week.html', run: adapterWeek },
       { id: 'gamehub', page: 'gamehub.html', run: adapterGamehub },
       { id: 'matchups', page: 'matchups.html', run: adapterMatchups },
-      { id: 'records', page: 'records.html', run: adapterDaily },
-      { id: 'achievements', page: 'achievements.html', run: adapterDaily },
-      { id: 'notes', page: 'notes.html', run: adapterDaily }
+      { id: 'records', page: 'records.html', run: adapterDaily, sharedAuditModel: true },
+      { id: 'achievements', page: 'achievements.html', run: adapterDaily, sharedAuditModel: true },
+      { id: 'notes', page: 'notes.html', run: adapterDaily, sharedAuditModel: true }
     ];
 
     function summarizeNoOpStateDiff(beforeState, afterState) {
@@ -1265,7 +1265,8 @@ function buildLogNormalizeShape(state) {
         // Every adapter receives its own isolated clone, so the original
         // read-only baseline can be compared without cloning it nine times.
         reuseReadOnlyBaseline: true,
-        retainFullResults: false
+        retainFullResults: false,
+        reuseIdenticalModels: true
       });
       const { results, failed } = evaluation;
       const details = [];
@@ -1320,13 +1321,28 @@ function buildLogNormalizeShape(state) {
       return seeded;
     }
 
+// Only the four explicitly identical Daily adapters reuse an outcome.
+ // The cache holds small diagnostic summaries, not simulated state, and is
+ // recreated for each separate sentinel scenario and each Audit execution.
+function inspectAuditAdapterModels(seeded, inspect) {
+  const outcomes = new Map();
+  return AUDIT_PAGE_ADAPTERS.map(adapter => {
+    if (adapter.sharedAuditModel === true && outcomes.has(adapter.run)) {
+      return { adapter, ...outcomes.get(adapter.run) };
+    }
+    const runResult = adapter.run(cloneAuditState(seeded));
+    const next = runResult && runResult.state ? runResult.state : runResult;
+    const outcome = { mode: runResult?.mode || 'audit-mirror', issues: inspect(next) };
+    if (adapter.sharedAuditModel === true) outcomes.set(adapter.run, outcome);
+    return { adapter, ...outcome };
+  });
+}
+
 function runStickyFieldPreservationAudit(state) {
   const seeded = buildStickySentinelState(state);
   const failures = [];
 
-  AUDIT_PAGE_ADAPTERS.forEach(adapter => {
-    const runResult = adapter.run(cloneAuditState(seeded));
-    const next = runResult && runResult.state ? runResult.state : runResult;
+  inspectAuditAdapterModels(seeded, next => {
     const fieldIssues = [];
 
     STICKY_FIELDS.forEach(field => {
@@ -1337,9 +1353,9 @@ function runStickyFieldPreservationAudit(state) {
       }
     });
 
-    if (fieldIssues.length) {
-      failures.push(`${adapter.page} [${runResult?.mode || 'audit-mirror'}]: ${fieldIssues.join(', ')}`);
-    }
+    return fieldIssues;
+  }).forEach(({ adapter, mode, issues }) => {
+    if (issues.length) failures.push(`${adapter.page} [${mode}]: ${issues.join(', ')}`);
   });
 
   return {
@@ -1359,9 +1375,7 @@ function runWeightVo2HistorySavePathAudit(state) {
   seeded.reminders = (Array.isArray(seeded.reminders) ? seeded.reminders.slice() : []).concat([reminderSentinel]);
   seeded.vo2MaxHistory = (Array.isArray(seeded.vo2MaxHistory) ? seeded.vo2MaxHistory.slice() : []).concat([vo2Sentinel]);
   const failures = [];
-  AUDIT_PAGE_ADAPTERS.forEach(adapter => {
-    const runResult = adapter.run(cloneAuditState(seeded));
-    const next = runResult && runResult.state ? runResult.state : runResult;
+  inspectAuditAdapterModels(seeded, next => {
     const afterWeight = Array.isArray(next?.weightHistory) ? next.weightHistory : [];
     const afterReminders = Array.isArray(next?.reminders) ? next.reminders : [];
     const afterVo2 = Array.isArray(next?.vo2MaxHistory) ? next.vo2MaxHistory : [];
@@ -1369,7 +1383,9 @@ function runWeightVo2HistorySavePathAudit(state) {
     if (!afterWeight.some(e => e?.id === weightSentinel.id)) dropped.push('dropped weightHistory sentinel');
     if (!afterReminders.some(e => e?.id === reminderSentinel.id)) dropped.push('dropped reminders sentinel');
     if (!afterVo2.some(e => e?.id === vo2Sentinel.id)) dropped.push('dropped vo2MaxHistory sentinel');
-    if (dropped.length) failures.push(`${adapter.page} [${runResult?.mode || 'audit-mirror'}]: ${dropped.join(', ')}`);
+    return dropped;
+  }).forEach(({ adapter, mode, issues }) => {
+    if (issues.length) failures.push(`${adapter.page} [${mode}]: ${issues.join(', ')}`);
   });
   return { status: failures.length ? 'FAIL' : 'PASS', expected: 'Reminders, Weight, and VO2 Max histories survive page save paths', actual: failures.length ? `${failures.length} page adapter(s) dropped sentinel history` : 'All page adapters preserved reminders, weightHistory, and vo2MaxHistory', details: failures };
 }
@@ -2406,7 +2422,9 @@ if (!season) {
       if (!hasAnyNotesForAudit(state)) {
         emptyWarnings.push('Notes page content is empty and no previous snapshot is available');
       }
-      const savePathAudit = runWeightVo2HistorySavePathAudit(state);
+      const savePathAudit = typeof options.getHistoryPreservationAudit === 'function'
+        ? options.getHistoryPreservationAudit()
+        : runWeightVo2HistorySavePathAudit(state);
       const protectedDetails = [...shapeIssues, ...emptyWarnings];
       if (savePathAudit.status === 'FAIL') protectedDetails.push(...(savePathAudit.details || []));
       checks.push({ ...base, id: 'season-protected-histories-preserved', title: 'Season saves preserved protected histories', status: shapeIssues.length || savePathAudit.status === 'FAIL' ? 'FAIL' : (emptyWarnings.length ? 'WARN' : 'PASS'), expected: 'Season and matchup saves do not wipe protected Home histories and Notes page content; an empty reminders list is valid', actual: shapeIssues.length ? `${shapeIssues.length} invalid protected shape(s)` : (emptyWarnings.length ? `${emptyWarnings.length} protected key warning(s); current values empty/missing and no previous snapshot is available` : 'Protected history keys and Notes page content are present with valid shape'), details: protectedDetails, trace: 'weightHistory/vo2MaxHistory/liveDiffHistory/liveDiffSnapshots/reminders/Notes page content (notes + taskpoints_notes_v1 cache + completions[].moodNotes) + save-path sentinel audit' });
@@ -3661,7 +3679,18 @@ if (!dripSchedule) {
         trace: 'Snapshot validation'
       });
 
-      checks.push(...buildSeasonChampionshipAuditChecks(state, dateKey));
+      // Both checks inspect the same final audit state and same sentinel scenario.
+      // Lazy, per-execution result; never carry it across audits or dates.
+      let historyPreservationResult;
+      const getHistoryPreservationAudit = () => {
+        if (!historyPreservationResult) {
+          const end = window.TaskPointsPerf?.span?.('audit.historyPreservation');
+          historyPreservationResult = runWeightVo2HistorySavePathAudit(state);
+          end?.({ adapterCount: AUDIT_PAGE_ADAPTERS.length });
+        }
+        return historyPreservationResult;
+      };
+      checks.push(...buildSeasonChampionshipAuditChecks(state, dateKey, { getHistoryPreservationAudit }));
 
       let auditYouDailyTotals = null;
       try {
@@ -3748,9 +3777,7 @@ if (!dripSchedule) {
         tips: 'Ensure page-level normalize/save logic preserves sticky profile and settings fields.'
       });
 
-      const endHistoryPreservation = window.TaskPointsPerf?.span?.('audit.historyPreservation');
-      const weightHistoryAudit = runWeightVo2HistorySavePathAudit(state);
-      endHistoryPreservation?.({ adapterCount: AUDIT_PAGE_ADAPTERS.length });
+      const weightHistoryAudit = getHistoryPreservationAudit();
       checks.push({
         id: 'reminders-weight-vo2-history-preserved',
         title: 'Reminders, Weight, and VO2 Max histories survive page save paths',
