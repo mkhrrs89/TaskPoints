@@ -5,53 +5,31 @@
   const storage = global.localStorage;
   if (!core?.queueShadowDualWrite || !storage || global.__taskPointsPhase2ResetHookInstalled) return;
 
-  function scheduleEmptySnapshotWhenStillRemoved(key) {
-    const run = () => {
-      try {
-        // safeReplaceTaskPointsStorage temporarily removes the key before a
-        // synchronous replacement write. Wait one microtask so that path does
-        // not enqueue a false reset. The explicit Reset All flow leaves it
-        // absent, so only that confirmed authoritative removal is mirrored.
-        if (storage.getItem(key) === null) {
-          try { core.clearPendingTaskMutations?.(); } catch (_) {}
-          const operation = core.queueShadowDualWrite({}, { reset: true });
-          operation?.catch?.((error) => {
-            console.warn('TaskPointsCore: shadow reset failed; localStorage remains authoritative.', error);
-          });
-        }
-      } catch (error) {
-        console.warn('TaskPointsCore: could not mirror the confirmed localStorage reset.', error);
-      }
-    };
-    if (typeof global.queueMicrotask === 'function') global.queueMicrotask(run);
-    else Promise.resolve().then(run);
-  }
-
-  const StorageCtor = global.Storage;
-  if (StorageCtor?.prototype?.removeItem) {
-    const prototype = StorageCtor.prototype;
-    if (prototype.__taskPointsPhase2OriginalRemoveItem) return;
-    const original = prototype.removeItem;
-    Object.defineProperty(prototype, '__taskPointsPhase2OriginalRemoveItem', {
-      value: original,
-      configurable: true
-    });
-    prototype.removeItem = function taskPointsPhase2RemoveItem(key) {
-      const normalizedKey = String(key);
-      const matched = this === storage && normalizedKey === core.STORAGE_KEY;
-      const result = original.call(this, normalizedKey);
-      if (matched) scheduleEmptySnapshotWhenStillRemoved(normalizedKey);
-      return result;
-    };
-  } else if (typeof storage.removeItem === 'function') {
-    const original = storage.removeItem.bind(storage);
-    storage.removeItem = function taskPointsPhase2RemoveItem(key) {
-      const normalizedKey = String(key);
-      const result = original(normalizedKey);
-      if (normalizedKey === core.STORAGE_KEY) scheduleEmptySnapshotWhenStillRemoved(normalizedKey);
-      return result;
-    };
-  }
+  // Only the confirmed Reset All UI may enter this path. Authorization is
+  // page-local, expires on the next successful primary write, and is never
+  // inferred from absence or persisted across a reload.
+  let resetRemovalInProgress = false;
+  let confirmedReset = false;
+  core.isTaskPointsResetRemovalAuthorized = () => resetRemovalInProgress;
+  core.hasConfirmedTaskPointsReset = () => confirmedReset && storage.getItem(core.STORAGE_KEY) === null;
+  core.invalidateConfirmedTaskPointsReset = () => { confirmedReset = false; };
+  core.confirmedResetAllStorage = () => {
+    confirmedReset = false;
+    resetRemovalInProgress = true;
+    try {
+      storage.removeItem(core.STORAGE_KEY);
+      if (storage.getItem(core.STORAGE_KEY) !== null) throw new Error('confirmed_reset_removal_failed');
+      confirmedReset = true;
+    } finally { resetRemovalInProgress = false; }
+    // No asynchronous reset is allowed to erase a newer primary save.
+    try { core.clearPendingTaskMutations?.(); } catch (_) {}
+    const operation = core.queueShadowDualWrite({}, { reset: true });
+    operation?.catch?.(error => console.warn('TaskPointsCore: confirmed shadow reset failed.', error));
+    return true;
+  };
+  global.addEventListener?.('storage', event => {
+    if (event?.key === core.STORAGE_KEY && event.newValue !== null) confirmedReset = false;
+  });
 
   global.__taskPointsPhase2ResetHookInstalled = true;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -328,8 +306,15 @@
     const run = () => {
       if (!pendingAuthoritativeRemoval || pendingAuthoritativeRemoval.token !== token) return;
       pendingAuthoritativeRemoval = null;
-      try { removeAction(); }
-      finally { clearRememberedRaw(); }
+      // A temporary remove->set replacement has one microtask to supply its
+      // candidate. Without an explicit Reset All, never discard the only
+      // authoritative raw merely because the replacement did not arrive.
+      try {
+        writeDiagnostics({
+          lastUnconfirmedRemovalPreventedAtISO: new Date().toISOString(),
+          lastUnconfirmedRemovalReason: 'no_confirmed_reset_or_replacement'
+        });
+      } finally { clearRememberedRaw(); }
     };
     if (typeof global.queueMicrotask === 'function') global.queueMicrotask(run);
     else Promise.resolve().then(run);
@@ -530,6 +515,7 @@
           const result = priorSet(key, value);
           if (targetKey === STORAGE_KEY) {
             clearRememberedRaw();
+            core.invalidateConfirmedTaskPointsReset?.();
             queueVaultSnapshot(candidateRaw, 'verified-state-write');
             if (authorizedRecoveryWrite() && readIncident()) clearIncident('authorized_recovery_write');
           }
@@ -542,6 +528,10 @@
             const error = new Error('TaskPoints is in fail-closed storage protection; the authoritative save cannot be removed until a verified reload or recovery.');
             error.code = 'TASKPOINTS_STORAGE_FAIL_CLOSED';
             throw error;
+          }
+          if (core.isTaskPointsResetRemovalAuthorized?.()) {
+            cancelPendingAuthoritativeRemoval();
+            try { return priorRemove(key); } finally { clearRememberedRaw(); }
           }
           return deferAuthoritativeRemoval(targetKey, () => priorRemove(key));
         };
@@ -575,6 +565,7 @@
         const result = priorSet.call(this, key, value);
         if (this === storage && targetKey === STORAGE_KEY) {
           clearRememberedRaw();
+          core.invalidateConfirmedTaskPointsReset?.();
           queueVaultSnapshot(candidateRaw, 'verified-state-write');
           if (authorizedRecoveryWrite() && readIncident()) clearIncident('authorized_recovery_write');
         }
@@ -591,6 +582,10 @@
           const error = new Error('TaskPoints is in fail-closed storage protection; the authoritative save cannot be removed until a verified reload or recovery.');
           error.code = 'TASKPOINTS_STORAGE_FAIL_CLOSED';
           throw error;
+        }
+        if (core.isTaskPointsResetRemovalAuthorized?.()) {
+          cancelPendingAuthoritativeRemoval();
+          try { return priorRemove.call(this, key); } finally { clearRememberedRaw(); }
         }
         return deferAuthoritativeRemoval(targetKey, () => priorRemove.call(this, key));
       };
