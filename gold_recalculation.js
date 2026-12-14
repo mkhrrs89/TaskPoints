@@ -235,6 +235,29 @@
     });
     return {unique,duplicates};
   }
+  // Incident reversals repair an award that should never have entered the
+  // economy. Replay must omit BOTH rows, not inject a prelaunch bonus and
+  // subtract it only on the later correction day. Keep the audit rows intact.
+  function incidentReversedChampionRows(s) {
+    const ids=new Map(s.goldLedger.map(row=>[str(row.id),row]));
+    const excluded=new Set(s.goldEconomy?.ignoredChampionKeys||[]);
+    const omit=new Set();
+    for(const row of s.goldLedger){
+      if(row?.meta?.reason!=='gold_incident_historical_champion_reversal')continue;
+      const original=ids.get(str(row.meta.reversalOf));
+      if(!original||original.type!=='champion_bonus'||row.type!=='manual_adjustment'
+        ||row.id!=='gold:incident-champion-reversal:'+original.id
+        ||row.playerId!==original.playerId||row.seasonId!==original.seasonId
+        ||!excluded.has(str(original.seasonId))||dateKey(original)>=s.goldEconomy.launchDateKey
+        ||!dayOK(dateKey(original))||row.meta.originalDateKey!==dateKey(original)
+        ||tenth(original.amount)<=0||tenth(row.amount)!==-tenth(original.amount)
+        ||omit.has(original.id)||omit.has(row.id))
+        throw Error('A historical champion reversal is ambiguous. Review the ledger before replay.');
+      omit.add(original.id);omit.add(row.id);
+    }
+    return omit;
+  }
+
   function plan(s,options={}) {
     const until=throughDay(options.now||new Date()),launch=str(s?.goldEconomy?.launchDateKey);
     const inspected=checkLedger(s);
@@ -268,10 +291,11 @@
     matches=deduplicated.unique;
     matches.sort((x,y)=>x.when.localeCompare(y.when)||x.stamp.localeCompare(y.stamp)||x.key.localeCompare(y.key));
     const validIds=new Set(matches.map(m=>m.gameId).filter(Boolean));
+    const reversedChampionRows=incidentReversedChampionRows(s);
     const events=[],frozen=[],missing=[];
     let external=0;
     s.goldLedger.forEach((e,i)=>{
-      if(e.type==='opening_balance'||e.type===TYPE
+      if(reversedChampionRows.has(e.id)||e.type==='opening_balance'||e.type===TYPE
         ||(e.type==='matchup_adjustment'&&e?.meta?.reason==='retroactive_score_edit'))return;
       const when=dateKey(e);
       if(!dayOK(when))throw Error('Gold transaction has an invalid date.');
@@ -441,7 +465,7 @@
       finally{previewBtn.disabled=false;}
     });
   }
-  const api={plan,preview,commit,commitWithRecovery,readLatest:read,throughDay};
+  const api={plan,preview,commit,commitWithRecovery,readLatest:read,throughDay,incidentReversedChampionRows};
   global.TaskPointsGoldRecalculation=api;
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   if(global.document?.readyState==='loading')
