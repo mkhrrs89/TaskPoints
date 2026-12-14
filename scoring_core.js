@@ -7578,8 +7578,10 @@ return { state: merged, storageKey };
       throw new Error('Gold recovery snapshot could not be decoded safely.');
     return { record, state };
   }
-  async function createVerifiedGoldRepairBackup(expectedRaw) {
+  async function createVerifiedGoldRepairBackup(expectedRaw, purpose = 'gold-recalculation') {
     verifiedGoldRepairBackup = null;
+    if (!['gold-recalculation','gold-incident-repair'].includes(purpose))
+      throw new Error('Invalid Gold recovery backup purpose.');
     if (typeof expectedRaw !== 'string' || !expectedRaw || localStorage.getItem(STORAGE_KEY) !== expectedRaw)
       throw new Error('Saved data changed. Run a fresh Gold preview.');
     if (readPendingHabitDeltas().length || readPendingPlayerEdits().length ||
@@ -7603,20 +7605,91 @@ return { state: merged, storageKey };
       if (!verified || verified.record.raw !== expectedRaw || localStorage.getItem(STORAGE_KEY) !== expectedRaw)
         throw new Error('Gold recovery snapshot changed before verification. No correction saved.');
       const token = Object.freeze({});
-      verifiedGoldRepairBackup = { token, raw: expectedRaw };
+      verifiedGoldRepairBackup = { token, raw: expectedRaw, purpose };
       return token;
     } finally { db?.close(); }
   }
-  function consumeVerifiedGoldRepairBackup(token, storageKey, options) {
+  function consumeVerifiedGoldRepairBackup(token, storageKey, options, purpose = 'gold-recalculation') {
     const verified = verifiedGoldRepairBackup;
     verifiedGoldRepairBackup = null;
-    return Boolean(verified && verified.token === token && storageKey === STORAGE_KEY &&
-      options.source === 'gold-recalculation' && options.savePath === 'gold-recalculation' &&
+    return Boolean(verified && verified.token === token && verified.purpose === purpose && storageKey === STORAGE_KEY &&
+      options.source === purpose && options.savePath === purpose &&
       localStorage.getItem(storageKey) === verified.raw && !readPendingHabitDeltas().length &&
       !readPendingPlayerEdits().length &&
       !(Number(global.TaskPointsCore?.getPendingShadowDualWriteCount?.()) || 0) &&
       !(Number(global.TaskPointsCore?.getPendingPhase4WriteCount?.()) || 0));
   }
+  // Incident repair is not a normal save: its purpose is to correct the
+  // launch metadata which normal sticky protection deliberately preserves.
+  // Do not use allowGoldLedgerReset or quota trimming. Only the exact,
+  // approved candidate built from the current raw state is eligible.
+  function goldIncidentValuesEqual(a,b) {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every(key =>
+      Object.prototype.hasOwnProperty.call(b,key) && goldIncidentValuesEqual(a[key],b[key]));
+  }
+
+  function assertGoldIncidentRepairReady(expectedRaw) {
+    if (!expectedRaw || localStorage.getItem(STORAGE_KEY) !== expectedRaw)
+      throw new Error('Saved data changed. Run a fresh incident preview.');
+    const core = global.TaskPointsCore;
+    if (core?.isTaskPointsStorageRecoveryRequired?.() === true
+      || localStorage.getItem('taskpoints_storage_guard_incident_v1'))
+      throw new Error('Resolve the storage incident before applying Gold corrections.');
+    if ((localStorage.getItem('taskpoints_phase4_storage_mode_v1') || 'off') !== 'off')
+      throw new Error('IndexedDB Primary must remain Off for this repair.');
+    const holdRaw = localStorage.getItem('taskpoints_emergency_recovery_hold_v1');
+    if (holdRaw) {
+      const hold = JSON.parse(holdRaw);
+      if (!hold || typeof hold !== 'object' || (hold.active === true && hold.restored !== true))
+        throw new Error('Emergency recovery must finish before Gold repair.');
+    }
+    if (localStorage.getItem('taskpoints_recovery_attempt_lock_v1')
+      || ['taskpoints_pending_task_mutations_v1','taskpoints_pending_flex_completions_v1',
+          'taskpoints_pending_flex_order_v1','taskpoints_phase5b_pending_changes_v1'].some(key => localStorage.getItem(key))
+      || readPendingHabitDeltas().length || readPendingPlayerEdits().length
+      || (Number(core?.getPendingShadowDualWriteCount?.()) || 0) > 0
+      || (Number(core?.getPendingPhase4WriteCount?.()) || 0) > 0)
+      throw new Error('Pending changes or recovery are present. Finish saving before Gold repair.');
+  }
+
+  function commitGoldIncidentRepair(expectedRaw, evidence, approvedPreview, backupToken) {
+    assertGoldIncidentRepairReady(expectedRaw);
+    const planner = global.TaskPointsGoldIncidentRepairPreview;
+    if (typeof planner?.buildCandidate !== 'function' || !backupToken)
+      throw new Error('Incident planner and verified recovery snapshot are required.');
+    const previous = parseTaskPointsStorageJson(expectedRaw,null);
+    if (!previous || !validateSnapshotShape(previous).ok) throw new Error('Invalid current save.');
+    const result = planner.buildCandidate(previous,evidence,approvedPreview,new Date().toISOString());
+    const candidate = result.candidate;
+    if (!validateSnapshotShape(candidate).ok || !Array.isArray(previous.goldLedger)
+      || !Array.isArray(candidate.goldLedger) || candidate.goldLedger.length !== previous.goldLedger.length + result.adjustments.length)
+      throw new Error('Invalid incident repair candidate.');
+    const withoutGold = value => {
+      const {goldEconomy,goldLedger,...other} = value;
+      return other;
+    };
+    if (!goldIncidentValuesEqual(withoutGold(previous),withoutGold(candidate))
+      || !previous.goldLedger.every((row,index) => goldIncidentValuesEqual(row,candidate.goldLedger[index])))
+      throw new Error('Repair attempted to change existing records. No changes saved.');
+    const raw = buildOptimizedTaskPointsStorageRaw(candidate).chosenRaw;
+    if (!raw || !goldIncidentValuesEqual(candidate,parseTaskPointsStorageJson(raw,null)))
+      throw new Error('Incident repair encoding failed verification. No changes saved.');
+    // Check again immediately before consuming the single-use recovery token.
+    assertGoldIncidentRepairReady(expectedRaw);
+    if (!consumeVerifiedGoldRepairBackup(backupToken,STORAGE_KEY,
+      {source:'gold-incident-repair',savePath:'gold-incident-repair'},'gold-incident-repair'))
+      throw new Error('Verified incident recovery snapshot is stale or unavailable. No changes saved.');
+    cancelPendingInteractiveRecompress(STORAGE_KEY);
+    if (localStorage.getItem(STORAGE_KEY) !== expectedRaw) throw new Error('Saved data changed. Run a fresh preview.');
+    safeReplaceTaskPointsStorage(STORAGE_KEY,raw);
+    if (localStorage.getItem(STORAGE_KEY) !== raw)
+      throw new Error('Incident repair readback differs. Inspect recovery and ledger before retrying.');
+    return {state:parseTaskPointsStorageJson(raw,null),adjustments:result.adjustments,verified:true};
+  }
+
   async function readVerifiedGoldRepairBackup() {
     const db = await openGoldRepairBackupDb(false);
     if (!db) return null;
@@ -11250,6 +11323,7 @@ return Number(cappedScore.toFixed(1));
     applyPendingPlayerEdits,
     saveValidatedSnapshot,
     createVerifiedGoldRepairBackup,
+    commitGoldIncidentRepair,
     readVerifiedGoldRepairBackup,
     mergeAndSaveState,
     saveAppState,
