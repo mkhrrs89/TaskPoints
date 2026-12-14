@@ -4250,7 +4250,7 @@ function getCanonicalRankingMap(){
     ? { ...snapshot, [historyApi.ALL_MATCHUPS_KEY]: completeMatchups }
     : snapshot;
   const canonical = TaskPointsCore.computeCanonicalRankings(rankingState, { preindexed: true });
-  let gold = goldBuilder?.(goldSource, rankingState, { todayKey: date });
+  let gold = TaskPointsCore.buildGoldBalanceIndex?.(snapshot) || goldBuilder?.(goldSource, rankingState, { todayKey: date });
   if (!(gold instanceof Map)) {
     // The addon loads asynchronously; use a one-pass provisional Gold index
     // until the full historical/championship calculation is available.
