@@ -274,7 +274,7 @@
 
 <section class="rankings-shell mb-6">
   <h2 class="text-2xl font-extrabold tracking-wide">POWER RANKINGS</h2>
-  <p class="text-xs opacity-70 mt-1">75% Win% · 25% Total Gold (normalized to the Gold leader)</p>
+  <p class="text-xs opacity-70 mt-1">75% Win% · 25% Total Gold (current wallet, normalized to the Gold leader)</p>
 
   <div class="rankingsScopeTabs mb-4 mt-3" role="tablist" aria-label="Rankings scope">
     <button type="button" class="rankingsScopeTab" data-rankings-scope="season4">Season 4</button>
@@ -491,13 +491,13 @@ function isRankingMatchupCounted(matchup) {
   return key < today;
 }
 
-function computeRankingExtrasForPlayer(player, row, state) {
+function computeRankingExtrasForPlayer(player, row, state, walletIndex = null) {
   const playerId = String(row?.playerId || player?.id || "").trim();
   if (!playerId) {
     return { gold: 0, mov: null, baseDelta: null };
   }
 
-  const scopedState = getRankingsMetricState(state);
+  const scopedState = walletIndex instanceof Map ? state : getRankingsMetricState(state);
   const matchups = Array.isArray(scopedState?.matchups) ? scopedState.matchups : [];
 
   let games = 0;
@@ -540,7 +540,7 @@ function computeRankingExtrasForPlayer(player, row, state) {
     : ppd - baseline;
 
   return {
-    gold: Math.round((gold + Number.EPSILON) * 10) / 10,
+    gold: walletIndex instanceof Map ? (walletIndex.get(playerId) || 0) : Math.round((gold + Number.EPSILON) * 10) / 10,
     mov,
     baseDelta
   };
@@ -557,18 +557,21 @@ function rankingStatsHtml(player, row, state, precomputedExtras = null) {
 }
 
 // This page's Power Rankings combine historical wins (75%) with TOTAL
-// displayed Gold (25%). The Gold metric already includes historical carryover
-// and tournament champion bonuses through the existing Gold wrapper.
+// current wallet Gold (25%). Legacy pre-ledger history remains available
+// through the existing historical helper, not as a floor on current wallets.
 // Normalize Gold by the highest active entrant total so both parts span 0..1.
 function computePowerRankedRows(scopedState, playerById = new Map()) {
   const canonical = window.TaskPointsCore?.computeCanonicalRankings
     ? TaskPointsCore.computeCanonicalRankings(scopedState, { preindexed: true })
     : [];
+  const walletIndex = window.TaskPointsCore?.buildGoldBalanceIndex?.(scopedState);
   const withGold = canonical.map((row, canonicalIndex) => {
     const player = playerById.get(row.playerId)
       || { id: row.playerId, name: row.name || row.playerId };
     // Also used on the card: no duplicate Gold computations for sorting.
-    const extras = computeRankingExtrasForPlayer(player, row, scopedState);
+    const extras = computeRankingExtrasForPlayer(player, row, scopedState, walletIndex);
+    // Final authority even if a display addon loaded in a different order.
+    if (walletIndex instanceof Map) extras.gold = walletIndex.get(row.playerId) || 0;
     const displayedGold = Number(extras.gold);
     return {
       ...row,
@@ -643,6 +646,15 @@ function computePowerRankedRows(scopedState, playerById = new Map()) {
         })
       };
 
+      // Compare actual prior wallet activity, not today's wallet against old wins.
+      // Use the transaction posting date where available; older rows have only a game date.
+      if (Array.isArray(state?.goldLedger)) {
+        yesterdayState.goldLedger = state.goldLedger.filter(row => {
+          const posted = row?.createdAtISO ? toDateKey(row.createdAtISO) : 'invalid';
+          const key = posted !== 'invalid' ? posted : String(row?.dateKey || '').slice(0, 10);
+          return key && key < yesterdayKey;
+        });
+      }
       // Rank movement compares the SAME formula with the prior day's data.
       // Trim the historical cache as well so today's added Gold isn't used.
       const completeKey = '__taskPointsAllRankingMatchups';
