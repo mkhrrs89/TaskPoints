@@ -79,6 +79,7 @@ function createFakeIndexedDb() {
       return req;
     },
     read(name, id) { return structuredClone(databases.get(name)?.stores.get('snapshots')?.get(id)); },
+    remove(name, id) { return databases.get(name)?.stores.get('snapshots')?.delete(id); },
     openCalls: () => openCalls
   };
 }
@@ -350,4 +351,19 @@ test('loss of an individual historical collection is rejected even when overall 
   assert.equal(harness.indexedDB.read(DB_NAME, 'home_native_latest').state.tasks.length, 59);
   assert.equal(harness.core.getPhase5CVerifiedSecondaryStatus().lastRejectedLoss, null);
   assert.equal(harness.core.getPhase5CVerifiedSecondaryStatus().mirrorsCurrentSave, true);
+});
+
+test('native-only surviving backup protects against partial loss when latest is missing', async () => {
+  const harness = install();
+  const healthy = establishedState('native-only');
+  harness.localStorage.setItem(STORAGE_KEY, JSON.stringify(healthy));
+  await harness.core.flushPhase5CVerifiedSecondaryWrites();
+  const native = harness.indexedDB.read(DB_NAME, 'home_native_latest');
+  assert.ok(native);
+  harness.indexedDB.remove(DB_NAME, 'latest');
+  harness.localStorage.setItem(STORAGE_KEY, JSON.stringify({...healthy, matchups: [], gameHistory: []}));
+  await harness.core.flushPhase5CVerifiedSecondaryWrites();
+  assert.equal(harness.indexedDB.read(DB_NAME, 'latest'), undefined);
+  assert.deepEqual(harness.indexedDB.read(DB_NAME, 'home_native_latest'), native);
+  assert.match(harness.core.getPhase5CVerifiedSecondaryStatus().lastError, /^secondary_suspicious_record_loss:/);
 });
