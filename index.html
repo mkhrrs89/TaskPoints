@@ -5507,13 +5507,14 @@ function resetAll(){
 
   try{
     window.TaskPointsCore?.flushPendingSaves?.();
-    // Clear local storage for TaskPoints
-    localStorage.removeItem(STORAGE_KEY);
+    // Explicitly confirmed Reset All; never infer intent from a missing key.
+    if (window.TaskPointsCore?.confirmedResetAllStorage?.() !== true) throw new Error('Confirmed reset API unavailable');
     localStorage.removeItem(PROJECTS_STORAGE_KEY);
     storageCache.raw = null;
     storageCache.parsed = null;
   }catch(e){
     console.error('Failed to clear TaskPoints storage', e);
+    return;
   }
 
   // Reset in-memory state so the UI updates immediately
