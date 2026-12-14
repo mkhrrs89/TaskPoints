@@ -95,3 +95,115 @@ test('successful initialization removes an earlier slow-startup notice', async (
   assert.equal(h.reveals(), 1);
   assert.equal(h.nodes.has('tp-boot-recovery-notice'), false);
 });
+
+
+test('storage recovery error leaves Home hidden and explains the protection', async () => {
+  const h = setup();
+  const coordinator = h.window.__tpMobileBootCoordinator;
+  const error = new Error('missing established primary');
+  error.code = 'TASKPOINTS_STORAGE_RECOVERY_REQUIRED';
+  coordinator.installRuntimeStarter(() => Promise.reject(error));
+  coordinator.requestReveal({ skipped: true });
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+  const notice = h.nodes.get('tp-boot-recovery-notice');
+  assert.equal(notice.children[0].textContent, 'Storage protection activated');
+  assert.equal(notice.children[2].href, '/emergency_recovery.html');
+  assert.equal(h.reveals(), 0);
+});
+
+const loaderHtml = new Function(moduleSource + String.fromCharCode(10) + 'return RUNTIME_LOADER_SCRIPT;')();
+const preflightSource = loaderHtml.slice(loaderHtml.indexOf('  function probeIndependentBackup('),
+  loaderHtml.indexOf('  const starter = async'));
+const vaultName = 'taskpoints_safety_vault_v1';
+const secondaryName = 'taskpoints_verified_secondary_v1';
+const primaryKey = 'taskpoints_v1';
+const lifecycleKey = 'taskpoints_primary_lifecycle_v1';
+const incidentKey = 'taskpoints_storage_guard_incident_v1';
+function backupProbeHarness(initial = {}, databases = {}, options = {}) {
+  const rows = new Map(Object.entries(initial));
+  const opens = [], modes = [], aborted = [], writes = [];
+  const window = {
+    localStorage: {
+      getItem(key) { return rows.get(key) ?? null; },
+      setItem(key, value) {
+        if (options.failWrites) throw new Error('quota');
+        writes.push(key); rows.set(key, String(value));
+      }
+    },
+    indexedDB: {
+      open(name) {
+        opens.push(name);
+        const request = {};
+        queueMicrotask(() => {
+          if (!databases[name]) {
+            request.transaction = { abort() { aborted.push(name); } };
+            request.onupgradeneeded();
+            return;
+          }
+          request.result = {
+            objectStoreNames: { contains: key => key === 'snapshots' },
+            transaction(_name, mode) {
+              modes.push(mode);
+              return { objectStore() { return { get(id) {
+                const read = {};
+                queueMicrotask(() => {
+                  read.result = databases[name][id];
+                  if (options.restoreDuringRead) rows.set(primaryKey, 'restored');
+                  read.onsuccess();
+                });
+                return read;
+              }}; }};
+            },
+            close() {}
+          };
+          request.onsuccess();
+        });
+        return request;
+      }
+    }
+  };
+  const run = new Function('window', 'setTimeout', 'clearTimeout',
+    preflightSource + '\nreturn preflightIndependentRecovery;')(window, () => 1, () => {});
+  return { run, rows, window, opens, modes, aborted, writes };
+}
+
+test('healthy startup and confirmed reset do not open backup databases', async () => {
+  const existing = { [vaultName]: { latest: { counts: { majorTotal: 34000 } } } };
+  for (const initial of [{ [primaryKey]: 'saved', [lifecycleKey]: 'present' }, { [lifecycleKey]: 'confirmed_reset' }]) {
+    const h = backupProbeHarness(initial, existing);
+    assert.equal(await h.run(), false);
+    assert.deepEqual(h.opens, []);
+  }
+});
+
+test('fresh install probe aborts database creation and does not write local evidence', async () => {
+  const h = backupProbeHarness();
+  assert.equal(await h.run(), false);
+  assert.deepEqual(h.aborted, [vaultName, secondaryName]);
+  assert.deepEqual(h.writes, []);
+});
+
+test('surviving vault and native secondary records independently block missing-primary startup', async () => {
+  const healthy = { counts: { majorTotal: 34000 } };
+  for (const databases of [
+    { [vaultName]: { latest: { counts: { majorTotal: 0 } }, prev1: healthy } },
+    { [secondaryName]: { home_native_latest: healthy } }
+  ]) {
+    const h = backupProbeHarness({}, databases);
+    assert.equal(await h.run(), true);
+    assert.ok(h.modes.every(mode => mode === 'readonly'));
+    assert.equal(JSON.parse(h.rows.get(incidentKey)).previousCounts.majorTotal, 34000);
+    assert.equal(h.rows.get('taskpoints_phase4_storage_mode_v1'), 'off');
+    assert.equal(h.rows.has(primaryKey), false);
+  }
+});
+
+test('independent probe avoids stale latch if another page restores primary; retains evidence if metadata write fails', async () => {
+  const existing = { [vaultName]: { latest: { counts: { majorTotal: 34000 } } } };
+  const restored = backupProbeHarness({}, existing, { restoreDuringRead: true });
+  assert.equal(await restored.run(), false);
+  assert.deepEqual(restored.writes, []);
+  const quota = backupProbeHarness({}, existing, { failWrites: true });
+  assert.equal(await quota.run(), true);
+  assert.equal(quota.window.__taskPointsIndependentRecoveryEvidence.counts.majorTotal, 34000);
+});
