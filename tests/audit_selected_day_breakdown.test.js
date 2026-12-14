@@ -131,7 +131,7 @@ test('season and general history checks share a fresh lazy sentinel result per a
   assert.ok(start>=0&&end>start);
   let runs=0, measured=0;
   const make=new Function('state','window','AUDIT_PAGE_ADAPTERS','runWeightVo2HistorySavePathAudit',
-    source.slice(start,end)+'\\nreturn getHistoryPreservationAudit;');
+    source.slice(start,end)+'\nreturn getHistoryPreservationAudit;');
   const window = {TaskPointsPerf:{span(name){assert.equal(name,'audit.historyPreservation');return ()=>measured++;}}};
   const check = state => {runs++;return {status:state.notes?'PASS':'FAIL',details:[]};};
   const first=make({notes:'present'},window,Array(9),check);
