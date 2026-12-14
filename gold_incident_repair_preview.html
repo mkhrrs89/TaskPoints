@@ -17,7 +17,7 @@ table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,t
 <body><main>
 <a href="gold_ledger.html">← Gold Ledger</a>
 <h1>Gold Incident Repair Preview</h1>
-<p class="muted">Compare the current device's saved Gold data with a verified incident evidence file. This page never saves or repairs anything.</p>
+<p class="muted">Compare the current device's saved Gold data with a verified incident evidence file. Previewing is read-only. A repair requires a separate confirmation and verified recovery snapshot.</p>
 <section class="card">
 <h2>1. Select the incident evidence</h2>
 <p>Use the Gold incident evidence JSON prepared from the before-and-after exports. Your original backups remain separate.</p>
@@ -34,16 +34,21 @@ table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,t
 <div class="scroll"><table><thead><tr><th>Player</th><th>Current</th><th>Correction</th><th>Proposed</th></tr></thead><tbody id="corrections"></tbody></table></div>
 <p id="net"></p>
 <p class="warn">This is a direct correction preview, not a historical replay. Any downstream effects on theft or other earnings still require separate review. Do not run Gold Recalculation while launch metadata remains incorrect.</p>
-<p class="good">Nothing has changed in your saved data. No apply action is available on this page.</p>
+<p id="reviewNotice" class="good">Nothing has changed in your saved data. Review the proposed changes before applying.</p>
+<p class="muted">Before applying, export a fresh full backup, close every other TaskPoints tab/window, and keep IndexedDB Primary Off. Do not open another TaskPoints page during repair.</p>
+<button id="apply" type="button" disabled>Confirm &amp; Apply Gold Repair</button>
+<p id="applyStatus" role="status" aria-live="polite" class="muted"></p>
 </section>
 </main>
 <script src="storage_health_codec.js"></script>
 <script src="gold_incident_repair_preview.js"></script>
+<script src="gold_incident_repair_apply.js?v=20261214-exclusive-1"></script>
 <script>
 (function(){
   'use strict';
   const $=id=>document.getElementById(id);
   const money=n=>Number(n).toFixed(1);
+  let approved=null, applying=false;
   const row=(target,values)=>{
     const tr=document.createElement('tr');
     values.forEach(value=>{const td=document.createElement('td');td.textContent=String(value);tr.appendChild(td);});
@@ -52,13 +57,19 @@ table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,t
   const stamp=v=>new Date(v).toLocaleString();
   const rate=v=>v==null?'Missing':String(v)+'%';
   const status=(message,error=false)=>{$('status').textContent=message;$('status').className=error?'bad':'muted';};
+  const applyStatus=(message,error=false)=>{$('applyStatus').textContent=message;$('applyStatus').className=error?'bad':'muted';};
+  function invalidateApproval(){
+    approved=null;$('apply').disabled=true;applyStatus('');
+    $('reviewNotice').textContent='Nothing has changed in your saved data. Review the proposed changes before applying.';
+  }
   $('evidence').addEventListener('change',()=>{
+    invalidateApproval();
     $('preview').disabled=!$('evidence').files?.length;
     $('results').classList.add('hidden');
     status('Evidence selected. Preview when ready.');
   });
   $('preview').addEventListener('click',async()=>{
-    $('results').classList.add('hidden');$('preview').disabled=true;
+    invalidateApproval();$('results').classList.add('hidden');$('preview').disabled=true;
     try{
       const file=$('evidence').files?.[0];
       if(!file||file.size>20*1024*1024)throw Error('Select an incident evidence JSON under 20 MB.');
@@ -78,9 +89,38 @@ table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,t
       if(!p.corrections.length)row($('corrections'),['No direct corrections needed','—','—','—']);
       $('net').textContent='Proposed direct Gold change: '+money(p.directGoldDelta)+'.';
       $('results').classList.remove('hidden');
+      approved={raw,evidence,preview:p};
+      $('apply').disabled=!(p.metadataChanged||p.corrections.length);
+      if(typeof navigator.locks?.request!=='function'){
+        $('apply').disabled=true;
+        applyStatus('Exclusive page access is unavailable in this browser. No repair can be applied here.',true);
+      }else if(!p.metadataChanged&&!p.corrections.length){
+        applyStatus('No incident correction is needed.');
+      }
       status('Read-only preview complete. Original ledger rows verified.');
     }catch(error){status(error?.message||String(error),true);}
     finally{$('preview').disabled=!$('evidence').files?.length;}
+  });
+  $('apply').addEventListener('click',async()=>{
+    if(applying||!approved||$('apply').disabled)return;
+    const selected=approved,p=selected.preview;
+    if(!window.confirm('Apply the previewed Gold repair?\nLaunch: '+stamp(p.launchBefore)+' → '+stamp(p.launchAfter)
+      +'\nDirect Gold change: '+money(p.directGoldDelta)+' across '+p.corrections.length+' correction(s).'
+      +'\nAll existing transactions and non-Gold records will be retained.'
+      +'\nConfirm that you have exported a fresh full backup and closed every other TaskPoints page.'))return;
+    applying=true;$('apply').disabled=true;$('preview').disabled=true;$('evidence').disabled=true;
+    try{
+      const response=await window.TaskPointsGoldIncidentApply.apply(selected,message=>applyStatus(message));
+      approved=null;
+      $('reviewNotice').textContent='Verified Gold incident repair saved. All original records retained.';
+      applyStatus(response.lockWarning||'Repair verified. Return to Gold Ledger to review the corrected launch and balances.',Boolean(response.lockWarning));
+      status('Gold incident repair complete. Do not run historical recalculation yet.');
+    }catch(error){
+      approved=null;
+      const reload=window.TaskPointsGoldIncidentApply.requiresReload();
+      applyStatus((error?.message||String(error))+(reload?' Reopen this preview page before retrying.':' Run a fresh preview before retrying.'),true);
+      if(!reload){$('preview').disabled=!$('evidence').files?.length;$('evidence').disabled=false;}
+    }finally{applying=false;}
   });
 })();
 </script>
