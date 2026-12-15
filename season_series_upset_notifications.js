@@ -19,6 +19,38 @@
   let homePreloadedReads = 0;
   let persistedStateReads = 0;
   let quietQueueGeneration = 0;
+  let lastCleanCheck = null;
+  let unchangedChecksSkipped = 0;
+  let reusedPopulateReads = 0;
+  let ordinaryQuietDeferrals = 0;
+  // Exact bytes, not a hash or revision alone. Only reuse an unchanged
+  // automatic check on this page in localStorage-primary mode.
+  const CHECK_INPUT_KEYS = [
+    'taskpoints_state_revision_v1', 'taskpoints_pending_habit_deltas_v1',
+    'taskpoints_pending_player_edits_v1', 'taskpoints_pending_flex_completions_v1',
+    'taskpoints_pending_flex_order_v1', 'taskpoints_pending_task_mutations_v1',
+    'taskpoints_phase4_storage_mode_v1', 'taskpoints_primary_lifecycle_v1',
+    'taskpoints_emergency_recovery_hold_v1'
+  ];
+
+  function readCheckInputs(core) {
+    try {
+      const storage = global.localStorage;
+      if (storage.getItem('taskpoints_phase4_storage_mode_v1') !== 'off') return null;
+      const raw = storage.getItem(core.STORAGE_KEY || 'taskpoints_v1');
+      if (!raw) return null;
+      const values = CHECK_INPUT_KEYS.map(key => storage.getItem(key));
+      const now = new Date();
+      return { raw, values, day: dateKey(now), revealDay: revealDayKey(now),
+        reader: core.loadAppState };
+    } catch (_) { return null; }
+  }
+
+  function sameCheckInputs(a, b) {
+    return !!a && !!b && a.raw === b.raw && a.day === b.day
+      && a.revealDay === b.revealDay && a.reader === b.reader
+      && a.values.every((value, index) => value === b.values[index]);
+  }
 
   function dateKey(value) {
     if (value == null || value === '') return '';
@@ -267,6 +299,9 @@
     );
 
     collectSeries(state).forEach(({ seasonId, seriesId, series }) => {
+      // A processed event is already final under the existing delivery rules.
+      // Avoid rebuilding names, sorting clinch games and formatting its text.
+      if (processed[`${EVENT_PREFIX}:${seasonId}:${seriesId}`]) return;
       const notification = notificationForSeries(state, seasonId, seriesId, series, nowISO);
       if (!notification || !eligible(notification.message.eventDateKey)) return;
       if (processed[notification.eventId]) return;
@@ -418,17 +453,37 @@
     return true;
   }
 
-  function reconcileStored(options = {}) {
+  function ordinaryReconcileReadyAtExecution() {
+    if (isHomePage() || isLogPage()) return true;
+    const core = global.TaskPointsCore;
+    if (typeof core?.isStorageMaintenanceQuiet !== 'function') return true;
+    return core.isStorageMaintenanceQuiet();
+  }
+
+  function reconcileStored(options = {}, automatic = false, verifiedPopulateState = null) {
     const core = global.TaskPointsCore;
     if (!core?.loadAppState || !core?.mergeAndSaveState || reconciliationRunning) return null;
     if (deferLogReconcileAtExecution() || deferHomeReconcileAtExecution()) return null;
+    if (automatic && !ordinaryReconcileReadyAtExecution() && !verifiedPopulateState) {
+      ordinaryQuietDeferrals += 1;
+      queueReconcileWhenQuiet('ordinary_execution', 0);
+      return null;
+    }
+    const inputs = automatic && !isHomePage() ? readCheckInputs(core) : null;
+    if (inputs && sameCheckInputs(inputs, lastCleanCheck)) {
+      unchangedChecksSkipped += 1;
+      global.TaskPointsPerf?.mark?.('upset.unchangedCheckReused');
+      return null;
+    }
     reconciliationRunning = true;
     try {
       // Reconciliation is observational unless this module actually has an inbox
       // change to persist. Derived-state sync is still computed for correctness,
       // but must never write the full TaskPoints snapshot just because we checked.
       const loadOptions = { syncDerived: !isHomePage(), persistSync: false };
-      if (isHomePage()) {
+      if (verifiedPopulateState && !isHomePage()) {
+        reusedPopulateReads += 1;
+      } else if (isHomePage()) {
         try {
           const liveState = global.TaskPointsHomeLiveState?.getState?.();
           if (liveState && typeof liveState === 'object') {
@@ -443,11 +498,17 @@
       } else {
         persistedStateReads += 1;
       }
-      const loaded = core.loadAppState(loadOptions);
+      const loaded = verifiedPopulateState && !isHomePage()
+        ? { state: verifiedPopulateState }
+        : core.loadAppState(loadOptions);
       const state = loaded?.state || loaded;
       if (!state || typeof state !== 'object') return null;
       const result = reconcileState(state, options);
-      if (!result.changed) return result;
+      if (!result.changed) {
+        if (inputs && sameCheckInputs(inputs, readCheckInputs(core))) lastCleanCheck = inputs;
+        return result;
+      }
+      lastCleanCheck = null;
 
       let saved;
       suppressRevisionQueue = true;
@@ -481,7 +542,7 @@
     if (reconciliationTimer !== null) global.clearTimeout?.(reconciliationTimer);
     reconciliationTimer = global.setTimeout?.(() => {
       reconciliationTimer = null;
-      reconcileStored();
+      reconcileStored({}, true);
     }, Math.max(0, Number(delayMs) || 0));
   }
 
@@ -544,7 +605,14 @@
     function populateWithSeasonSeriesUpsets(options = {}) {
       const originalResult = originalPopulate.call(this, options);
       const finish = (resolvedOriginalResult) => {
-        const upsetResult = reconcileStored({ now: options?.now });
+        const automatic = !options?.force && options?.now == null;
+        // Only the built-in Inbox generator explicitly vouches for its own
+        // freshly loaded unchanged state. Never reuse a changed/failed save.
+        const verified = resolvedOriginalResult?.seasonUpsetFreshRead === true
+          && resolvedOriginalResult.changed === false && resolvedOriginalResult.skipped === false
+          && resolvedOriginalResult.state && !isHomePage()
+          ? resolvedOriginalResult.state : null;
+        const upsetResult = reconcileStored({ now: options?.now }, automatic, verified);
         return mergePopulateResults(resolvedOriginalResult, upsetResult);
       };
       return originalResult && typeof originalResult.then === 'function'
@@ -578,7 +646,10 @@
     getReadHotpathStatus: () => ({
       homePreloadedReads,
       persistedStateReads,
-      quietQueueGeneration
+      quietQueueGeneration,
+      unchangedChecksSkipped,
+      reusedPopulateReads,
+      ordinaryQuietDeferrals
     })
   };
 
@@ -591,7 +662,8 @@
   });
   global.addEventListener?.('focus', () => {
     if (isLogPage()) queueReconcileWhenQuiet('focus', 0);
-    else queueReconcile(100);
+    else if (isHomePage()) queueReconcile(100);
+    else queueReconcileWhenQuiet('focus', 100);
   });
   global.addEventListener?.('taskpoints:state-revision', () => {
     if (suppressRevisionQueue) return;
@@ -610,7 +682,7 @@
       queueReconcileWhenQuiet('home_state_revision', 0);
       return;
     }
-    queueReconcile(100);
+    queueReconcileWhenQuiet('state_revision', 100);
   });
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
