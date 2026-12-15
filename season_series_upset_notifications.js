@@ -603,12 +603,14 @@
     if (originalPopulate.__taskPointsSeasonSeriesSeedUpsets) return true;
 
     function populateWithSeasonSeriesUpsets(options = {}) {
+      const automatic = !options?.force && options?.now == null;
+      const before = automatic && !isHomePage() ? readCheckInputs(global.TaskPointsCore) : null;
       const originalResult = originalPopulate.call(this, options);
       const finish = (resolvedOriginalResult) => {
-        const automatic = !options?.force && options?.now == null;
         // Only the built-in Inbox generator explicitly vouches for its own
         // freshly loaded unchanged state. Never reuse a changed/failed save.
-        const verified = resolvedOriginalResult?.seasonUpsetFreshRead === true
+        const verified = automatic && sameCheckInputs(before, readCheckInputs(global.TaskPointsCore))
+          && resolvedOriginalResult?.seasonUpsetFreshRead === true
           && resolvedOriginalResult.changed === false && resolvedOriginalResult.skipped === false
           && resolvedOriginalResult.state && !isHomePage()
           ? resolvedOriginalResult.state : null;
@@ -663,7 +665,8 @@
   global.addEventListener?.('focus', () => {
     if (isLogPage()) queueReconcileWhenQuiet('focus', 0);
     else if (isHomePage()) queueReconcile(100);
-    else queueReconcileWhenQuiet('focus', 100);
+    else if (typeof global.TaskPointsCore?.whenStorageMaintenanceQuiet === 'function') queueReconcileWhenQuiet('focus', 100);
+    else queueReconcile(100);
   });
   global.addEventListener?.('taskpoints:state-revision', () => {
     if (suppressRevisionQueue) return;
@@ -682,7 +685,8 @@
       queueReconcileWhenQuiet('home_state_revision', 0);
       return;
     }
-    queueReconcileWhenQuiet('state_revision', 100);
+    if (typeof global.TaskPointsCore?.whenStorageMaintenanceQuiet === 'function') queueReconcileWhenQuiet('state_revision', 100);
+    else queueReconcile(100);
   });
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
