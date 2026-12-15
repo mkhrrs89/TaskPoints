@@ -1228,7 +1228,9 @@ function autoPopulateTaskPointsInbox(options = {}) {
       const finalFingerprint = tpInboxReadStorageFingerprint(storageKey) || sourceFingerprint;
       tpInboxWriteScanCheckpoint({ revealDayKey, fingerprint: finalFingerprint });
     }
-    return { ...result, skipped: false, revealDayKey };
+    // This result carries the fully synchronized state just read by the built-in
+    // generator. The upset wrapper may reuse it only if the source is unchanged.
+    return { ...result, skipped: false, revealDayKey, seasonUpsetFreshRead: !result.changed };
   } catch (error) {
     console.warn('TaskPoints Inbox auto-population failed', error);
     return null;
