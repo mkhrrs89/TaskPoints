@@ -70,6 +70,11 @@ function loadHarness(initialState, options = {}) {
   let nextTimerId = 1;
   let state = initialState;
   const idleStatus = options.idleStatus || null;
+  const clock = options.clock || { value: new Date(2026, 7, 8, 6).getTime() };
+  class TestDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [clock.value])); }
+    static now() { return clock.value; }
+  }
   const storage = new Map([['taskpoints_v1', JSON.stringify(initialState)], ['taskpoints_phase4_storage_mode_v1','off']]);
 
   const emit = (type, detail = {}) => {
@@ -105,7 +110,7 @@ function loadHarness(initialState, options = {}) {
     window: null,
     globalThis: null,
     console,
-    Date,
+    Date: TestDate,
     Math,
     Number,
     String,
@@ -354,4 +359,36 @@ test('a changed source is checked again and a new upset is delivered after a no-
   assert.equal(h.loadCalls.length,2);
   assert.equal(h.mergeCalls.length,1);
   assert.equal(h.mergeCalls[0].patch.inboxMessages.length,1);
+});
+
+test('unchanged saved bytes do not suppress a newly revealable upset after the 5am rollover',()=>{
+  const clock={value:new Date(2026,7,8,4,59).getTime()};
+  const h=loadHarness(upsetState(),{exactStorage:true,clock});
+  h.emit('focus');h.runOnlyTimer();
+  assert.equal(h.mergeCalls.length,0);
+  h.emit('focus');h.runOnlyTimer();
+  assert.equal(h.loadCalls.length,1);
+  clock.value=new Date(2026,7,8,5,1).getTime();
+  h.emit('focus');h.runOnlyTimer();
+  assert.equal(h.loadCalls.length,2);
+  assert.equal(h.mergeCalls.length,1);
+});
+
+test('active recovery locks never authorize reuse of a prior automatic check',()=>{
+  const h=loadHarness(noChangeState(),{exactStorage:true});
+  h.emit('focus');h.runOnlyTimer();
+  h.storage.set('taskpoints_recovery_attempt_lock_v1','active');
+  h.emit('focus');h.runOnlyTimer();
+  assert.equal(h.loadCalls.length,2);
+  h.storage.delete('taskpoints_recovery_attempt_lock_v1');
+  h.emit('focus');h.runOnlyTimer();
+  assert.equal(h.loadCalls.length,3);
+});
+
+test('async Inbox population cannot bypass the authoritative load',async()=>{
+  const h=loadHarness(noChangeState(),{exactStorage:true,
+    populateResult:state=>Promise.resolve({changed:false,skipped:false,seasonUpsetFreshRead:true,state})});
+  await h.populate();
+  assert.equal(h.loadCalls.length,1);
+  assert.equal(h.api.getReadHotpathStatus().reusedPopulateReads,0);
 });
