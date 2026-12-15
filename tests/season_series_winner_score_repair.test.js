@@ -264,3 +264,66 @@ test('canonical Season score pair treats blank scoreA as missing and keeps fallb
   assert.equal(winner.playerBScore, null);
   assert.equal(winner.source, 'winnerId');
 });
+
+
+test('championship repair is stable across different clocks for current and historical series', () => {
+  const series = sweet16Series({
+    winsA: 0, winsB: 0,
+    gameResults: [
+      { matchupId: 'fixed', dateKey: '2026-06-09', gameNumber: 1,
+        winnerId: 'everly', loserId: 'YOU', playerAScore: 55, playerBScore: 40 }
+    ]
+  });
+  const input = stateWithSeries(series);
+  const history = {
+    ...input.currentSeason, id: 'season_2_july_2026', monthKey: '2026-07',
+    startDate: '2026-07-01', endDate: '2026-07-31',
+    series: { [series.id]: { ...series, seasonId: 'season_2_july_2026',
+      gameResults: [{...series.gameResults[0],dateKey:'2026-07-09'}] } }
+  };
+  input.seasonHistory = [history];
+  const before = JSON.stringify(input);
+  const first = core.repairSeasonChampionshipData(input, { nowISO:'2026-08-01T12:00:00.000Z' });
+  assert.equal(first.ok,true);
+  assert.equal(first.changed,true);
+  for(const season of [first.state.currentSeason,...first.state.seasonHistory]){
+    const fixed=season.series[series.id];
+    assert.equal(fixed.winsA,1);
+    assert.equal(fixed.winsB,0);
+    assert.equal(fixed.gameResults[0].winnerId,'YOU');
+  }
+  const second = core.repairSeasonChampionshipData(first.state, { nowISO:'2026-08-02T12:00:00.000Z' });
+  assert.equal(second.changed,false);
+  assert.deepEqual(second.state.currentSeason,first.state.currentSeason);
+  assert.deepEqual(second.state.seasonHistory,first.state.seasonHistory);
+  assert.equal(JSON.stringify(input),before);
+});
+
+test('already crowned champion and correctly filled downstream slots do not refresh timestamps', () => {
+  const source=sweet16Series({id:'source',roundId:'sweet_16',bestOf:1,winsNeeded:1,
+    winsA:0,winsB:0,nextSeriesId:'target',nextSlot:'A',
+    gameResults:[{matchupId:'win',dateKey:'2026-06-09',gameNumber:1,winnerId:'YOU',loserId:'everly',playerAScore:55,playerBScore:40}]});
+  const target=sweet16Series({id:'target',roundId:'quarterfinals',playerAId:'',playerAName:'',playerASeed:null,
+    playerBId:'third',playerBName:'Third',playerBSeed:8,winsA:0,winsB:0,status:'pending'});
+  const finals=sweet16Series({id:'finals',roundId:'finals',bestOf:1,winsNeeded:1,winsA:0,winsB:0,
+    gameResults:[{matchupId:'final-win',dateKey:'2026-06-29',gameNumber:1,winnerId:'YOU',loserId:'everly',playerAScore:65,playerBScore:50}]});
+  const input=stateWithSeries(source);
+  input.currentSeason.series={source,target,finals};
+  const first=core.repairSeasonChampionshipData(input,{nowISO:'2026-07-01T12:00:00.000Z'});
+  assert.equal(first.state.currentSeason.series.target.playerAId,'YOU');
+  assert.equal(first.state.currentSeason.championSummary.playerId,'YOU');
+  const second=core.repairSeasonChampionshipData(first.state,{nowISO:'2026-07-02T12:00:00.000Z'});
+  assert.equal(second.changed,false);
+  assert.deepEqual(second.state.currentSeason,first.state.currentSeason);
+});
+
+test('championship winner repair calls the single-season helper instead of repeating the whole historical repair',()=>{
+  const fs=require('node:fs'),path=require('node:path');
+  const source=fs.readFileSync(path.join(__dirname,'..','scoring_core.js'),'utf8');
+  const start=source.indexOf('function repairSeasonChampionshipData(');
+  const end=source.indexOf('function isSeasonOneJune2026Compatible(',start);
+  assert.ok(start>=0&&end>start);
+  const body=source.slice(start,end);
+  assert.match(body,/repairWinnerIdsForOneSeason\(normalizeCurrentSeason\(repaired\), options, true\)/);
+  assert.doesNotMatch(body,/repairSeasonSeriesResultWinnerIds\(/);
+});
