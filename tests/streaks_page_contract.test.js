@@ -132,6 +132,6 @@ test('mobile Streaks is placed after Inbox, preserving Today and expanded shortc
 });
 
 test('shared bundled guard loads the Streaks nav helper', () => {
-  assert.match(guard, /streaks_nav_link\.js\?v=20260815-1/);
+  assert.match(guard, /streaks_nav_link\.js\?v=20261215-10f/);
   assert.match(guard, /data-taskpoints-streaks-nav-link/);
 });
