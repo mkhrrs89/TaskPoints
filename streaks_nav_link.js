@@ -181,6 +181,20 @@
       && expandedLinks.every((shortcut) => shortcut.parentElement === secondary);
   }
 
+  // Ignore unrelated page rendering (task lists, charts, tables, etc.).
+  // Inspect both additions and removals so replacing or moving the nav or
+  // its containing mount still triggers the existing shortcut repair.
+  function mutationTouchesNavigation(mutation) {
+    const selector = '#mobileBottomNav';
+    if (mutation.target?.closest?.(selector)) return true;
+    return [mutation.addedNodes, mutation.removedNodes].some(nodes =>
+      Array.from(nodes || []).some(node =>
+        node?.nodeType === 1 &&
+        (node.matches?.(selector) || node.querySelector?.(selector))
+      )
+    );
+  }
+
   function watchForToolbar() {
     const ready = ensureLink();
     const document = global.document;
@@ -190,8 +204,8 @@
     // Keep a short-lived observer even when the toolbar was already present.
     // This preserves Streaks and the expanded shortcuts if another startup
     // step redraws the mobile nav.
-    observer = new global.MutationObserver(() => {
-      ensureLink();
+    observer = new global.MutationObserver(mutations => {
+      if (mutations.some(mutationTouchesNavigation)) ensureLink();
     });
     observer.observe(document.documentElement, { childList: true, subtree: true });
 
