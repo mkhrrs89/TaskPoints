@@ -966,11 +966,13 @@ state = syncYouMatchupsWithCompletions(state, { persist: false, pathName: 'rende
       }
 
       function missingIdsForDate(dateKeyStr, sourceState) {
-        const ids = activePlayerIds(sourceState);
+        const dayMatchups = (sourceState.matchups || []).filter(m => m && getMatchupDateKey(m) === dateKeyStr);
+        return missingActiveIdsForMatchups(activePlayerIds(sourceState), dayMatchups);
+      }
+
+      function missingActiveIdsForMatchups(ids, dayMatchups) {
         const participants = new Set();
-        (sourceState.matchups || []).forEach(m => {
-          if (!m) return;
-          if (getMatchupDateKey(m) !== dateKeyStr) return;
+        dayMatchups.forEach(m => {
           if (m.playerAId) participants.add(m.playerAId);
           if (m.playerBId) participants.add(m.playerBId);
         });
@@ -1158,7 +1160,7 @@ function formatStreakyMatchupDetails(matchup) {
   return parts.length ? ` • ${parts.join(' · ')}` : '';
 }
 
-function makeCollapsibleSection(section, heading, bodyContent) {
+function makeCollapsibleSection(section, heading, buildBodyContent) {
   const headerButton = document.createElement("button");
   headerButton.type = "button";
   headerButton.className = "matchup-collapsible-header";
@@ -1173,18 +1175,17 @@ function makeCollapsibleSection(section, heading, bodyContent) {
   const inner = document.createElement("div");
   inner.className = "matchup-collapsible-inner";
 
-  if (bodyContent instanceof Node) {
-    inner.appendChild(bodyContent);
-  } else if (Array.isArray(bodyContent)) {
-    bodyContent.forEach((node) => {
-      if (node instanceof Node) inner.appendChild(node);
-    });
-  }
-
+  // Every section starts collapsed. Build its rows only on first expansion,
+  // retaining the resulting DOM and handlers for subsequent toggles.
+  let bodyBuilt = false;
   body.appendChild(inner);
 
   headerButton.addEventListener("click", () => {
     const isOpen = headerButton.getAttribute("aria-expanded") === "true";
+    if (!isOpen && !bodyBuilt) {
+      inner.appendChild(buildBodyContent());
+      bodyBuilt = true;
+    }
     headerButton.setAttribute("aria-expanded", String(!isOpen));
     body.classList.toggle("is-open", !isOpen);
   });
@@ -1285,6 +1286,7 @@ dateKeys.forEach(key => {
   heading.className = "matchup-day";
   heading.textContent = formatLongDate(key);
 
+  const buildDayContent = () => {
   const collapsibleContent = document.createElement("div");
 
         const dayMatchups = groups.get(key).slice().sort((a,b) => {
@@ -1352,7 +1354,10 @@ dateKeys.forEach(key => {
           renderList(dayMatchups, "");
         }
 
-        const missingIds = missingIdsForDate(key, state);
+        // A matchup involving an active player is always in visibleMatchups.
+        // Thus invisible (inactive-only) games cannot affect this missing list.
+        // Explicit retro-generation still rechecks its own current source state.
+        const missingIds = missingActiveIdsForMatchups(activeIds, dayMatchups);
         if (missingIds.length) {
           const missingWrap = document.createElement("div");
           missingWrap.className = "matchup-missing text-sm";
@@ -1396,7 +1401,9 @@ dateKeys.forEach(key => {
           missingWrap.appendChild(actionWrap);
           collapsibleContent.appendChild(missingWrap);
         }
-  makeCollapsibleSection(section, heading, collapsibleContent);
+  return collapsibleContent;
+  };
+  makeCollapsibleSection(section, heading, buildDayContent);
         chronoContainer.appendChild(section);
       });
 
@@ -1428,6 +1435,7 @@ playerIds.forEach(playerId => {
   heading.className = "matchup-player";
   heading.textContent = getName(playerId);
 
+  const buildPlayerContent = () => {
   const list = document.createElement("ul");
         list.className = "space-y-1";
 
@@ -1457,7 +1465,9 @@ playerIds.forEach(playerId => {
             list.appendChild(li);
           });
 
-makeCollapsibleSection(section, heading, list);
+  return list;
+  };
+makeCollapsibleSection(section, heading, buildPlayerContent);
 playerContainer.appendChild(section);
       });
     }
