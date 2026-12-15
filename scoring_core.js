@@ -2125,7 +2125,7 @@ function officialRoundDef(roundId, seasonOrOptions = null) {
     return { ok: true, season: nextSeason, advanced: true, nextSeries: nextSeason.series[nextSeriesId] };
   }
 
-  function repairCompletedSeasonAdvancementForSeason(season, options = {}) {
+  function repairCompletedSeasonAdvancementForSeason(season, options = {}, preserveUnchangedTimestamp = false) {
     let nextSeason = normalizeSeasonState(season);
     if (!nextSeason) return { ok: false, error: 'invalid_season', season, changed: false };
     let changed = false;
@@ -2201,7 +2201,12 @@ function officialRoundDef(roundId, seasonOrOptions = null) {
         const before = JSON.stringify(nextSeason);
         const advanced = advanceSeasonSeriesWinner(nextSeason, series.id, options);
         if (advanced?.season) {
-          nextSeason = advanced.season;
+          // Revalidating an already filled slot or crowned champion must not
+          // turn a clean championship check into another full-state save.
+          const candidate = advanced.season;
+          if (preserveUnchangedTimestamp
+            && JSON.stringify({ ...candidate, updatedAtISO: nextSeason.updatedAtISO }) === before) return;
+          nextSeason = candidate;
           if (JSON.stringify(nextSeason) !== before) changed = true;
         }
       });
@@ -3162,7 +3167,7 @@ function getSeasonManualResultDateKey(series, gameNumber, season = null) {
         const playInRepair = repairPlayInAdvancementForSeason(repaired, options);
         if (playInRepair.season) repaired = playInRepair.season;
       }
-      const advancementRepair = repairCompletedSeasonAdvancementForSeason(repaired, options);
+      const advancementRepair = repairCompletedSeasonAdvancementForSeason(repaired, options, true);
       if (advancementRepair.season) repaired = advancementRepair.season;
       return normalizeSeasonState(repaired);
     };
