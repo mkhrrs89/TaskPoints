@@ -30,13 +30,17 @@
     'taskpoints_pending_player_edits_v1', 'taskpoints_pending_flex_completions_v1',
     'taskpoints_pending_flex_order_v1', 'taskpoints_pending_task_mutations_v1',
     'taskpoints_phase4_storage_mode_v1', 'taskpoints_primary_lifecycle_v1',
-    'taskpoints_emergency_recovery_hold_v1'
+    'taskpoints_emergency_recovery_hold_v1', 'taskpoints_phase5b_pending_changes_v1',
+    'taskpoints_phase5b_journal_reconciled_v1', 'taskpoints_recovery_write_lock_v1',
+    'taskpoints_recovery_attempt_lock_v1', 'taskpoints_indexeddb_requalification_v1'
   ];
 
   function readCheckInputs(core) {
     try {
       const storage = global.localStorage;
       if (storage.getItem('taskpoints_phase4_storage_mode_v1') !== 'off') return null;
+      if (storage.getItem('taskpoints_recovery_write_lock_v1')
+        || storage.getItem('taskpoints_recovery_attempt_lock_v1')) return null;
       const raw = storage.getItem(core.STORAGE_KEY || 'taskpoints_v1');
       if (!raw) return null;
       const values = CHECK_INPUT_KEYS.map(key => storage.getItem(key));
@@ -466,13 +470,14 @@
     if (deferLogReconcileAtExecution() || deferHomeReconcileAtExecution()) return null;
     if (automatic && !ordinaryReconcileReadyAtExecution() && !verifiedPopulateState) {
       ordinaryQuietDeferrals += 1;
-      queueReconcileWhenQuiet('ordinary_execution', 0);
+      queueReconcileWhenQuiet('ordinary_execution', 250);
       return null;
     }
     const inputs = automatic && !isHomePage() ? readCheckInputs(core) : null;
+    if (automatic && !inputs) lastCleanCheck = null;
     if (inputs && sameCheckInputs(inputs, lastCleanCheck)) {
       unchangedChecksSkipped += 1;
-      global.TaskPointsPerf?.mark?.('upset.unchangedCheckReused');
+      try { global.TaskPointsPerf?.mark?.('upset.unchangedCheckReused'); } catch (_) {}
       return null;
     }
     reconciliationRunning = true;
@@ -609,7 +614,8 @@
       const finish = (resolvedOriginalResult) => {
         // Only the built-in Inbox generator explicitly vouches for its own
         // freshly loaded unchanged state. Never reuse a changed/failed save.
-        const verified = automatic && sameCheckInputs(before, readCheckInputs(global.TaskPointsCore))
+        const verified = automatic && !(originalResult && typeof originalResult.then === 'function')
+          && sameCheckInputs(before, readCheckInputs(global.TaskPointsCore))
           && resolvedOriginalResult?.seasonUpsetFreshRead === true
           && resolvedOriginalResult.changed === false && resolvedOriginalResult.skipped === false
           && resolvedOriginalResult.state && !isHomePage()
