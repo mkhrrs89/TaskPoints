@@ -110,3 +110,85 @@ test('perf=0 disables tracing for the session', () => {
   assert.equal(context.TaskPointsPerf, undefined);
   assert.equal(sessionStorage.getItem('tp_perf_trace_enabled_v1'), null);
 });
+
+
+function journalCacheHarness(search = '?perf=1') {
+  const {context}=run(search);
+  const key='taskpoints_v1', journal='taskpoints_pending_task_mutations_v1';
+  const initial={tasks:[{id:'t',title:'Original',nested:{value:1}}],inboxMessages:[{id:'i'}],
+    completions:Array.from({length:1000},(_,i)=>({id:'c'+i}))};
+  const local=storage({[key]:JSON.stringify(initial)});
+  const externalSet=local.setItem.bind(local),externalRemove=local.removeItem.bind(local);
+  let reads=0;
+  const core={STORAGE_KEY:key,readTaskPointsStoredState(k=key,fallback={}){
+    reads++;try{return JSON.parse(local.getItem(k))||fallback;}catch(_){return fallback;}
+  },loadAppState(){return {state:core.readTaskPointsStoredState()};}};
+  context.localStorage=local;context.TaskPointsCore=core;
+  for(const file of ['task_mutation_journal.js','state_hot_cache.js']){
+    vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context,{filename:file});
+  }
+  const cachedReader=core.readTaskPointsStoredState;
+  context.TaskPointsPerf?.recordBundleReady();
+  return {context,core,local,key,journal,initial,externalSet,externalRemove,cachedReader,get reads(){return reads;}};
+}
+const plain=value=>JSON.parse(JSON.stringify(value));
+
+test('production journal/cache/trace order permits narrow copies with pending tasks intact',()=>{
+  const h=journalCacheHarness(),{core,context}=h;
+  assert.notEqual(core.readTaskPointsStoredState,h.cachedReader);
+  assert.equal(context.TaskPointsPerf.isTransparentStoredStateReader(core.readTaskPointsStoredState,h.cachedReader),true);
+  const record={schemaVersion:1,tasks:[{id:'t',title:'Pending',nested:{value:2}}],
+    completionUpserts:[{id:'added'}],completionDeletes:['c0']};
+  h.local.setItem(h.journal,JSON.stringify(record));
+  const full=core.readTaskPointsStoredState();
+  assert.equal(full.completions[0].id,'added');
+  const copies=[];
+  context.structuredClone=value=>{copies.push(Object.keys(value));return structuredClone(value);};
+  const projected=core.readTaskPointsStoredUiFields(['tasks','inboxMessages']);
+  assert.deepEqual(plain(projected),{tasks:plain(full.tasks),inboxMessages:plain(full.inboxMessages)});
+  assert.deepEqual(copies,[['tasks','inboxMessages']]);
+  projected.tasks[0].nested.value=99;
+  assert.equal(core.readTaskPointsStoredUiFields(['tasks']).tasks[0].nested.value,2);
+  assert.equal(h.reads,1);
+  assert.equal(core.getStateHotCacheStatus().storedFieldTracedHits,2);
+  assert.equal(h.local.getItem(h.journal),JSON.stringify(record));
+});
+
+test('traced projection revalidates external changes and preserves malformed journal bytes',()=>{
+  const h=journalCacheHarness(),{core}=h;
+  core.readTaskPointsStoredState();
+  h.externalSet(h.journal,JSON.stringify({schemaVersion:1,tasks:[{id:'t',title:'External'}]}));
+  assert.equal(core.readTaskPointsStoredUiFields(['tasks']).tasks[0].title,'External');
+  h.externalSet(h.journal,'broken-json');
+  assert.equal(core.readTaskPointsStoredUiFields(['tasks']).tasks[0].title,'Original');
+  assert.equal(h.local.getItem(h.journal),'broken-json');
+  h.externalSet(h.key,JSON.stringify({...h.initial,tasks:[{id:'new'}]}));
+  assert.equal(core.readTaskPointsStoredUiFields(['tasks']).tasks[0].id,'new');
+  h.externalRemove(h.key);
+  assert.deepEqual(plain(core.readTaskPointsStoredUiFields(['tasks'])),{});
+  assert.equal(h.reads,5);
+});
+
+test('unknown transforming wrappers remain authoritative even when traced',()=>{
+  const h=journalCacheHarness(),{core,context}=h;
+  core.readTaskPointsStoredState();
+  const prior=core.readTaskPointsStoredState;
+  let calls=0;
+  core.readTaskPointsStoredState=(...args)=>{calls++;return {...prior(...args),inboxMessages:[{id:'changed'}]};};
+  context.TaskPointsPerf.installHooks();
+  assert.equal(context.TaskPointsPerf.isTransparentStoredStateReader(core.readTaskPointsStoredState,h.cachedReader),false);
+  assert.deepEqual(plain(core.readTaskPointsStoredUiFields(['inboxMessages'])),{inboxMessages:[{id:'changed'}]});
+  assert.equal(calls,1);
+  h.externalSet(h.key,JSON.stringify({...h.initial,tasks:[{id:'fresh'}]}));
+  assert.equal(core.readTaskPointsStoredUiFields(['tasks']).tasks[0].id,'fresh');
+  assert.equal(h.reads,2);
+  assert.equal(core.getStateHotCacheStatus().storedFieldHits,0);
+});
+
+test('journal-aware projections still work without tracing',()=>{
+  const h=journalCacheHarness('');
+  h.core.readTaskPointsStoredState();
+  assert.deepEqual(plain(h.core.readTaskPointsStoredUiFields(['tasks'])),{tasks:h.initial.tasks});
+  assert.equal(h.core.getStateHotCacheStatus().storedFieldHits,1);
+  assert.equal(h.core.getStateHotCacheStatus().storedFieldTracedHits,0);
+});
