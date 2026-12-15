@@ -403,7 +403,7 @@
   'use strict';
 
   const SCRIPT_ID = 'tpStreaksNavLinkScript';
-  const SCRIPT_SRC = '/streaks_nav_link.js?v=20260815-1';
+  const SCRIPT_SRC = '/streaks_nav_link.js?v=20261215-10f';
 
   function load() {
     if (global.TaskPointsStreaksNavLink?.installed) {
