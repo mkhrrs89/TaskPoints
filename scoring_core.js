@@ -3146,8 +3146,11 @@ function getSeasonManualResultDateKey(series, gameNumber, season = null) {
       const fixed = normalizeSeasonState(season);
       if (!fixed) return null;
       let repaired = normalizeSeasonState({ ...fixed, series: cleanSeriesMap(fixed.series) });
-      const winnerIdRepair = repairSeasonSeriesResultWinnerIds({ ...normalized, currentSeason: repaired }, options);
-      if (winnerIdRepair?.state?.currentSeason) repaired = winnerIdRepair.state.currentSeason;
+      // Winner repair reads only its season argument. The former whole-state
+      // call also repaired every historical season, then discarded those
+      // results, once for every season in this outer loop.
+      const winnerIdRepair = repairWinnerIdsForOneSeason(normalizeCurrentSeason(repaired), options, true);
+      if (winnerIdRepair.season) repaired = normalizeCurrentSeason(winnerIdRepair.season);
       if (isLegacyProtectedPlayInSeason(repaired)) {
         const repairState = normalizeState({ ...normalized, currentSeason: repaired });
         const upstreamPlayInRepair = repairPlayInSeriesFromProtectedRoundOf32Slots(repaired, {
@@ -4311,42 +4314,50 @@ if (Number.isFinite(Number(simulated))) {
     };
   }
 
+  function repairWinnerIdsForOneSeason(season, options = {}, preserveUnchangedTimestamp = false) {
+    const fixed = normalizeSeasonState(season);
+    if (!fixed) return { season: fixed, changed: false, repairedCount: 0, seriesIds: [] };
+    const nextSeries = { ...(fixed.series || {}) };
+    let changed = false;
+    let repairedCount = 0;
+    const seriesIds = [];
+
+    Object.entries(nextSeries).forEach(([seriesId, series]) => {
+      if (!series || !Array.isArray(series.gameResults) || !series.gameResults.length) return;
+      let seriesChanged = false;
+      const normalizedResults = series.gameResults.map((result) => {
+        const normalizedWinner = normalizeSeasonResultWinnerForSeries(result, series);
+        if (normalizedWinner.changed) {
+          repairedCount += 1;
+          seriesChanged = true;
+        }
+        return normalizedWinner.record;
+      });
+      const recalculated = recalculateSeasonSeriesFromGameResults({ ...series, gameResults: normalizedResults }, options);
+      // A clean automatic repair must not manufacture a change solely by
+      // refreshing the series timestamp. Explicit winner repair keeps its
+      // existing timestamp behavior unless invoked by championship repair.
+      const candidate = preserveUnchangedTimestamp && !seriesChanged
+        && JSON.stringify({ ...recalculated, updatedAtISO: series.updatedAtISO }) === JSON.stringify(series)
+        ? series : recalculated;
+      if (seriesChanged || JSON.stringify(candidate) !== JSON.stringify(series)) {
+        nextSeries[seriesId] = candidate;
+        if (!seriesIds.includes(seriesId)) seriesIds.push(seriesId);
+        changed = true;
+      }
+    });
+
+    return {
+      season: changed ? normalizeSeasonState({ ...fixed, series: nextSeries, updatedAtISO: seasonNowISO(options) }) : fixed,
+      changed,
+      repairedCount,
+      seriesIds
+    };
+  }
+
   function repairSeasonSeriesResultWinnerIds(state, options = {}) {
     const normalized = normalizeState(state || {});
-    const repairSeason = (season) => {
-      const fixed = normalizeSeasonState(season);
-      if (!fixed) return { season: fixed, changed: false, repairedCount: 0, seriesIds: [] };
-      const nextSeries = { ...(fixed.series || {}) };
-      let changed = false;
-      let repairedCount = 0;
-      const seriesIds = [];
-
-      Object.entries(nextSeries).forEach(([seriesId, series]) => {
-        if (!series || !Array.isArray(series.gameResults) || !series.gameResults.length) return;
-        let seriesChanged = false;
-        const normalizedResults = series.gameResults.map((result) => {
-          const normalizedWinner = normalizeSeasonResultWinnerForSeries(result, series);
-          if (normalizedWinner.changed) {
-            repairedCount += 1;
-            seriesChanged = true;
-          }
-          return normalizedWinner.record;
-        });
-        const recalculated = recalculateSeasonSeriesFromGameResults({ ...series, gameResults: normalizedResults }, options);
-        if (seriesChanged || JSON.stringify(recalculated) !== JSON.stringify(series)) {
-          nextSeries[seriesId] = recalculated;
-          if (!seriesIds.includes(seriesId)) seriesIds.push(seriesId);
-          changed = true;
-        }
-      });
-
-      return {
-        season: changed ? normalizeSeasonState({ ...fixed, series: nextSeries, updatedAtISO: seasonNowISO(options) }) : fixed,
-        changed,
-        repairedCount,
-        seriesIds
-      };
-    };
+    const repairSeason = season => repairWinnerIdsForOneSeason(season, options);
 
     const currentRepair = repairSeason(normalized.currentSeason);
     const historyRepairs = normalizeSeasonHistory(normalized.seasonHistory).map(repairSeason);
