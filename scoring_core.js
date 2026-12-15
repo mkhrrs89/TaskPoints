@@ -8995,11 +8995,10 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
         };
       }
     }
-    const scoring = getScoringSettings(settings);
     const sleepInfo = getSleepInfo(entry);
     if (Number.isFinite(sleepInfo.score)) {
       return {
-        points: roundPoints(sleepPoints(sleepInfo.score, sleepInfo.rested, scoring)),
+        points: roundPoints(sleepPoints(sleepInfo.score, sleepInfo.rested, getScoringSettings(settings))),
         formula: 'sleep',
         inputs: sleepInfo
       };
@@ -9008,7 +9007,7 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     const workInfo = getWorkInfo(entry);
     if (Number.isFinite(workInfo.score)) {
       return {
-        points: roundPoints(workPoints(workInfo.score, workInfo.hours, scoring)),
+        points: roundPoints(workPoints(workInfo.score, workInfo.hours, getScoringSettings(settings))),
         formula: 'work',
         inputs: workInfo
       };
@@ -9017,7 +9016,7 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     const caloriesRaw = parseCaloriesFromTitle(entry.title);
     if (Number.isFinite(caloriesRaw)) {
       return {
-        points: caloriesToPoints(caloriesRaw, scoring),
+        points: caloriesToPoints(caloriesRaw, getScoringSettings(settings)),
         formula: 'calories',
         inputs: { calories: caloriesRaw }
       };
@@ -9027,7 +9026,7 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     const entryPoints = Number(entry?.points);
     if (/^calories\b/i.test(title) && Number.isFinite(entryPoints) && entryPoints > 50 && entryPoints < 10000) {
       return {
-        points: caloriesToPoints(entryPoints, scoring),
+        points: caloriesToPoints(entryPoints, getScoringSettings(settings)),
         formula: 'calories',
         inputs: { calories: entryPoints }
       };
@@ -9036,7 +9035,7 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     const moodInfo = getMoodInfo(entry);
     if (Number.isFinite(moodInfo.score)) {
       return {
-        points: roundPoints(moodPoints(moodInfo.score, scoring)),
+        points: roundPoints(moodPoints(moodInfo.score, getScoringSettings(settings))),
         formula: 'mood',
         inputs: moodInfo
       };
@@ -9085,6 +9084,12 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
   // uses one earned silver credit but never adds a completion or awards points.
   // Manual dates may precede the automatic-spend launch date.
   function getHabitFreezeStatus(habit, state, asOfDayKey = todayKey()) {
+    return computeHabitFreezeStatus(habit, state, asOfDayKey);
+  }
+
+  // A synchronous aggregation can supply its own read-only fractions index.
+  // Direct callers continue to use the current state's completion rows.
+  function computeHabitFreezeStatus(habit, state, asOfDayKey, getIndexedFractions) {
     const empty = { balance: 0, earned: 0, spent: 0, streak: 0, protectedDays: [] };
     if (!habit || habit.streakMultiplierEnabled !== true
       || !/^\d{4}-\d{2}-\d{2}$/.test(String(asOfDayKey))) return empty;
@@ -9093,12 +9098,14 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
       .filter(key => /^\d{4}-\d{2}-\d{2}$/.test(String(key))));
     const failed = new Set((Array.isArray(habit.failedKeys) ? habit.failedKeys : [])
       .filter(key => /^\d{4}-\d{2}-\d{2}$/.test(String(key))));
-    const fractions = new Map();
     const isVice = habit.category === 'vice';
-    for (const entry of (Array.isArray(state?.completions) ? state.completions : [])) {
-      if (entry?.source !== (isVice ? 'vice' : 'habit') || String(entry.habitId || '') !== String(habit.id)
-        || !entry.dayKey || fractions.has(entry.dayKey)) continue;
-      fractions.set(entry.dayKey, isVice ? 1 : getHabitCompletionFraction(entry));
+    const fractions = getIndexedFractions ? getIndexedFractions(habit) : new Map();
+    if (!getIndexedFractions) {
+      for (const entry of (Array.isArray(state?.completions) ? state.completions : [])) {
+        if (entry?.source !== (isVice ? 'vice' : 'habit') || String(entry.habitId || '') !== String(habit.id)
+          || !entry.dayKey || fractions.has(entry.dayKey)) continue;
+        fractions.set(entry.dayKey, isVice ? 1 : getHabitCompletionFraction(entry));
+      }
     }
     const lastClosed = addDaysToDateKey(asOfDayKey, -1);
     const isComplete = key => done.has(key) && !failed.has(key);
@@ -9230,13 +9237,13 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     return { ok: true, status: current, nextStatus: next };
   }
 
-  function getHabitStreakDayForKey(habit, dayKeyStr, state = null) {
+  function getHabitStreakDayForKey(habit, dayKeyStr, state = null, getIndexedFractions) {
     if (!habit || !dayKeyStr) return 0;
     if (state && habit.streakMultiplierEnabled === true
       && (dayKeyStr >= habitFreezeSpendStart(habit)
         || (Array.isArray(habit.manualStreakFreezeDays)
           && habit.manualStreakFreezeDays.some(key => key < dayKeyStr)))) {
-      return getHabitFreezeStatus(habit, state, dayKeyStr).streak;
+      return computeHabitFreezeStatus(habit, state, dayKeyStr, getIndexedFractions).streak;
     }
 
     const doneKeys = Array.isArray(habit.doneKeys) ? habit.doneKeys : [];
@@ -9255,7 +9262,7 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     return count;
   }
 
-  function getHabitStreakMultiplierPoints(entry, state) {
+  function getHabitStreakMultiplierPoints(entry, state, getIndexedFractions) {
     const habit = getHabitForCompletion(entry, state);
     if (!habit || habit.streakMultiplierEnabled !== true) return null;
 
@@ -9270,7 +9277,7 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     // This is the important part: old days stay normal.
     if (dayKeyStr < startKey) return null;
 
-    const streakDay = getHabitStreakDayForKey(habit, dayKeyStr, state);
+    const streakDay = getHabitStreakDayForKey(habit, dayKeyStr, state, getIndexedFractions);
     if (streakDay <= 1) return null;
 
     const storedPoints = Number(entry?.points);
@@ -9300,10 +9307,14 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
   }
 
   function pointsForCompletion(entry, settings) {
+    return pointsForCompletionInternal(entry, settings);
+  }
+
+  function pointsForCompletionInternal(entry, settings, getIndexedFractions) {
     const derived = deriveCompletionPoints(entry, settings);
     if (derived) return derived.points;
 
-    const streakPoints = getHabitStreakMultiplierPoints(entry, settings);
+    const streakPoints = getHabitStreakMultiplierPoints(entry, settings, getIndexedFractions);
     if (streakPoints != null) return streakPoints;
 
     return roundPoints(entry?.points);
@@ -9463,6 +9474,31 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     return 'tasks';
   }
 
+  function createAggregationFreezeFractionsReader(state) {
+    // Lazily index once, scoped strictly to this synchronous aggregation.
+    // Use state.completions (not a potentially filtered aggregate input).
+    // Preserve the first matching row per exact day key, including duplicates,
+    // and keep habit and vice histories independent.
+    let bySource;
+    const empty = new Map();
+    return habit => {
+      if (!bySource) {
+        bySource = new Map([['habit', new Map()], ['vice', new Map()]]);
+        for (const entry of (Array.isArray(state?.completions) ? state.completions : [])) {
+          const byHabit = bySource.get(entry?.source);
+          if (!byHabit || !entry.dayKey) continue;
+          const id = String(entry.habitId || '');
+          if (!byHabit.has(id)) byHabit.set(id, new Map());
+          const fractions = byHabit.get(id);
+          if (!fractions.has(entry.dayKey)) {
+            fractions.set(entry.dayKey, entry.source === 'vice' ? 1 : getHabitCompletionFraction(entry));
+          }
+        }
+      }
+      return bySource.get(habit.category === 'vice' ? 'vice' : 'habit').get(String(habit.id)) || empty;
+    };
+  }
+
   function aggregateCompletionsByDate(completions, settings){
     const dailyTotals   = {};
     const weeklyTotals  = {};
@@ -9471,6 +9507,7 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     if (!Array.isArray(completions)) return { dailyTotals, weeklyTotals, monthlyTotals };
 
     const calorieEntriesByDay = new Map();
+    const getIndexedFractions = createAggregationFreezeFractionsReader(settings);
 
     completions.forEach(c => {
       if (!c || !c.completedAtISO) return;
@@ -9482,7 +9519,7 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
       const wk = isoWeekKey(d);
       const mk = monthKey(d);
 
-      const pts = pointsForCompletion(c, settings);
+      const pts = pointsForCompletionInternal(c, settings, getIndexedFractions);
 
       dailyTotals[dk]   = addPoints(dailyTotals[dk], pts);
       weeklyTotals[wk]  = addPoints(weeklyTotals[wk], pts);
