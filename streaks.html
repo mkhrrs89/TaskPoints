@@ -693,10 +693,23 @@
         });
       });
 
-      window.addEventListener('pageshow', loadRows);
-      window.addEventListener('taskpoints:state-revision', loadRows);
+      // Resume, revision and visibility notifications can arrive together.
+      // Keep the first render synchronous, then coalesce refreshes per frame.
+      let rowsRefreshQueued = false;
+      const queueRowsRefresh = () => {
+        if (rowsRefreshQueued) return;
+        rowsRefreshQueued = true;
+        const run = () => {
+          rowsRefreshQueued = false;
+          loadRows();
+        };
+        if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(run);
+        else window.setTimeout(run, 0);
+      };
+      window.addEventListener('pageshow', queueRowsRefresh);
+      window.addEventListener('taskpoints:state-revision', queueRowsRefresh);
       document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) loadRows();
+        if (!document.hidden) queueRowsRefresh();
       });
       loadRows();
     })();
