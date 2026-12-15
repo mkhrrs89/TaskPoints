@@ -27,6 +27,7 @@
   let storedStateCloneFailures = 0;
   let storedFieldHits = 0;
   let storedFieldFallbacks = 0;
+  let storedFieldTracedHits = 0;
   const UI_FIELDS = new Set(['tasks', 'inboxMessages']);
 
   const clone = (value) => {
@@ -127,18 +128,30 @@
       const project = state => Object.fromEntries(fields
         .filter(key => Object.prototype.hasOwnProperty.call(state || {}, key))
         .map(key => [key, state[key]]));
-      if (core.readTaskPointsStoredState === cachedRead && authoritativeReadCache) {
+      const reader = core.readTaskPointsStoredState;
+      // Production installs the task journal before this cache. Its replay is
+      // already included in cachedRead's source. Perf tracing can wrap that
+      // cached reader later, but an unknown or transforming wrapper must still run.
+      let tracedReader = false;
+      try {
+        tracedReader = global.TaskPointsPerf?.isTransparentStoredStateReader?.(reader, cachedRead) === true;
+      } catch (_) {}
+      if (authoritativeReadCache) {
         const current = readTrackedInputs();
-        if (authoritativeReadCache.token === revisionToken()
-          && current?.[0] != null && sameTrackedInputs(authoritativeReadCache.inputs, current)) {
+        const valid = authoritativeReadCache.token === revisionToken()
+          && current?.[0] != null && sameTrackedInputs(authoritativeReadCache.inputs, current);
+        if (!valid) {
+          // Even fallback through an unknown wrapper must not see stale bytes.
+          invalidate();
+        } else if (reader === cachedRead || tracedReader) {
           const copy = cloneResult(project(authoritativeReadCache.result));
           if (copy !== null) {
             storedFieldHits += 1;
+            if (tracedReader) storedFieldTracedHits += 1;
             return copy;
           }
+          invalidate();
         }
-        // A changed input or unreadable cache must not feed the normal hit path.
-        invalidate();
       }
       storedFieldFallbacks += 1;
       const state = core.readTaskPointsStoredState(STORAGE_KEY, {});
@@ -251,6 +264,7 @@
     storedStateCloneFailures,
     storedFieldHits,
     storedFieldFallbacks,
+    storedFieldTracedHits,
     invalidations
   });
 })(typeof window !== 'undefined' ? window : globalThis);
