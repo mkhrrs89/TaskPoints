@@ -1,0 +1,71 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const source = fs.readFileSync(path.join(__dirname, '..', 'scoring_core.js'), 'utf8');
+
+function harness() {
+  const window = {};
+  let reads = 0;
+  const storage = { getItem(){ reads++; return null; }, setItem(){}, removeItem(){} };
+  new Function('window','localStorage','console',source)(window,storage,{warn(){},error(){},debug(){},log(){}});
+  return {core:window.TaskPointsCore, reads:()=>reads};
+}
+function fixture(core) {
+  const days=[];
+  for(let key='2026-10-12';key<='2026-12-09';key=core.addDaysToDateKey(key,1)) days.push(key);
+  const habits=[
+    {id:'a',category:'habit',streakMultiplierEnabled:true,streakMultiplierStartDateKey:'2026-10-12',daysPerCompleteWeek:4,pointsPerDay:10,doneKeys:days.filter((_,i)=>i%6!==4),manualStreakFreezeDays:['2026-11-04']},
+    {id:'b',category:'vice',streakMultiplierEnabled:true,streakMultiplierStartDateKey:'2026-10-12',daysPerCompleteWeek:3,pointsPerDay:5,doneKeys:days.filter((_,i)=>i%5!==4),failedKeys:['2026-11-15','2026-12-09']},
+    {id:'same',category:'vice',streakMultiplierEnabled:true,streakMultiplierStartDateKey:'2026-10-12',daysPerCompleteWeek:2,pointsPerDay:5,doneKeys:days.slice(-4)}
+  ];
+  const completions=habits.flatMap(h=>h.doneKeys.map((key,i)=>({id:h.id+key,source:h.category,habitId:h.id,dayKey:key,completedAtISO:key+'T12:00:00',points:i%5===0?5:10,completionFraction:i%5===0?.5:1})));
+  completions.unshift({...completions[2],completionFraction:.5,points:5});
+  completions.unshift({...completions.at(-1),source:'habit',completionFraction:.5,points:5});
+  return {habits,completions,scoringSettings:{}};
+}
+function referenceDaily(core,rows,state) {
+  const totals={};
+  for(const row of rows) {
+    const day=core.dateKey(new Date(row.completedAtISO));
+    totals[day]=core.roundPoints((totals[day]||0)+core.pointsForCompletion(row,state),2);
+  }
+  return totals;
+}
+const filtered=state=>state.completions.filter(r=>r.dayKey>='2026-11-10'&&r.dayKey<='2026-11-23');
+
+test('ordinary completions avoid settings reads while formula and flex paths retain outputs',()=>{
+ const {core,reads}=harness();const before=reads();
+ for(let i=0;i<50;i++)assert.equal(core.deriveCompletionPoints({title:'Ordinary task',points:3}),null);
+ assert.equal(reads()-before,0);
+ const state={scoringSettings:{sleep:{baseMultiplier:1.2},work:{hoursMax:null},calories:{target:2200},mood:{multiplier:2,offset:1}},flexActions:[{id:'f',points:2.5}]};
+ for(const [entry,expected,formula] of [
+  [{title:'Sleep Score (80)'},core.roundPoints(core.sleepPoints(80,0,state)),'sleep'],
+  [{title:'Work Score (8) Hours 7'},core.roundPoints(core.workPoints(8,7,state)),'work'],
+  [{title:'Calories (1800)'},core.caloriesToPoints(1800,state),'calories'],
+  [{title:'Mood Score (3)'},core.roundPoints(core.moodPoints(3,state)),'mood'],
+  [{title:'Calories',points:1800},core.caloriesToPoints(1800,state),'calories'],
+  [{title:'Calories',caloriesNotTracked:true,points:99},0,'calories'],
+  [{title:'Flex',flexId:'f'},2.5,'flex']
+ ]){const result=core.deriveCompletionPoints(entry,state);assert.equal(result?.formula,formula);assert.equal(result?.points,expected);}
+});
+test('indexed aggregation matches direct streak scores with duplicate rows, manual freezes, vice failures and filtered history',()=>{
+ const {core}=harness();const state=fixture(core);
+ for(const rows of [state.completions,filtered(state)]){
+  assert.deepEqual(core.aggregateCompletionsByDate(rows,state).dailyTotals,referenceDaily(core,rows,state));
+ }
+});
+test('freeze history is scanned once per aggregate and not scanned for ordinary tasks',()=>{
+ const {core}=harness();const state=fixture(core);const rows=filtered(state);let scans=0;
+ state.completions.push({get source(){scans++;return 'task';}});
+ core.aggregateCompletionsByDate(rows,state);assert.equal(scans,1);
+ core.aggregateCompletionsByDate(rows,state);assert.equal(scans,2);
+ core.aggregateCompletionsByDate([{title:'Task',points:2,completedAtISO:'2026-12-01T12:00:00'}],state);assert.equal(scans,2);
+});
+test('index is rebuilt after history changes without mutating input',()=>{
+ const {core}=harness();const state=fixture(core);const rows=filtered(state);const before=JSON.stringify(state);
+ core.aggregateCompletionsByDate(rows,state);assert.equal(JSON.stringify(state),before);
+ for(const row of state.completions)if(row.source==='habit')row.completionFraction=1;
+ const after=JSON.stringify(state);
+ assert.deepEqual(core.aggregateCompletionsByDate(rows,state).dailyTotals,referenceDaily(core,rows,state));assert.equal(JSON.stringify(state),after);
+});
