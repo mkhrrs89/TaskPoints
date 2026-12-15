@@ -70,6 +70,7 @@ function loadHarness(initialState, options = {}) {
   let nextTimerId = 1;
   let state = initialState;
   const idleStatus = options.idleStatus || null;
+  const storage = new Map([['taskpoints_v1', JSON.stringify(initialState)], ['taskpoints_phase4_storage_mode_v1','off']]);
 
   const emit = (type, detail = {}) => {
     for (const listener of listeners.get(type) || []) listener({ type, detail });
@@ -92,6 +93,7 @@ function loadHarness(initialState, options = {}) {
   if (idleStatus) {
     core.getStorageMaintenanceIdleStatus = () => ({ ...idleStatus });
   }
+  if (options.ordinaryQuiet) core.isStorageMaintenanceQuiet = () => options.ordinaryQuiet.value;
   if (options.captureQuietGates) {
     core.whenStorageMaintenanceQuiet = (run) => {
       quietCallbacks.push(run);
@@ -115,7 +117,7 @@ function loadHarness(initialState, options = {}) {
     module: { exports: {} },
     document: { visibilityState: 'visible' },
     location: { pathname: options.pathname || '/season' },
-    localStorage: {},
+    localStorage: options.exactStorage ? { getItem: key => storage.get(key) ?? null } : {},
     TaskPointsCore: core,
     ...(options.homeLiveState ? { TaskPointsHomeLiveState: { getState: () => options.homeLiveState } } : {}),
     TaskPointsPerf: {
@@ -123,6 +125,7 @@ function loadHarness(initialState, options = {}) {
     },
     TaskPointsInbox: {
       populate() {
+        if (options.populateResult) return options.populateResult(state, storage);
         return { changed: false, addedMessages: [], updatedMessages: [] };
       }
     },
@@ -161,6 +164,9 @@ function loadHarness(initialState, options = {}) {
 
   return {
     api: context.module.exports,
+    populate: options => context.TaskPointsInbox.populate(options),
+    storage,
+    setState(next) { state = next; storage.set('taskpoints_v1',JSON.stringify(next)); },
     loadCalls,
     mergeCalls,
     marks,
@@ -281,4 +287,71 @@ test('superseded Home quiet reconciliation gates cannot schedule stale duplicate
   harness.runOnlyTimer();
   assert.equal(harness.loadCalls.length, 1);
   assert.equal(harness.loadCalls[0].preloadedState, liveState);
+});
+
+test('unchanged ordinary automatic checks skip exact same source but not explicit calls or changed journals',()=>{
+  const h=loadHarness(noChangeState(),{exactStorage:true});
+  h.emit('focus');h.runOnlyTimer();
+  assert.equal(h.loadCalls.length,1);
+  h.emit('focus');h.runOnlyTimer();
+  assert.equal(h.loadCalls.length,1);
+  assert.equal(h.api.getReadHotpathStatus().unchangedChecksSkipped,1);
+  h.storage.set('taskpoints_pending_player_edits_v1','changed');
+  h.emit('focus');h.runOnlyTimer();
+  assert.equal(h.loadCalls.length,2);
+  h.api.reconcileStored({now:new Date('2026-08-08T06:00:00')});
+  assert.equal(h.loadCalls.length,3);
+  h.storage.set('taskpoints_phase4_storage_mode_v1','primary');
+  h.emit('focus');h.runOnlyTimer();
+  assert.equal(h.loadCalls.length,4);
+});
+
+test('ordinary automatic reconciliation rechecks quiet at execution and does not lose a queued check',()=>{
+  const quiet={value:false};
+  const h=loadHarness(noChangeState(),{ordinaryQuiet:quiet,captureQuietGates:true});
+  h.emit('focus');
+  assert.equal(h.quietCallbacks.length,1);
+  h.quietCallbacks.shift()();h.runOnlyTimer();
+  assert.equal(h.loadCalls.length,0);
+  assert.equal(h.api.getReadHotpathStatus().ordinaryQuietDeferrals,1);
+  assert.equal(h.quietCallbacks.length,1);
+  quiet.value=true;
+  h.quietCallbacks.shift()();h.runOnlyTimer();
+  assert.equal(h.loadCalls.length,1);
+});
+
+test('fresh unchanged Inbox population supplies the same state without a second load',()=>{
+  const h=loadHarness(upsetState(),{exactStorage:true,
+    populateResult:state=>({changed:false,skipped:false,seasonUpsetFreshRead:true,state})});
+  const result=h.populate();
+  assert.equal(h.loadCalls.length,0);
+  assert.equal(h.mergeCalls.length,1);
+  assert.equal(result.changed,true);
+  assert.equal(result.addedMessages.length,1);
+  assert.equal(h.api.getReadHotpathStatus().reusedPopulateReads,1);
+});
+
+test('Inbox population cannot reuse unverified or changed source and explicit force checks remain fresh',()=>{
+  const h=loadHarness(noChangeState(),{exactStorage:true,
+    populateResult:(state,storage)=>{
+      storage.set('taskpoints_state_revision_v1','changed-during-populate');
+      return {changed:false,skipped:false,seasonUpsetFreshRead:true,state};
+    }});
+  h.populate();
+  assert.equal(h.loadCalls.length,1);
+  assert.equal(h.api.getReadHotpathStatus().reusedPopulateReads,0);
+  h.populate({force:true});
+  assert.equal(h.loadCalls.length,2);
+});
+
+test('a changed source is checked again and a new upset is delivered after a no-op cache hit',()=>{
+  const h=loadHarness(noChangeState(),{exactStorage:true});
+  h.emit('focus');h.runOnlyTimer();
+  h.emit('focus');h.runOnlyTimer();
+  assert.equal(h.loadCalls.length,1);
+  h.setState(upsetState());
+  h.emit('focus');h.runOnlyTimer();
+  assert.equal(h.loadCalls.length,2);
+  assert.equal(h.mergeCalls.length,1);
+  assert.equal(h.mergeCalls[0].patch.inboxMessages.length,1);
 });
