@@ -3929,7 +3929,19 @@ function updateCritIslandStacking() {
     // Ensure it's invisible on initial load at top of page
     todayIsland.classList.add('hidden');
 
-    window.addEventListener('scroll', updateTodayIslandVisibility, { passive: true });
+    // Scroll can emit several events before a paint, particularly on iOS.
+    // Keep the existing synchronous initial/load refresh; batch scroll-only
+    // geometry and toast-anchor updates into one frame using the latest scrollY.
+    let todayIslandScrollQueued = false;
+    const queueTodayIslandScrollUpdate = () => {
+      if (todayIslandScrollQueued) return;
+      todayIslandScrollQueued = true;
+      requestAnimationFrame(() => {
+        todayIslandScrollQueued = false;
+        updateTodayIslandVisibility();
+      });
+    };
+    window.addEventListener('scroll', queueTodayIslandScrollUpdate, { passive: true });
     window.addEventListener('load', updateTodayIslandVisibility);
     updateTodayIslandVisibility();
   }
