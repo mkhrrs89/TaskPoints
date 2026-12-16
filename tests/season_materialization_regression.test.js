@@ -227,3 +227,31 @@ test('real same-day bug fixture materializes 17 rows without duplicate players o
     assert.equal(Number.isFinite(Number(row?.scoreB)), true);
   });
   });
+
+test('repeated identical materialization is a no-op but real missing rows are restored',()=>{
+  const key='2026-06-14', options={nowISO:key+'T12:00:00.000Z'};
+  const initial=core.materializeSeasonSlateMatchupsForDate(makeState([staleExhibition()]),key,options);
+  assert.equal(initial.changed,true);
+  const before=JSON.stringify(initial.state);
+  let state=initial.state;
+  for(let i=0;i<3;i++){
+    const repeated=core.materializeSeasonSlateMatchupsForDate(state,key,options);
+    assert.equal(repeated.changed,false);
+    assert.equal(JSON.stringify(repeated.state),before);
+    state=repeated.state;
+  }
+  const user=core.chooseUserMatchupForDate(state,key);
+  const missing={...state,matchups:state.matchups.filter(row=>row.id!==user.id)};
+  const repaired=core.materializeSeasonSlateMatchupsForDate(missing,key,options);
+  assert.equal(repaired.changed,true);
+  assert.equal(core.chooseUserMatchupForDate(repaired.state,key).id,user.id);
+});
+test('empty slate still reports a genuine latest season ID update',()=>{
+ const input=makeState();
+ input.currentSeason.status='champion_crowned';
+ const normalized=core.normalizeState(input);
+ const first=core.materializeSeasonSlateMatchupsForDate(normalized,'2026-06-14',{nowISO:'2026-06-14T12:00:00.000Z'});
+ assert.equal(first.changed,true);
+ const second=core.materializeSeasonSlateMatchupsForDate(first.state,'2026-06-14',{nowISO:'2026-06-14T12:00:00.000Z'});
+ assert.equal(second.changed,false);
+});
