@@ -93,3 +93,23 @@ test('changed unreadable canonical storage fails closed without deleting journal
  assert.equal(storage.get(core.STORAGE_KEY),'{invalid');
  assert.equal(core.readPendingHabitDeltas().length,1);
 });
+
+test('Inbox compaction honors hidden, startup, editor and navigation quiet guards',()=>{
+ const inbox=fs.readFileSync(path.join(__dirname,'..','task_create_fast_path.js'),'utf8');
+ const start=inbox.indexOf('  function compactionReady()',inbox.indexOf('installTaskPointsInboxMutationJournal'));
+ const end=inbox.indexOf('  function scheduleCompaction',start);
+ assert.ok(start>=0&&end>start);
+ const status={lastInteractionAgoMs:9000,navigationQuietForMs:0,pageLeaving:false,activeEditor:false};
+ const global={document:{visibilityState:'visible'}};
+ let quiet=true;
+ const core={getStorageMaintenanceIdleStatus:()=>status,isStorageMaintenanceQuiet:()=>quiet};
+ const ready=new Function('global','core','COMPACTION_QUIET_MS',inbox.slice(start,end)+'return compactionReady;')(global,core,8000);
+ assert.equal(ready(),true);
+ global.document.visibilityState='hidden';assert.equal(ready(),false);
+ global.document.visibilityState='visible';quiet=false;assert.equal(ready(),false);
+ quiet=true;status.lastInteractionAgoMs=7999;assert.equal(ready(),false);
+ status.lastInteractionAgoMs=9000;status.activeEditor=true;assert.equal(ready(),false);
+ status.activeEditor=false;status.navigationQuietForMs=1;assert.equal(ready(),false);
+ status.navigationQuietForMs=0;status.pageLeaving=true;assert.equal(ready(),false);
+ status.pageLeaving=false;assert.equal(ready(),true);
+});
