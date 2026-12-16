@@ -1975,10 +1975,10 @@ function officialRoundDef(roundId, seasonOrOptions = null) {
       || (source === 'admin_manual' && result.catchUpResult === true && result.roundId === 'play_in');
   }
 
-  function collectPlayInRepairResultCandidates(season, series, options = {}) {
+  function collectPlayInRepairResultCandidates(season, series, options = {}, sharedCandidates = null) {
     const state = options.state || options.currentState || null;
     if (state) {
-      const candidates = collectSeasonResultCandidates({ ...state, currentSeason: season }, season, options);
+      const candidates = sharedCandidates || collectSeasonResultCandidates({ ...state, currentSeason: season }, season, options);
       return (candidates.get(series.id) || []).slice();
     }
     return (Array.isArray(series?.gameResults) ? series.gameResults : [])
@@ -2071,6 +2071,10 @@ function officialRoundDef(roundId, seasonOrOptions = null) {
     const nextSeries = { ...allSeries };
     const repairedSeriesIds = [];
     let changed = false;
+    // Both protected slots read the same evidence snapshot. Index lazily
+    // once when an eligible slot actually requires recorded results.
+    const evidenceState = options.state || options.currentState || null;
+    let sharedCandidates = null;
     mappedAssignments.forEach((winner) => {
       const originalSeries = winner.originalSeries;
       const currentSeries = nextSeries[originalSeries.id] || originalSeries;
@@ -2079,7 +2083,10 @@ function officialRoundDef(roundId, seasonOrOptions = null) {
       if (winner.playerId !== currentSeries.playerAId && winner.playerId !== currentSeries.playerBId) return;
 
       const winsNeeded = getSeasonSeriesWinsNeeded(currentSeries);
-      let gameResults = collectPlayInRepairResultCandidates(nextSeason, currentSeries, options);
+      if (evidenceState && !sharedCandidates) {
+        sharedCandidates = collectSeasonResultCandidates({ ...evidenceState, currentSeason: nextSeason }, nextSeason, options);
+      }
+      let gameResults = collectPlayInRepairResultCandidates(nextSeason, currentSeries, options, sharedCandidates);
       gameResults = normalizePlayInProtectedSlotRepairResults(nextSeason, currentSeries, gameResults, winner.playerId, options);
       let recalculated = gameResults.length ? rebuildSeasonSeriesFromRecordedResults(currentSeries, gameResults, options) : currentSeries;
       let winsForWinner = winner.playerId === currentSeries.playerAId ? (Number(recalculated.winsA) || 0) : (Number(recalculated.winsB) || 0);
@@ -6023,7 +6030,8 @@ const yesterday = addDaysToDateKey(today, -1);
 const tomorrow = addDaysToDateKey(today, 1);
     const validKey = /^\d{4}-\d{2}-\d{2}$/;
     const gameHistory = Array.isArray(source.gameHistory) ? source.gameHistory : [];
-    const finalScoreSet = new Set(gameHistory.map((g) => `${String(g?.date || '')}|${String(g?.playerId || '')}`));
+    // Normal startup uses todayOnly, which never needs the history index.
+    let finalScoreSet = null;
 const isProtected = (item) => {
   const d = typeof item?.date === 'string' ? item.date : '';
 
@@ -6038,7 +6046,9 @@ const isRecoveryCandidate = (item) => {
 
   const d = typeof item?.date === 'string' ? item.date : '';
   const p = item?.playerId;
-  return validKey.test(d) && p != null && !finalScoreSet.has(`${d}|${String(p)}`);
+  if (!validKey.test(d) || p == null) return false;
+  if (!finalScoreSet) finalScoreSet = new Set(gameHistory.map((g) => `${String(g?.date || '')}|${String(g?.playerId || '')}`));
+  return !finalScoreSet.has(`${d}|${String(p)}`);
 };
     const sorted = schedules.slice().sort((a, b) => {
       const d = String(b?.date || '').localeCompare(String(a?.date || ''));
