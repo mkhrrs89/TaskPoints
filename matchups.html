@@ -931,6 +931,8 @@ state = syncYouMatchupsWithCompletions(state, { persist: false, pathName: 'rende
       const playerContainer = $("matchupsByPlayer");
       chronoContainer.innerHTML = "";
       playerContainer.innerHTML = "";
+      // Drop the previous render's deferred builder after edits/reloads.
+      renderMatchups.ensurePlayerView = null;
 
       const matchups = Array.isArray(state.matchups) ? state.matchups : [];
       const activeIds = activePlayerIds(state);
@@ -1407,69 +1409,78 @@ dateKeys.forEach(key => {
         chronoContainer.appendChild(section);
       });
 
-      const playerGroups = new Map();
-      visibleMatchups.forEach(m => {
-        [m.playerAId, m.playerBId].forEach(playerId => {
-          if (!playerId) return;
-          if (!playerGroups.has(playerId)) playerGroups.set(playerId, []);
-          playerGroups.get(playerId).push(m);
-        });
-      });
-
-      const playerIds = Array.from(playerGroups.keys()).sort((a,b) => {
-        const aIsYou = a === "YOU";
-        const bIsYou = b === "YOU";
-        if (aIsYou && !bIsYou) return -1;
-        if (!aIsYou && bIsYou) return 1;
-
-        const nameA = getName(a);
-        const nameB = getName(b);
-        return nameA.localeCompare(nameB);
-      });
-
-playerIds.forEach(playerId => {
-  const section = document.createElement("section");
-  section.className = "glass mb-4";
-
-  const heading = document.createElement("h2");
-  heading.className = "matchup-player";
-  heading.textContent = getName(playerId);
-
-  const buildPlayerContent = () => {
-  const list = document.createElement("ul");
-        list.className = "space-y-1";
-
-        playerGroups.get(playerId)
-          .slice()
-          .sort((a,b) => getMatchupDateKey(b).localeCompare(getMatchupDateKey(a)))
-          .forEach(m => {
-            const li = document.createElement("li");
-            li.className = "matchup-item flex items-center justify-between gap-3";
-            if (playerId === "YOU") {
-              li.classList.add("you");
-            }
-            const dateLabel = formatShortDate(getMatchupDateKey(m));
-            const summary = describeMatchupForPlayer(m, playerId);
-            const label = document.createElement("span");
-            label.className = "flex-1";
-            label.textContent = `${dateLabel} - ${summary}`;
-            li.appendChild(label);
-            if (m.playerAId !== "YOU" || m.playerBId !== "YOU") {
-              const editBtn = document.createElement("button");
-              editBtn.type = "button";
-              editBtn.className = "btn btn-ghost btn-toolbar text-xs";
-              editBtn.textContent = "Edit scores";
-              bindEditScoreButton(editBtn, m);
-              li.appendChild(editBtn);
-            }
-            list.appendChild(li);
+      // The default Chronological tab does not need player grouping or
+      // player headers. Build them once when the other tab is selected.
+      let playerViewBuilt = false;
+      renderMatchups.ensurePlayerView = () => {
+        if (playerViewBuilt) return;
+        const playerGroups = new Map();
+        visibleMatchups.forEach(m => {
+          [m.playerAId, m.playerBId].forEach(playerId => {
+            if (!playerId) return;
+            if (!playerGroups.has(playerId)) playerGroups.set(playerId, []);
+            playerGroups.get(playerId).push(m);
           });
+        });
 
-  return list;
-  };
-makeCollapsibleSection(section, heading, buildPlayerContent);
-playerContainer.appendChild(section);
-      });
+        const playerIds = Array.from(playerGroups.keys()).sort((a,b) => {
+          const aIsYou = a === "YOU";
+          const bIsYou = b === "YOU";
+          if (aIsYou && !bIsYou) return -1;
+          if (!aIsYou && bIsYou) return 1;
+
+          const nameA = getName(a);
+          const nameB = getName(b);
+          return nameA.localeCompare(nameB);
+        });
+
+  playerIds.forEach(playerId => {
+    const section = document.createElement("section");
+    section.className = "glass mb-4";
+
+    const heading = document.createElement("h2");
+    heading.className = "matchup-player";
+    heading.textContent = getName(playerId);
+
+    const buildPlayerContent = () => {
+    const list = document.createElement("ul");
+          list.className = "space-y-1";
+
+          playerGroups.get(playerId)
+            .slice()
+            .sort((a,b) => getMatchupDateKey(b).localeCompare(getMatchupDateKey(a)))
+            .forEach(m => {
+              const li = document.createElement("li");
+              li.className = "matchup-item flex items-center justify-between gap-3";
+              if (playerId === "YOU") {
+                li.classList.add("you");
+              }
+              const dateLabel = formatShortDate(getMatchupDateKey(m));
+              const summary = describeMatchupForPlayer(m, playerId);
+              const label = document.createElement("span");
+              label.className = "flex-1";
+              label.textContent = `${dateLabel} - ${summary}`;
+              li.appendChild(label);
+              if (m.playerAId !== "YOU" || m.playerBId !== "YOU") {
+                const editBtn = document.createElement("button");
+                editBtn.type = "button";
+                editBtn.className = "btn btn-ghost btn-toolbar text-xs";
+                editBtn.textContent = "Edit scores";
+                bindEditScoreButton(editBtn, m);
+                li.appendChild(editBtn);
+              }
+              list.appendChild(li);
+            });
+
+    return list;
+    };
+  makeCollapsibleSection(section, heading, buildPlayerContent);
+  playerContainer.appendChild(section);
+        });
+        playerViewBuilt = true;
+      };
+      // An edit in the By Player tab rerenders the currently visible view.
+      if (!playerContainer.classList.contains("hidden")) renderMatchups.ensurePlayerView();
     }
 
 function normalizeHexColor(value) {
@@ -1582,6 +1593,7 @@ function save(nextState, savePath = 'matchups-save') {
         tab.addEventListener("click", () => {
           const target = tab.getAttribute("data-tab");
           const isChrono = target === "chronological";
+          if (!isChrono) renderMatchups.ensurePlayerView?.();
           chrono.classList.toggle("hidden", !isChrono);
           player.classList.toggle("hidden", isChrono);
           tabs.forEach(btn => {
