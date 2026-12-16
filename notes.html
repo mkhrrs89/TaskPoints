@@ -191,12 +191,6 @@
       let cacheAuthoritative = false;
 
       try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        const state = raw ? TaskPointsCore.readTaskPointsStoredState(STORAGE_KEY, {}) : {};
-        stateNotes = typeof state.notes === "string" ? state.notes : "";
-      } catch (_) {}
-
-      try {
         const cachedRaw = localStorage.getItem(NOTES_STORAGE_KEY);
         cachePresent = cachedRaw !== null;
         cacheNotes = cachedRaw || "";
@@ -208,6 +202,14 @@
       // lightweight cache is canonical. This also preserves intentional
       // shortening or clearing instead of resurrecting a longer stale snapshot.
       if (cachePresent && (cacheDirty || cacheAuthoritative)) return cacheNotes;
+
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        const state = !raw ? {} : typeof TaskPointsCore.readTaskPointsStoredUiFields === 'function'
+          ? TaskPointsCore.readTaskPointsStoredUiFields(['notes'])
+          : TaskPointsCore.readTaskPointsStoredState(STORAGE_KEY, {});
+        stateNotes = typeof state.notes === "string" ? state.notes : "";
+      } catch (_) {}
 
       // Legacy bootstrap: before authority has been established, retain the
       // conservative old selection rule to avoid losing pre-cache Notes.
