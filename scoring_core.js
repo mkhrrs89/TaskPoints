@@ -9327,7 +9327,9 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
   }
 
   function getHabitStreakMultiplierPoints(entry, state, getIndexedFractions) {
-    const habit = getHabitForCompletion(entry, state);
+    const habit = getIndexedFractions?.getHabit
+      ? getIndexedFractions.getHabit(entry)
+      : getHabitForCompletion(entry, state);
     if (!habit || habit.streakMultiplierEnabled !== true) return null;
 
     const startKey = typeof habit.streakMultiplierStartDateKey === 'string'
@@ -9563,6 +9565,21 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
       }
       return bySource.get(habit.category === 'vice' ? 'vice' : 'habit').get(String(habit.id)) || empty;
     };
+    // Scope the lookup to this synchronous aggregation. Match Array.find's
+    // first-match and strict-ID semantics, including duplicate legacy IDs.
+    let habitsById;
+    readFractions.getHabit = entry => {
+      if (!entry || (entry.source !== 'habit' && entry.source !== 'vice')) return null;
+      const id = entry.habitId || entry.viceId;
+      if (!id) return null;
+      if (!habitsById) {
+        habitsById = new Map();
+        for (const habit of (Array.isArray(state?.habits) ? state.habits : [])) {
+          if (habit && !habitsById.has(habit.id)) habitsById.set(habit.id, habit);
+        }
+      }
+      return habitsById.get(id) || null;
+    };
     if (streakCache) {
       const currentHabits = new WeakMap();
       readFractions.getStreakDay = (habit, dayKey) => {
@@ -9624,6 +9641,7 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     if (!Array.isArray(completions)) return { agg, lifetimePoints };
 
     const calorieEntriesByDay = new Map();
+    const calendarKeysByDay = new Map();
     const getIndexedFractions = createAggregationFreezeFractionsReader(settings, streakCache);
 
     completions.forEach(c => {
@@ -9636,8 +9654,12 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
       }
 
       const dk = dateKey(d);
-      const wk = isoWeekKey(d);
-      const mk = monthKey(d);
+      let calendar = calendarKeysByDay.get(dk);
+      if (!calendar) {
+        calendar = { wk: isoWeekKey(d), mk: monthKey(d) };
+        calendarKeysByDay.set(dk, calendar);
+      }
+      const { wk, mk } = calendar;
 
       const pts = pointsForCompletionInternal(c, settings, getIndexedFractions);
       if (includeLifetime) lifetimePoints += pts;
