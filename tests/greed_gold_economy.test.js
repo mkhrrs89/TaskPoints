@@ -618,3 +618,16 @@ test('an allowed new install still initializes Gold normally', () => {
   assert.equal(state.goldEconomy.launchDateKey, '2026-12-14');
   assert.ok(Array.isArray(state.goldLedger));
 });
+
+test('unchanged season slate still reports newly settled Gold during preflight',()=>{
+ const state=ledgerState([{id:'A',active:true,greed:0},{id:'B',active:true,greed:0}],{});
+ state.matchups.push({id:'prior',dateKey:'2026-09-04',playerAId:'A',playerBId:'B',scoreA:70,scoreB:50,completedAtISO:'2026-09-04T12:00:00.000Z'});
+ const {core,api}=install(state);
+ const first=core.materializeSeasonSlateMatchupsForDate(state,'2026-09-04',{nowISO:'2026-09-04T12:00:00.000Z'});
+ assert.equal(first.changed,true);
+ assert.equal(api.goldBalance(first.state,'A'),2);
+ const ledger=JSON.stringify(first.state.goldLedger);
+ const second=core.materializeSeasonSlateMatchupsForDate(first.state,'2026-09-04',{nowISO:'2026-09-04T12:00:00.000Z'});
+ assert.equal(second.changed,false);
+ assert.equal(JSON.stringify(second.state.goldLedger),ledger);
+});
