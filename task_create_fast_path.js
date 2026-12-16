@@ -487,8 +487,10 @@
     let status = null;
     try { status = core.getStorageMaintenanceIdleStatus?.() || null; } catch (_) {}
     if (!status) return false;
+    if (global.document?.visibilityState === 'hidden') return false;
     if (status.pageLeaving === true || status.activeEditor === true) return false;
     if (Number(status.navigationQuietForMs || 0) > 0) return false;
+    if (typeof core.isStorageMaintenanceQuiet === 'function' && !core.isStorageMaintenanceQuiet()) return false;
     return Number(status.lastInteractionAgoMs || 0) >= COMPACTION_QUIET_MS;
   }
 
