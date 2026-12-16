@@ -19,6 +19,8 @@
   let homePreloadedReads = 0;
   let persistedStateReads = 0;
   let quietQueueGeneration = 0;
+  let pendingQuietRequest = null;
+  let quietRequestsCoalesced = 0;
   let lastCleanCheck = null;
   let unchangedChecksSkipped = 0;
   let reusedPopulateReads = 0;
@@ -29,6 +31,7 @@
     'taskpoints_state_revision_v1', 'taskpoints_pending_habit_deltas_v1',
     'taskpoints_pending_player_edits_v1', 'taskpoints_pending_flex_completions_v1',
     'taskpoints_pending_flex_order_v1', 'taskpoints_pending_task_mutations_v1',
+    'taskpoints_pending_inbox_state_v1',
     'taskpoints_phase4_storage_mode_v1', 'taskpoints_primary_lifecycle_v1',
     'taskpoints_emergency_recovery_hold_v1', 'taskpoints_phase5b_pending_changes_v1',
     'taskpoints_phase5b_journal_reconciled_v1', 'taskpoints_recovery_write_lock_v1',
@@ -553,10 +556,21 @@
 
   function queueReconcileWhenQuiet(reason = 'startup', delayMs = 0) {
     if (!global.document || !global.localStorage) return;
-    const requestGeneration = ++quietQueueGeneration;
+    ++quietQueueGeneration;
+    // One outstanding quiet waiter is enough. It reads the newest request
+    // when released; the reconciliation itself always reads current state.
+    if (pendingQuietRequest) {
+      pendingQuietRequest.reason = reason;
+      pendingQuietRequest.delayMs = delayMs;
+      quietRequestsCoalesced += 1;
+      return;
+    }
+    const request = { reason, delayMs };
+    pendingQuietRequest = request;
     const schedule = () => {
-      if (requestGeneration !== quietQueueGeneration) return;
-      if (reason === 'home_state_revision') {
+      if (pendingQuietRequest !== request) return;
+      pendingQuietRequest = null;
+      if (request.reason === 'home_state_revision') {
         const status = global.TaskPointsCore?.getStorageMaintenanceIdleStatus?.();
         try {
           global.TaskPointsPerf?.mark?.('upset.homeStateRevisionQuietReleased', {
@@ -565,18 +579,20 @@
           });
         } catch (_) {}
       }
-      queueReconcile(delayMs);
+      queueReconcile(request.delayMs);
     };
     const tryGate = () => {
       const gate = global.TaskPointsCore?.whenStorageMaintenanceQuiet;
       if (typeof gate !== 'function') return false;
-      Promise.resolve(gate(schedule, { reason: `season_series_upset_${reason}` }))
-        .catch(() => global.setTimeout?.(schedule, 3000));
+      try {
+        Promise.resolve(gate(schedule, { reason: `season_series_upset_${request.reason}` }))
+          .catch(() => global.setTimeout?.(schedule, 3000));
+      } catch (_) { global.setTimeout?.(schedule, 3000); }
       return true;
     };
     if (tryGate()) return;
     global.setTimeout?.(() => {
-      if (!tryGate()) schedule();
+      if (pendingQuietRequest === request && !tryGate()) schedule();
     }, 0);
   }
 
@@ -655,6 +671,7 @@
       homePreloadedReads,
       persistedStateReads,
       quietQueueGeneration,
+      quietRequestsCoalesced,
       unchangedChecksSkipped,
       reusedPopulateReads,
       ordinaryQuietDeferrals
