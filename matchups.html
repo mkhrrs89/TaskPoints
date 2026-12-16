@@ -1162,7 +1162,7 @@ function formatStreakyMatchupDetails(matchup) {
   return parts.length ? ` • ${parts.join(' · ')}` : '';
 }
 
-function makeCollapsibleSection(section, heading, buildBodyContent) {
+function makeCollapsibleSection(section, heading, buildBodyContent, view) {
   const headerButton = document.createElement("button");
   headerButton.type = "button";
   headerButton.className = "matchup-collapsible-header";
@@ -1184,12 +1184,18 @@ function makeCollapsibleSection(section, heading, buildBodyContent) {
 
   headerButton.addEventListener("click", () => {
     const isOpen = headerButton.getAttribute("aria-expanded") === "true";
-    if (!isOpen && !bodyBuilt) {
-      inner.appendChild(buildBodyContent());
-      bodyBuilt = true;
-    }
-    headerButton.setAttribute("aria-expanded", String(!isOpen));
-    body.classList.toggle("is-open", !isOpen);
+    const firstBuild = !isOpen && !bodyBuilt;
+    const endTiming = window.TaskPointsPerf?.span?.("matchups.section.toggle", {
+      view, action: isOpen ? "collapse" : "expand", firstBuild
+    });
+    try {
+      if (firstBuild) {
+        inner.appendChild(buildBodyContent());
+        bodyBuilt = true;
+      }
+      headerButton.setAttribute("aria-expanded", String(!isOpen));
+      body.classList.toggle("is-open", !isOpen);
+    } finally { endTiming?.(); }
   });
 
   section.appendChild(headerButton);
@@ -1405,7 +1411,7 @@ dateKeys.forEach(key => {
         }
   return collapsibleContent;
   };
-  makeCollapsibleSection(section, heading, buildDayContent);
+  makeCollapsibleSection(section, heading, buildDayContent, "date");
         chronoContainer.appendChild(section);
       });
 
@@ -1474,7 +1480,7 @@ dateKeys.forEach(key => {
 
     return list;
     };
-  makeCollapsibleSection(section, heading, buildPlayerContent);
+  makeCollapsibleSection(section, heading, buildPlayerContent, "player");
   playerContainer.appendChild(section);
         });
         playerViewBuilt = true;
@@ -1593,13 +1599,16 @@ function save(nextState, savePath = 'matchups-save') {
         tab.addEventListener("click", () => {
           const target = tab.getAttribute("data-tab");
           const isChrono = target === "chronological";
-          if (!isChrono) renderMatchups.ensurePlayerView?.();
-          chrono.classList.toggle("hidden", !isChrono);
-          player.classList.toggle("hidden", isChrono);
-          tabs.forEach(btn => {
-            btn.classList.toggle("btn-teal", btn === tab);
-            btn.classList.toggle("btn-ghost", btn !== tab);
-          });
+          const endTiming = window.TaskPointsPerf?.span?.("matchups.tab.select", { view: isChrono ? "date" : "player" });
+          try {
+            if (!isChrono) renderMatchups.ensurePlayerView?.();
+            chrono.classList.toggle("hidden", !isChrono);
+            player.classList.toggle("hidden", isChrono);
+            tabs.forEach(btn => {
+              btn.classList.toggle("btn-teal", btn === tab);
+              btn.classList.toggle("btn-ghost", btn !== tab);
+            });
+          } finally { endTiming?.(); }
         });
       });
     });
