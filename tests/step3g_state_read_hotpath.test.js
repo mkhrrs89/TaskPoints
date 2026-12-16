@@ -169,3 +169,34 @@ test('stored UI projection never bypasses a later public reader wrapper', () => 
   assert.equal(calls,1);
   assert.equal(h.core.getStateHotCacheStatus().storedFieldHits,0);
 });
+
+test('cold UI reads clone only allowed fields and reuse them without cloning historical state',()=>{
+ const h=installHarness();
+ h.storage.setItem('taskpoints_v1',JSON.stringify({tasks:[{id:'t'}],inboxMessages:[{id:'i'}],notes:'note',hourlyWage:20,completions:Array.from({length:1000},(_,id)=>({id})),goldLedger:[{amount:50}]}));
+ const originalClone=global.structuredClone,keys=[];
+ try {
+  global.structuredClone=value=>{keys.push(Object.keys(value));return originalClone(value);};
+  const first=h.core.readTaskPointsStoredUiFields(['tasks']);
+  first.tasks[0].id='caller';
+  assert.deepEqual(h.core.readTaskPointsStoredUiFields(['notes','hourlyWage']),{notes:'note',hourlyWage:20});
+  assert.deepEqual(h.core.readTaskPointsStoredUiFields(['tasks']),{tasks:[{id:'t'}]});
+  assert.equal(h.readCalls,1);
+  assert.equal(h.core.getStateHotCacheStatus().storedFieldColdReads,1);
+  assert.ok(keys.every(fields=>!fields.includes('completions')&&!fields.includes('goldLedger')));
+ } finally {global.structuredClone=originalClone;}
+ assert.equal(h.core.readTaskPointsStoredState().completions.length,1000);
+ assert.equal(h.readCalls,2);
+});
+test('full reads and read-only loads revalidate unnotified changes including Inbox journal',()=>{
+ const h=installHarness();
+ h.core.readTaskPointsStoredState();
+ h.externalSet('taskpoints_pending_inbox_state_v1','{"schemaVersion":1}');
+ h.core.readTaskPointsStoredState();
+ assert.equal(h.readCalls,2);
+ const opts={syncDerived:false,persistSync:false};
+ h.core.loadAppState(opts);
+ h.externalSet('taskpoints_v1',JSON.stringify({players:[{id:'p1',name:'Fresh'}]}));
+ assert.equal(h.core.loadAppState(opts).state.players[0].name,'Fresh');
+ h.externalRemove('taskpoints_v1');
+ assert.deepEqual(h.core.loadAppState(opts).state,{});
+});
