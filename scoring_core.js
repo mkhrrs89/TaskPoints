@@ -270,13 +270,62 @@
     const storageKey = options.storageKey || STORAGE_KEY;
     const delay = Number.isFinite(options.delayMs) ? options.delayMs : 3000;
     const existing = pendingHabitJournalCompactions.get(storageKey);
-    if (existing) clearTimeout(existing);
+    if (existing?.timer != null) clearTimeout(existing.timer);
+    if (existing?.idle != null && typeof global.cancelIdleCallback === 'function') global.cancelIdleCallback(existing.idle);
+    // A queued idle callback may survive cancellation. Identity-check it
+    // before any reads or writes so only the latest request can compact.
+    const job = { timer: null, idle: null, deferred: false, expectedRaw: null };
+    try { job.expectedRaw = localStorage.getItem(storageKey); }
+    catch (error) { console.warn('Habit journal compaction could not inspect storage.', error); return null; }
+    pendingHabitJournalCompactions.set(storageKey, job);
+    const current = () => pendingHabitJournalCompactions.get(storageKey) === job;
+    const ready = () => {
+      if (global.document?.visibilityState === 'hidden') return false;
+      const status = global.TaskPointsCore?.getStorageMaintenanceIdleStatus?.();
+      if (!status) return true; // Standalone core / legacy callers without the idle module.
+      return !status.pageLeaving && !status.activeEditor
+        && Number(status.navigationQuietForMs || 0) <= 0
+        && Number(status.lastInteractionAgoMs || 0) >= 8000
+        && (typeof global.TaskPointsCore?.isStorageMaintenanceQuiet !== 'function'
+          || global.TaskPointsCore.isStorageMaintenanceQuiet());
+    };
+    const queue = (wait) => {
+      job.timer = setTimeout(() => {
+        if (!current()) return;
+        job.timer = null;
+        if (typeof global?.requestIdleCallback === 'function') job.idle = global.requestIdleCallback(run, { timeout: 1000 });
+        else run();
+      }, wait);
+      return job.timer;
+    };
     const run = () => {
+      if (!current()) return;
+      job.idle = null;
+      if (!ready()) {
+        if (!job.deferred) {
+          job.deferred = true;
+          global.TaskPointsPerf?.mark?.('habit.startupCompactionDeferred', { requiredQuietMs: 8000 });
+        }
+        queue(500);
+        return;
+      }
       pendingHabitJournalCompactions.delete(storageKey);
       let snapshot;
       try { snapshot = readPendingHabitDeltas(); } catch (error) { console.warn('Pending habit journal compaction skipped:', error); return; }
       if (!snapshot.length) return;
       try {
+        // During the quiet wait another page/save may advance canonical state.
+        // Never compact the earlier snapshot over those newer records.
+        const currentRaw = localStorage.getItem(storageKey);
+        if (currentRaw !== job.expectedRaw) {
+          if (!currentRaw || storageKey !== STORAGE_KEY) throw new Error('Canonical snapshot changed; pending habit changes retained.');
+          // Read-only reload using the ordinary recovery/repair pipeline. Do
+          // not recursively schedule another compaction from this reload.
+          const parsed = parseTaskPointsStorageJson(currentRaw, null);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Canonical snapshot could not be read.');
+          state = loadAppState({ preloadedState: parsed, syncDerived: true, persistSync: false, scheduleHabitCompaction: false }).state;
+          if (localStorage.getItem(storageKey) !== currentRaw) throw new Error('Canonical snapshot changed during reload.');
+        }
         const applyResult = applyPendingHabitDeltas(state, snapshot);
         // Journal replay stays cheap and durable; only the deferred compaction
         // pays for canonical day-score synchronization before its full save.
@@ -291,11 +340,7 @@
         if (global?.TP_DEBUG_PERF) console.debug('[TP_DEBUG_PERF] startup-journal-compaction', { entries: snapshot.length });
       } catch (error) { console.warn('Habit journal compaction failed; pending changes retained.', error); }
     };
-    const timer = setTimeout(() => {
-      if (typeof global?.requestIdleCallback === 'function') global.requestIdleCallback(run, { timeout: 1000 }); else run();
-    }, delay);
-    pendingHabitJournalCompactions.set(storageKey, timer);
-    return timer;
+    return queue(delay);
   }
 
   const TASKPOINTS_PACKED_STORAGE_VERSION = 1;
@@ -6539,7 +6584,7 @@ workHistory: Array.isArray(src.workHistory) ? src.workHistory : [],
       endLoadSave?.();
     }
 
-    if (pendingHabitDeltas.length) schedulePendingHabitDeltaCompaction(state, { storageKey: STORAGE_KEY });
+    if (pendingHabitDeltas.length && options.scheduleHabitCompaction !== false) schedulePendingHabitDeltaCompaction(state, { storageKey: STORAGE_KEY });
     return { state, storageKeysFound, pendingHabitDeltas };
   }
 
