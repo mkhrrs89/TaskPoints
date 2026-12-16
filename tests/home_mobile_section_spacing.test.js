@@ -70,9 +70,11 @@ test('Mobile Home header restores a clear landing strip for floating alerts abov
   assert.match(html, /src="assets\/taskpoints-logo\.png"/);
   assert.match(html, /id="exportBtnMobile"/);
   assert.match(html, /id="importInputMobile"/);
-  assert.match(html, /styles\.css\?v=20261124-home-floating-header-gap-1/,
-    'iPhone loads the refreshed stylesheet rather than a cached layout');
-  assert.equal((html.match(/styles\.css\?v=20261124-home-floating-header-gap-1/g)||[]).length,3);
+  const versions = [...html.matchAll(/href="styles\.css\?v=([^"]+)"/g)].map(match => match[1]);
+  assert.equal(versions.length, 3, 'preload, deferred stylesheet and noscript fallback all use versioned styles');
+  assert.equal(new Set(versions).size, 1, 'all three stylesheet URLs must match');
+  assert.match(versions[0], /^\d{8}-/);
+  assert.ok(versions[0].slice(0, 8) >= '20261124', 'stylesheet version must include or supersede the header gap fix');
   assert.match(css, /\.tp-floating-island\s*\{[^}]*position:\s*fixed\s*;/,
     'alert controls remain floating above the reserved blank space');
 });
