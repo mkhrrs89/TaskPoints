@@ -4153,8 +4153,14 @@ if (!scored) {
     const key = String(dateKeyStr || '').slice(0, 10);
     if (!key || typeof buildSeasonDailySlate !== 'function') return { state: normalized, changed: false, materializedCount: 0, removedExhibitionCount: 0, removedStaleSeasonCount: 0 };
     const initialReferencedIds = collectReferencedSeasonResultMatchupIds(normalized.currentSeason);
+    const seasonBefore = JSON.stringify(normalized.currentSeason);
+    const latestSeasonIdBefore = normalized.latestSeasonId;
     const slate = buildSeasonDailySlate(normalized, key, options);
     if (slate?.updatedSeason) normalized = normalizeState({ ...normalized, currentSeason: slate.updatedSeason, latestSeasonId: slate.updatedSeason.id || normalized.latestSeasonId || '' });
+    // The slate builder returns a season even when no series was changed.
+    // Compare the normalized contents rather than treating presence as a write.
+    const seasonChanged = seasonBefore !== JSON.stringify(normalized.currentSeason)
+      || latestSeasonIdBefore !== normalized.latestSeasonId;
 
     const slateRows = Array.isArray(slate?.allMatchups) && slate.allMatchups.length
       ? slate.allMatchups
@@ -4164,7 +4170,7 @@ if (!scored) {
         ? { ...matchup, id: matchup.id || matchup.matchupId, matchupId: matchup.matchupId || matchup.id, date: key, dateKey: key }
         : normalizeMaterializedSeasonMatchup(matchup, key))
       .filter((m) => m && m.id && m.playerAId && m.playerBId);
-    if (!expectedRows.length) return { state: normalized, changed: Boolean(slate?.updatedSeason), materializedCount: 0, removedExhibitionCount: 0, removedStaleSeasonCount: 0 };
+    if (!expectedRows.length) return { state: normalized, changed: seasonChanged, materializedCount: 0, removedExhibitionCount: 0, removedStaleSeasonCount: 0 };
 
     const seasonId = String(normalized.currentSeason?.id || slate.updatedSeason?.id || '');
     const expectedIds = new Set();
@@ -4180,7 +4186,7 @@ if (!scored) {
     initialReferencedIds.forEach((id) => referencedIds.add(id));
     const playerById = new Map((Array.isArray(normalized.players) ? normalized.players : []).map((player) => [String(player?.id || player?.playerId || ''), player]));
     const youTotals = youDailyTotalsWithInertia(normalized);
-    let changed = Boolean(slate?.updatedSeason);
+    let changed = seasonChanged;
     let historyChanged = false;
 
     const filledRows = expectedRows.map((row) => {
