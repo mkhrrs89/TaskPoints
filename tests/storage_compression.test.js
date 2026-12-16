@@ -310,7 +310,7 @@ test('pending habit journals recover and compact the Work On Cal App fixture thr
   assert.match(indexSource, /flushPendingHabitSave\('pagehide'\)/);
   assert.match(indexSource, /flushPendingHabitSave\('visibilitychange'\)/);
   assert.match(indexSource, /flushPendingHabitSave\('before-navigation'\)/);
-  assert.match(indexSource, /function getTaskPointsExportSnapshot\(\) \{[\s\S]*?let latestState = state \|\| \{\}/);
+  assert.match(indexSource, /function getTaskPointsExportSnapshot\(\) \{[\s\S]*?let latestState = copyCurrentPaySettings\(\{ \.\.\.\(state \|\| \{\}\) \}\)/);
 });
 
 test('deferred habit journal compaction synchronizes a stale YOU matchup before persisting', async () => {
