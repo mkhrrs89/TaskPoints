@@ -1069,7 +1069,7 @@ self.onmessage = event => {
   }
 
   function flushPendingInteractiveRecompresses() {
-    Array.from(pendingInteractiveRecompresses.keys()).forEach(runPendingInteractiveRecompress);
+    Array.from(pendingInteractiveRecompresses.keys()).forEach(storageKey => runPendingInteractiveRecompress(storageKey));
   }
 
   function cancelPendingInteractiveRecompress(storageKey) {
