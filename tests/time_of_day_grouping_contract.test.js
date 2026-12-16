@@ -27,8 +27,8 @@ test('settings manages Time of Day names and colors independently of tag colors'
   assert.match(settings, /function saveTimeOfDayConfiguration\(state, reason\)/);
   assert.match(settings, /timeOfDayGroups: Array\.isArray\(src\.timeOfDayGroups\)/);
   assert.match(settings, /timeOfDayColors: normalizeHabitTagColors\(src\.timeOfDayColors\)/);
-  assert.match(settings, /scheduleRender\(renderHabitTagColors\)/);
-  assert.match(settings, /scheduleRender\(renderTimeOfDayColors\)/);
+  assert.match(settings, /onOpen\('habitTagColorsSection', renderHabitTagColors\)/);
+  assert.match(settings, /onOpen\('timeOfDayColorsSection', renderTimeOfDayColors\)/);
 });
 
 
