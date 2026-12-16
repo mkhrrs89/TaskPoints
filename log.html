@@ -593,9 +593,12 @@ function getCompletionPoints(entry) {
 function buildVisibleInertiaEntries(completions, pageKeys) {
   if (!Array.isArray(pageKeys) || pageKeys.length === 0) return [];
   if (!window.TaskPointsCore?.aggregateCompletionsByDate) return [];
+  const endTiming = window.TaskPointsPerf?.span?.('log.inertia', { rows: completions.length, days: pageKeys.length });
+  try {
   const { dailyTotals } = TaskPointsCore.aggregateCompletionsByDate(completions, state);
+  const projected = TaskPointsCore.computeInertiaForDates?.(dailyTotals, pageKeys, state);
   return pageKeys.flatMap(dateKeyStr => {
-    const { inertia, average } = TaskPointsCore.computeInertia(dailyTotals, dateKeyStr, state);
+    const { inertia, average } = projected?.get(dateKeyStr) || TaskPointsCore.computeInertia(dailyTotals, dateKeyStr, state);
     if (!Number.isFinite(inertia) || Math.abs(inertia) < 0.0001) return [];
     const date = fromKey(dateKeyStr);
     if (!date) return [];
@@ -612,6 +615,7 @@ function buildVisibleInertiaEntries(completions, pageKeys) {
       category: 'inertia'
     }];
   });
+  } finally { endTiming?.(); }
 }
 
 function syncDerivedPointsIfNeeded() {
@@ -714,14 +718,18 @@ function formatDayLabel(key) {
 }
 
 function getBaseRows() {
+  // Keep the original stable comparator (including invalid timestamps),
+  // but parse each timestamp once instead of twice per sort comparison.
   return (state.completions || [])
-    .slice()
     .filter(Boolean)
-    .sort((a,b)=> new Date(b.completedAtISO)-new Date(a.completedAtISO));
+    .map(row => ({ row, time: new Date(row.completedAtISO).getTime() }))
+    .sort((a,b)=> b.time - a.time)
+    .map(item => item.row);
 }
 
 function getLogPageScope(baseRows) {
-  const dayKeys = Array.from(new Set(baseRows.map(getCompletionDateKey).filter(Boolean)));
+  const keyedRows = baseRows.map(entry => ({entry, key: getCompletionDateKey(entry)}));
+  const dayKeys = Array.from(new Set(keyedRows.map(item => item.key).filter(Boolean)));
   const totalPages = Math.max(1, Math.ceil(Math.max(dayKeys.length, 1) / DAYS_PER_PAGE));
   if (!Number.isFinite(currentLogPage)) currentLogPage = 0;
   currentLogPage = Math.min(Math.max(currentLogPage, 0), Math.max(totalPages - 1, 0));
@@ -729,7 +737,7 @@ function getLogPageScope(baseRows) {
   const pageEnd = pageStart + DAYS_PER_PAGE;
   const pageKeys = dayKeys.slice(pageStart, pageEnd);
   const pageKeySet = new Set(pageKeys);
-  const visibleBaseRows = baseRows.filter((entry) => pageKeySet.has(getCompletionDateKey(entry)));
+  const visibleBaseRows = keyedRows.filter(item => pageKeySet.has(item.key)).map(item => item.entry);
   return { dayKeys, totalPages, pageStart, pageEnd, pageKeys, visibleBaseRows };
 }
 
@@ -742,7 +750,10 @@ function renderRows(rows, dayKeys, totalPages, pageStart, pageEnd) {
   let lastDayKey = null;
   const listFrag = document.createDocumentFragment();
 
-  rows.forEach((c)=>{
+  const endTiming = window.TaskPointsPerf?.span?.('log.render.rows', { rows: rows.length });
+  try {
+  const batchPoints = window.TaskPointsCore?.pointsForCompletionBatch?.(rows, state);
+  rows.forEach((c,index)=>{
     const completionDate = new Date(c.completedAtISO);
     const completionKey = getCompletionDateKey(c);
     if (completionKey && completionKey !== lastDayKey) {
@@ -802,7 +813,7 @@ function renderRows(rows, dayKeys, totalPages, pageStart, pageEnd) {
     }
     const canDelete = (baseSrc === 'Task' || baseSrc === 'Flex' || isHabit || isVice); // allow delete for tasks, flex, habits, vices
     const canEditDate = (!isHabit && !isVice && !isInertia);      // allow date-edit for tasks + sleep + flex
-    const displayPoints = getCompletionPoints(c);
+    const displayPoints = batchPoints ? batchPoints[index] : getCompletionPoints(c);
     const displayTitle = (c.source === 'vice' && typeof c.title === 'string' && c.title.startsWith('[Habit]'))
       ? c.title.replace('[Habit]', '[Vice]')
       : c.title;
@@ -853,8 +864,11 @@ function renderRows(rows, dayKeys, totalPages, pageStart, pageEnd) {
           const clamped = Math.min(Math.max(next, 0), Math.max(totalPages - 1, 0));
           if (clamped === currentLogPage) return;
           currentLogPage = clamped;
-          render();
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+          const finish = window.TaskPointsPerf?.span?.('log.pagination', { direction: action });
+          try {
+            render();
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          } finally { finish?.(); }
         };
       });
     }
@@ -874,6 +888,7 @@ function renderRows(rows, dayKeys, totalPages, pageStart, pageEnd) {
   list.querySelectorAll('button[data-edit-date-id]').forEach(btn=>{
     btn.onclick = () => editCompletionDate(btn.getAttribute('data-edit-date-id'));
   });
+  } finally { endTiming?.(); }
 }
 
 function renderBaseOnly(){
@@ -1109,7 +1124,13 @@ function editCompletionDate(id){
     return;
   }
   // Use the same local calendar date as the visible Log row.
-  const raw = prompt('Edit completion date (YYYY-MM-DD):', current);
+  // A native prompt blocks the event loop while the user is entering a
+  // date. Time it separately from journal writes and the subsequent render.
+  const trace = typeof window !== 'undefined' ? window.TaskPointsPerf : null;
+  const finishPrompt = trace?.span?.('log.prompt.date');
+  let raw;
+  try { raw = prompt('Edit completion date (YYYY-MM-DD):', current); }
+  finally { finishPrompt?.(); }
   if (raw === null) return;
   const input = raw.trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input)) {
@@ -1122,6 +1143,7 @@ function editCompletionDate(id){
     return;
   }
 
+  const finishEdit = trace?.span?.('log.dateEdit.apply');
   try {
     // The prompt may have been open while a journal compacted or another
     // page saved. Read the latest journal-overlaid rows before editing.
@@ -1181,7 +1203,7 @@ function editCompletionDate(id){
     console.warn('Log date edit failed.', error);
     alert(error?.message || 'The date change could not be saved. Please try again.');
     return;
-  }
+  } finally { finishEdit?.(); }
   render();
 }
 
