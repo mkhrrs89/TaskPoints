@@ -2113,7 +2113,9 @@ const _derived = {
   sleepEntries: [],
 
   agg: null,               // { dailyTotals, weeklyTotals, monthlyTotals }
-  lifetimePoints: 0
+  lifetimePoints: 0,
+  homeCompletionAggregator: null,
+  homeCompletionAggregatorFactory: null
 };
 
 function markCompletionsDirty(){
@@ -2178,11 +2180,21 @@ function getDerived(){
   _derived.agg = null;
  _derived.lifetimePoints = 0;
   
-  // one pass through completions
+  // The shared Home aggregator scores each completion only once and
+  // reuses streak projections for unchanged habits across rebuilds.
+  const aggregateFactory = typeof window !== 'undefined'
+    ? window.TaskPointsCore?.createHomeCompletionAggregator : null;
+  if (_derived.homeCompletionAggregatorFactory !== aggregateFactory) {
+    _derived.homeCompletionAggregatorFactory = aggregateFactory;
+    _derived.homeCompletionAggregator = typeof aggregateFactory === 'function' ? aggregateFactory() : null;
+  }
+  const batchAggregate = _derived.homeCompletionAggregator;
+
+  // one pass through completions for display indexes
   for (const c of comps){
     if (!c || !c.completedAtISO) continue;
 
-    _derived.lifetimePoints += getCompletionPoints(c);
+    if (!batchAggregate) _derived.lifetimePoints += getCompletionPoints(c);
     
     const d = new Date(c.completedAtISO);
     if (isNaN(d.getTime())) continue;
@@ -2215,8 +2227,14 @@ function getDerived(){
   _derived.caloriesEntries.sort(byNewest);
   _derived.sleepEntries.sort(byNewest);
 
-  // aggregate once
-  _derived.agg = aggregateCompletionsByDate(comps);
+  // Keep the legacy path available during mixed-version deployment.
+  if (batchAggregate) {
+    const scored = batchAggregate(comps, state);
+    _derived.agg = scored.agg;
+    _derived.lifetimePoints = scored.lifetimePoints;
+  } else {
+    _derived.agg = aggregateCompletionsByDate(comps);
+  }
 
   _derived.builtRev = _derived.rev;
   _derived.builtState = state;
