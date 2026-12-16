@@ -20,7 +20,7 @@ function createHarness(html) {
     get textContent(){return this.ownText+this.children.map(n=>n.textContent).join("");}
     cloneNode(){const n=new Element(this.tag);n.ownText=this.ownText;return n;}
   }
-  const chrono=new Element("section"), player=new Element("section"), saves=[], syncs=[], alerts=[];
+  const chrono=new Element("section"), player=new Element("section"), saves=[], syncs=[], alerts=[], timings=[];
   player.classList.add("hidden");
   let source={youName:"You",players:[{id:"A",name:"Alpha"},{id:"B",name:"Beta"},{id:"C",name:"Gamma"},{id:"X",name:"Retired X",active:false},{id:"Y",name:"Retired Y",active:false}],currentSeason:{series:{s:{}}},matchups:[
     {id:"t",dateKey:"2026-12-01",playerAId:"A",playerBId:"X",scoreA:10,scoreB:5,matchupType:"tournament",seasonMatchupLabel:"Finals",seriesId:"s",playerAEffects:{streakyBonus:2,streakyStreak:3}},
@@ -39,7 +39,7 @@ function createHarness(html) {
     getYouName:s=>s.youName,
     formatScore:n=>String(n),shouldRevealMatchup:m=>m.dateKey<"2026-12-15",
     document:{createElement:tag=>{if(tag==="li")createdRows++;return new Element(tag);},createTextNode:t=>{const n=new Element("#text");n.textContent=t;return n;}},
-    window:{PointerEvent:true,TaskPointsCore:{getSeriesStatusText:()=>"Series tied",isSeasonEliminationGame:()=>true}},
+    window:{PointerEvent:true,TaskPointsPerf:{span(name,detail){return ()=>timings.push({name,...detail});}},TaskPointsCore:{getSeriesStatusText:()=>"Series tied",isSeasonEliminationGame:()=>true}},
     TaskPointsCore:{getSeriesStatusText:()=>"Series tied",isSeasonEliminationGame:()=>true},
     requestScoreInput:(_name,n)=>n+2,
     upsertGameHistoryEntry(){},removeOpponentDripSchedule(){},
@@ -53,7 +53,7 @@ function createHarness(html) {
   const toggle=n=>n.children[0].click();
   const showPlayer = () => {render.ensurePlayerView?.();player.classList.toggle("hidden",false);chrono.classList.toggle("hidden",true);};
   const showChrono = () => {player.classList.toggle("hidden",true);chrono.classList.toggle("hidden",false);};
-  return {render,chrono,player,section,toggle,find,descendants,showPlayer,showChrono,source:()=>source,saves,syncs,alerts,rows:()=>createdRows,reads:()=>dateReads};
+  return {render,chrono,player,section,toggle,find,descendants,showPlayer,showChrono,source:()=>source,saves,syncs,alerts,timings,rows:()=>createdRows,reads:()=>dateReads};
 }
 
 test("collapsed histories build no rows, then retain each section after first expansion", () => (function(h,assert){
@@ -92,4 +92,21 @@ test("editing in the selected By Player tab rebuilds its headers and current sco
  assert.equal(next.children[0].getAttribute("aria-expanded"),"false");
  h.toggle(next);assert.ok(next.textContent.includes("2026-12-02 - lost to You, 8–9"));
  assert.equal(h.saves[0],"matchups-edit-result");
+});
+
+test("Matchups timings distinguish first expansion, collapse and repeat expansion for both views",()=>{
+ const h=createHarness(html);h.render();
+ const date=h.section(h.chrono,"2026-12-02");
+ h.toggle(date);h.toggle(date);h.toggle(date);
+ h.showPlayer();const player=h.section(h.player,"You");
+ h.toggle(player);h.toggle(player);h.toggle(player);
+ assert.deepEqual(h.timings,[
+  {name:"matchups.section.toggle",view:"date",action:"expand",firstBuild:true},
+  {name:"matchups.section.toggle",view:"date",action:"collapse",firstBuild:false},
+  {name:"matchups.section.toggle",view:"date",action:"expand",firstBuild:false},
+  {name:"matchups.section.toggle",view:"player",action:"expand",firstBuild:true},
+  {name:"matchups.section.toggle",view:"player",action:"collapse",firstBuild:false},
+  {name:"matchups.section.toggle",view:"player",action:"expand",firstBuild:false}
+ ]);
+ assert.equal(h.saves.length,0);
 });
