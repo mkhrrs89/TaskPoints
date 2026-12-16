@@ -164,8 +164,11 @@ function loadHarness(initialState, options = {}) {
 
   // Discard the module's one-time startup reconciliation. Each test below
   // exercises only the behavior it explicitly triggers.
+  // Release the bootstrap waiter (or its fallback) before discarding the
+  // reconciliation timer; the scheduler deliberately retains pending work.
+  if (quietCallbacks.length) quietCallbacks.splice(0).forEach(callback => callback());
+  else Array.from(timers.values()).forEach(timer => timer.callback());
   timers.clear();
-  quietCallbacks.length = 0;
 
   return {
     api: context.module.exports,
@@ -270,7 +273,7 @@ test('Home reconciliation skips derived sync while reusing the live Home state a
   assert.equal(harness.api.getReadHotpathStatus().persistedStateReads, 0);
 });
 
-test('superseded Home quiet reconciliation gates cannot schedule stale duplicate checks', () => {
+test('Home revision bursts share one quiet waiter and cannot schedule stale duplicate checks', () => {
   const liveState = noChangeState();
   const harness = loadHarness(liveState, {
     pathname: '/',
@@ -281,14 +284,14 @@ test('superseded Home quiet reconciliation gates cannot schedule stale duplicate
   harness.emit('taskpoints:state-revision', { revision: 'a' });
   harness.emit('taskpoints:state-revision', { revision: 'b' });
   harness.emit('taskpoints:state-revision', { revision: 'c' });
-  assert.equal(harness.quietCallbacks.length, 3);
-
-  harness.quietCallbacks[0]();
-  harness.quietCallbacks[1]();
-  assert.equal(harness.timers.size, 0, 'older quiet gates should be ignored once superseded');
-
-  harness.quietCallbacks[2]();
-  assert.equal(harness.timers.size, 1, 'only the newest quiet gate may schedule reconciliation');
+  assert.equal(harness.quietCallbacks.length, 1);
+  assert.equal(harness.api.getReadHotpathStatus().quietRequestsCoalesced, 2);
+  assert.equal(harness.timers.size, 0);
+  const release = harness.quietCallbacks[0];
+  release();
+  assert.equal(harness.timers.size, 1, 'one quiet waiter schedules reconciliation');
+  release();
+  assert.equal(harness.timers.size, 1, 'repeated release cannot schedule another check');
   harness.runOnlyTimer();
   assert.equal(harness.loadCalls.length, 1);
   assert.equal(harness.loadCalls[0].preloadedState, liveState);
@@ -391,4 +394,25 @@ test('async Inbox population cannot bypass the authoritative load',async()=>{
   await h.populate();
   assert.equal(h.loadCalls.length,1);
   assert.equal(h.api.getReadHotpathStatus().reusedPopulateReads,0);
+});
+
+test('Inbox journal changes invalidate an otherwise identical clean automatic check',()=>{
+  const h=loadHarness(noChangeState(),{exactStorage:true});
+  h.emit('focus');h.runOnlyTimer();
+  h.emit('focus');h.runOnlyTimer();
+  assert.equal(h.loadCalls.length,1);
+  h.storage.set('taskpoints_pending_inbox_state_v1','{"schemaVersion":2,"inboxMessages":[]}');
+  h.emit('focus');h.runOnlyTimer();
+  assert.equal(h.loadCalls.length,2);
+});
+
+test('ordinary page revision burst shares one quiet waiter and reads latest state',()=>{
+  const h=loadHarness(noChangeState(),{exactStorage:true,captureQuietGates:true});
+  for(let i=0;i<20;i++)h.emit('taskpoints:state-revision',{revision:i});
+  assert.equal(h.quietCallbacks.length,1);
+  assert.equal(h.api.getReadHotpathStatus().quietRequestsCoalesced,19);
+  h.setState(upsetState());
+  h.quietCallbacks[0]();h.runOnlyTimer();
+  assert.equal(h.loadCalls.length,1);
+  assert.equal(h.mergeCalls.length,1);
 });
