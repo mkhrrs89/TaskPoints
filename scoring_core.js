@@ -374,7 +374,8 @@
   
   // UTF-16 localStorage-safe LZ compression derived from lz-string 1.4.4
   // (Pieroxy, MIT License): https://github.com/pieroxy/lz-string
-  const TaskPointsLZString = (() => {
+  const TaskPointsLZString = createTaskPointsLZString();
+  function createTaskPointsLZString() {
     const f = String.fromCharCode;
     function compress(uncompressed, bitsPerChar, getCharFromInt) {
       if (uncompressed == null) return "";
@@ -494,7 +495,7 @@
       compressToUTF16(input) { if (input == null) return ''; return compress(input, 15, (a) => f(a + 32)) + ' '; },
       decompressFromUTF16(compressed) { if (compressed == null) return ''; if (compressed === '') return null; return decompress(compressed.length, 16384, (index) => compressed.charCodeAt(index) - 32); }
     };
-  })();
+  }
 
   const PACKED_ARRAY_MIN_SAVINGS_RATIO = 0.95;
   const SHORT_KEY_ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -884,9 +885,13 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
     localStorage.setItem(storageKey, serializedCandidate);
   }
 
-  function runPendingInteractiveRecompress(storageKey) {
+  function runPendingInteractiveRecompress(storageKey, allowWorker = false) {
     const pending = pendingInteractiveRecompresses.get(storageKey);
     if (!pending) return false;
+    if (allowWorker && pending.workerCancel) return true;
+    if (allowWorker && !pending.workerDisabled && startInteractiveRecompressWorker(storageKey, pending)) return true;
+    pending.workerCancel?.();
+    pending.workerCancel = null;
     pendingInteractiveRecompresses.delete(storageKey);
     if (pending.timeoutId != null) clearTimeout(pending.timeoutId);
     if (pending.idleId != null && typeof global.cancelIdleCallback === 'function') global.cancelIdleCallback(pending.idleId);
@@ -911,9 +916,112 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
     }
   }
 
+  // Worker only changes the encoding of an already durable packed snapshot.
+  // Build its codec from the SAME factory as the main thread, so format or
+  // dictionary changes cannot drift between two implementations.
+  function startInteractiveRecompressWorker(storageKey, pending) {
+    if (!TASKPOINTS_ENABLE_COMPRESSED_STORAGE || typeof global.Worker !== 'function'
+        || typeof global.Blob !== 'function' || typeof global.URL?.createObjectURL !== 'function'
+        || typeof global.URL?.revokeObjectURL !== 'function') return false;
+    const expectedRaw = pending.expectedRaw;
+    let worker = null, url = null, timer = null, finished = false;
+    const current = () => pendingInteractiveRecompresses.get(storageKey) === pending
+      && pending.expectedRaw === expectedRaw;
+    const end = global.TaskPointsPerf?.span?.('storage.recompress.worker', { rawChars: expectedRaw.length });
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      if (timer != null) clearTimeout(timer);
+      try { worker?.terminate(); } catch (_) {}
+      try { if (url != null) global.URL.revokeObjectURL(url); } catch (_) {}
+      if (pending.workerCancel === cancel) pending.workerCancel = null;
+    };
+    const cancel = () => { cleanup(); end?.({ outcome: 'cancelled' }); };
+    const fallback = reason => {
+      cleanup();
+      end?.({ outcome: 'fallback', reason });
+      if (!current()) return;
+      try {
+        if (localStorage.getItem(storageKey) !== expectedRaw) {
+          pendingInteractiveRecompresses.delete(storageKey);
+          return;
+        }
+      } catch (_) { pendingInteractiveRecompresses.delete(storageKey); return; }
+      // Do not start synchronous LZ work from a worker error while a user
+      // might be interacting. Re-enter the existing quiet scheduler once.
+      pending.workerDisabled = true;
+      scheduleInteractiveRecompress(storageKey, expectedRaw);
+    };
+    try {
+      if (localStorage.getItem(storageKey) !== expectedRaw) {
+        pendingInteractiveRecompresses.delete(storageKey);
+        end?.({ outcome: 'stale' });
+        return true;
+      }
+      const workerSource = `const codec = (${createTaskPointsLZString.toString()})();
+self.onmessage = event => {
+  try { self.postMessage({ data: codec.compressToUTF16(event.data) }); }
+  catch (_) { self.postMessage({ error: true }); }
+};`;
+      url = global.URL.createObjectURL(new global.Blob([workerSource], { type: 'text/javascript' }));
+      worker = new global.Worker(url);
+      pending.workerCancel = cancel;
+      worker.onmessage = event => {
+        if (finished) return;
+        if (!current()) { cancel(); return; }
+        const data = event?.data?.data;
+        if (typeof data !== 'string') { fallback('invalid_result'); return; }
+        try {
+          if (localStorage.getItem(storageKey) !== expectedRaw) {
+            cleanup(); pendingInteractiveRecompresses.delete(storageKey);
+            end?.({ outcome: 'stale' }); return;
+          }
+          const wrapper = JSON.stringify({
+            [TASKPOINTS_STORAGE_ENCODING_KEY]: TASKPOINTS_STORAGE_ENCODING_LZ16_PACKED_V1,
+            __taskpointsStorageVersion: TASKPOINTS_STORAGE_ENCODING_VERSION,
+            data
+          });
+          if (wrapper.length < expectedRaw.length * TASKPOINTS_COMPRESSED_MIN_RATIO) {
+            // Never trust a worker response as a new source of state.
+            // Verify it decodes to the exact previously durable bytes.
+            const verify = global.TaskPointsPerf?.span?.('storage.recompress.workerVerify');
+            let matches;
+            try { matches = decompressStorageString(data) === expectedRaw; }
+            finally { verify?.(); }
+            if (!matches) { fallback('verification_mismatch'); return; }
+            if (localStorage.getItem(storageKey) !== expectedRaw) {
+              cleanup(); pendingInteractiveRecompresses.delete(storageKey);
+              end?.({ outcome: 'stale' }); return;
+            }
+            safeReplaceTaskPointsStorage(storageKey, wrapper);
+          }
+          cleanup(); pendingInteractiveRecompresses.delete(storageKey);
+          end?.({ outcome: 'complete', compressed: wrapper.length < expectedRaw.length * TASKPOINTS_COMPRESSED_MIN_RATIO });
+        } catch (error) {
+          // Even an unsuccessful setItem leaves the original packed save intact.
+          cleanup(); pendingInteractiveRecompresses.delete(storageKey);
+          end?.({ outcome: 'failed' });
+          console.warn('TaskPointsCore: worker recompress failed; retaining durable packed save.', error);
+        }
+      };
+      worker.onerror = () => { if (!finished) fallback('worker_error'); };
+      worker.onmessageerror = () => { if (!finished) fallback('message_error'); };
+      timer = setTimeout(() => { if (!finished) fallback('timeout'); }, 15000);
+      worker.postMessage(expectedRaw);
+      return true;
+    } catch (_) {
+      cleanup();
+      end?.({ outcome: 'unavailable' });
+      return false;
+    }
+  }
+
   function scheduleInteractiveRecompress(storageKey, expectedRaw) {
     let pending = pendingInteractiveRecompresses.get(storageKey);
     if (pending) {
+      pending.workerCancel?.();
+      pending.workerCancel = null;
+      if (pending.expectedRaw !== expectedRaw) pending.workerDisabled = false;
       pending.expectedRaw = expectedRaw;
       if (pending.timeoutId != null) clearTimeout(pending.timeoutId);
       if (pending.idleId != null) {
@@ -935,7 +1043,7 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
         pending.idleId = null;
         if (pending.quietQueued) return;
         const gate = global.TaskPointsCore?.whenStorageMaintenanceQuiet;
-        if (typeof gate !== 'function') return runPendingInteractiveRecompress(storageKey);
+        if (typeof gate !== 'function') return runPendingInteractiveRecompress(storageKey, true);
         pending.quietQueued = true;
         const retry = () => {
           pending.quietQueued = false;
@@ -949,7 +1057,7 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
             // A newer save can restart the debounce while this job is waiting.
             // Explicit flush/cancel can also remove it. Never run either stale job.
             if (!current() || pending.timeoutId != null || pending.idleId != null) return false;
-            return runPendingInteractiveRecompress(storageKey);
+            return runPendingInteractiveRecompress(storageKey, true);
           }, { reason: 'interactive_recompression' })).catch(retry);
         } catch (_) { retry(); }
       };
@@ -967,6 +1075,8 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
   function cancelPendingInteractiveRecompress(storageKey) {
     const pending = pendingInteractiveRecompresses.get(storageKey);
     if (!pending) return;
+    pending.workerCancel?.();
+    pending.workerCancel = null;
     pendingInteractiveRecompresses.delete(storageKey);
     if (pending.timeoutId != null) clearTimeout(pending.timeoutId);
     if (pending.idleId != null && typeof global.cancelIdleCallback === 'function') global.cancelIdleCallback(pending.idleId);
