@@ -6910,13 +6910,14 @@ function scheduleHomeSeasonMaterializationAfterFirstPaint(todayKeyStr = getGameD
       if (materialized?.state) state = materialized.state;
 
       if (materialized?.changed) {
-        save('home-season-slate-idle-materialization');
+        const saved = save('home-season-slate-idle-materialization');
         const afterRevision = typeof readHomeStateRevision === 'function'
           ? readHomeStateRevision()
           : '';
-        shouldRemember = Boolean(afterRevision && afterRevision !== beforeRevision);
+        shouldRemember = Boolean(saved && afterRevision && afterRevision !== beforeRevision);
       } else {
         shouldRemember = true;
+        window.TaskPointsPerf?.mark?.('homeSeason.materializationNoop', { dateKey: safeDateKey });
       }
 
       if (shouldRemember) {
