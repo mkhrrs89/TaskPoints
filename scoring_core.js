@@ -9627,6 +9627,14 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     };
   }
 
+  // Display-only callers can share the same per-pass habit/fraction index
+  // without changing the public single-completion scoring contract.
+  function pointsForCompletionBatch(completions, settings) {
+    const readFractions = createAggregationFreezeFractionsReader(settings);
+    return (Array.isArray(completions) ? completions : []).map(entry =>
+      pointsForCompletionInternal(entry, settings, readFractions));
+  }
+
   function aggregateCompletionsByDate(completions, settings){
     return aggregateCompletionScores(completions, settings, false).agg;
   }
@@ -9753,6 +9761,21 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     return inertiaMap.get(todayK) || { inertia: 0, average: 0 };
   }
 
+
+  // Each requested date must have the same result as computeInertia alone.
+  // Dates absent from dailyTotals are independent extras: do not insert
+  // them all into one map, which could compound synthetic-day inertia.
+  function computeInertiaForDates(dailyTotals, dateKeys, settings) {
+    const keys = Array.isArray(dateKeys) ? dateKeys : [];
+    const results = new Map();
+    if (!keys.length) return results;
+    const { inertiaMap } = computeInertiaMaps(dailyTotals, settings);
+    for (const key of keys) {
+      if (!results.has(key)) results.set(key, inertiaMap.has(key)
+        ? inertiaMap.get(key) : computeInertia(dailyTotals, key, settings));
+    }
+    return results;
+  }
 
   function deriveTodayWithInertia(dailyTotals, todayK, settings){
     const { inertia, average } = computeInertia(dailyTotals, todayK, settings);
@@ -11584,6 +11607,7 @@ softCurbNpcScore,
 simulateAiScoreForPlayerCore,
     deriveCompletionPoints,
     pointsForCompletion,
+    pointsForCompletionBatch,
     getHabitFreezeStatus,
     getHabitManualFreezeEligibility,
     getAtRiskStreakRows,
@@ -11603,6 +11627,7 @@ simulateAiScoreForPlayerCore,
     aggregateCompletionsByDate,
     createHomeCompletionAggregator,
     computeInertia,
+    computeInertiaForDates,
     computeDailyTotalsWithInertia,
     deriveTodayWithInertia,
     buildDailyBreakdowns,
