@@ -975,7 +975,7 @@
     core.materializeSeasonSlateMatchupsForDate = function greedAwareSeasonMaterialization(state, dateKey, options = {}) {
       const working = state && typeof state === 'object' ? state : {};
       const today = localDateKey();
-      reconcileGoldEconomy(working, { dateKey: today, nowISO: options.nowISO || new Date().toISOString() });
+      const initialReconcile = reconcileGoldEconomy(working, { dateKey: today, nowISO: options.nowISO || new Date().toISOString() });
       const targetDate = String(dateKey || '').slice(0, 10);
       const before = completeIdentitySet(working, targetDate);
       const result = originalMaterialize(working, dateKey, options) || { state: working, changed: false };
@@ -986,7 +986,8 @@
           const timeCompare = transactionTimestamp(a).localeCompare(transactionTimestamp(b));
           return timeCompare || matchupIdentity(a).localeCompare(matchupIdentity(b));
         });
-      let greedChanged = false;
+      // Preserve any real Gold changes from the preflight even if the slate itself is unchanged.
+      let greedChanged = initialReconcile.changed;
 
       candidates.forEach((candidate) => {
         const identity = matchupIdentity(candidate);
