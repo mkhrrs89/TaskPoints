@@ -11,12 +11,14 @@
   const REVISION_KEY = 'taskpoints_state_revision_v1';
   const TRACKED_KEYS = new Set([STORAGE_KEY, JOURNAL_KEY, 'taskpoints_pending_player_edits_v1',
     'taskpoints_pending_flex_completions_v1', 'taskpoints_pending_flex_order_v1',
-    'taskpoints_pending_task_mutations_v1']);
+    'taskpoints_pending_task_mutations_v1', 'taskpoints_pending_inbox_state_v1']);
   const originalLoad = core.loadAppState;
   const originalReadStoredState = core.readTaskPointsStoredState;
   let generation = 0;
   const cachedByMode = new Map();
   let authoritativeReadCache = null;
+  let uiProjectionCache = null;
+  let storedFieldColdReads = 0;
   let hits = 0;
   let misses = 0;
   let invalidations = 0;
@@ -28,7 +30,7 @@
   let storedFieldHits = 0;
   let storedFieldFallbacks = 0;
   let storedFieldTracedHits = 0;
-  const UI_FIELDS = new Set(['tasks', 'inboxMessages']);
+  const UI_FIELDS = new Set(['tasks', 'inboxMessages', 'notes', 'hourlyWage', 'takeHomeTaxPercent']);
 
   const clone = (value) => {
     if (typeof global.structuredClone === 'function') return global.structuredClone(value);
@@ -65,6 +67,7 @@
     generation += 1;
     cachedByMode.clear();
     authoritativeReadCache = null;
+    uiProjectionCache = null;
     invalidations += 1;
   }
 
@@ -92,7 +95,10 @@
       if (requestedKey !== STORAGE_KEY) return originalReadStoredState.apply(core, args);
 
       const token = revisionToken();
-      if (authoritativeReadCache && authoritativeReadCache.token === token) {
+      const inputs = readTrackedInputs();
+      if (authoritativeReadCache && (authoritativeReadCache.token !== token
+        || !sameTrackedInputs(authoritativeReadCache.inputs, inputs))) invalidate();
+      if (authoritativeReadCache && inputs?.[0] != null) {
         const copy = cloneResult(authoritativeReadCache.result);
         if (copy !== null) {
           storedStateHits += 1;
@@ -103,12 +109,11 @@
       }
 
       storedStateMisses += 1;
-      const inputs = readTrackedInputs();
       const result = originalReadStoredState.apply(core, args);
       const explicitFallback = args.length > 1 ? args[1] : undefined;
       const returnedExplicitFallback = args.length > 1 && result === explicitFallback;
       const snapshot = returnedExplicitFallback || !authoritativeStoragePresent() ? null : cloneResult(result);
-      if (snapshot !== null) {
+      if (snapshot !== null && sameTrackedInputs(inputs, readTrackedInputs())) {
         authoritativeReadCache = {
           token: revisionToken(),
           inputs,
@@ -136,15 +141,16 @@
       try {
         tracedReader = global.TaskPointsPerf?.isTransparentStoredStateReader?.(reader, cachedRead) === true;
       } catch (_) {}
-      if (authoritativeReadCache) {
+      const cached = authoritativeReadCache || uiProjectionCache;
+      if (cached) {
         const current = readTrackedInputs();
-        const valid = authoritativeReadCache.token === revisionToken()
-          && current?.[0] != null && sameTrackedInputs(authoritativeReadCache.inputs, current);
+        const valid = cached.token === revisionToken()
+          && current?.[0] != null && sameTrackedInputs(cached.inputs, current);
         if (!valid) {
           // Even fallback through an unknown wrapper must not see stale bytes.
           invalidate();
         } else if (reader === cachedRead || tracedReader) {
-          const copy = cloneResult(project(authoritativeReadCache.result));
+          const copy = cloneResult(project(cached.result));
           if (copy !== null) {
             storedFieldHits += 1;
             if (tracedReader) storedFieldTracedHits += 1;
@@ -152,6 +158,26 @@
           }
           invalidate();
         }
+      }
+      // A cold chrome read needs only a few small fields. Avoid filling the
+      // full-state cache with an expensive clone of thousands of history rows.
+      // The original reader still runs all installed journal replay wrappers.
+      // Unknown later wrappers retain their ordinary public-reader contract.
+      if (reader === cachedRead || tracedReader) {
+        const inputs = readTrackedInputs();
+        const token = revisionToken();
+        const fallback = {};
+        const state = originalReadStoredState.call(core, STORAGE_KEY, fallback);
+        storedFieldColdReads += 1;
+        const narrow = cloneResult(Object.fromEntries([...UI_FIELDS]
+          .filter(key => Object.prototype.hasOwnProperty.call(state || {}, key))
+          .map(key => [key, state[key]])));
+        if (narrow !== null && state !== fallback && inputs?.[0] != null
+          && token === revisionToken() && sameTrackedInputs(inputs, readTrackedInputs())) {
+          uiProjectionCache = { token, inputs, result: narrow };
+          return clone(project(narrow));
+        }
+        return clone(project(state));
       }
       storedFieldFallbacks += 1;
       const state = core.readTaskPointsStoredState(STORAGE_KEY, {});
@@ -164,8 +190,10 @@
     if (!mode) return originalLoad.apply(core, args);
 
     const token = revisionToken();
+    const inputs = readTrackedInputs();
     const cached = cachedByMode.get(mode) || null;
-    if (cached && cached.token === token) {
+    if (cached && cached.token === token && inputs?.[0] != null
+      && sameTrackedInputs(cached.inputs, inputs)) {
       const copy = cloneResult(cached.result);
       if (copy !== null) {
         hits += 1;
@@ -180,7 +208,11 @@
     const result = originalLoad.apply(core, args);
     const postToken = revisionToken();
     const snapshot = cloneResult(result);
-    if (snapshot !== null) cachedByMode.set(mode, { token: postToken, result: snapshot });
+    // A load can repair storage itself. Only memoize when the same input
+    // bytes were present throughout; otherwise the next load must revalidate.
+    if (snapshot !== null && inputs?.[0] != null
+      && sameTrackedInputs(inputs, readTrackedInputs())) cachedByMode.set(mode, { token: postToken, inputs, result: snapshot });
+    else cachedByMode.delete(mode);
     return result;
   };
 
@@ -251,7 +283,7 @@
   core.clearStateHotCache = invalidate;
   core.getStateHotCacheStatus = () => ({
     installed: true,
-    cacheReady: cachedByMode.size > 0 || authoritativeReadCache !== null,
+    cacheReady: cachedByMode.size > 0 || authoritativeReadCache !== null || uiProjectionCache !== null,
     cachedModes: Array.from(cachedByMode.keys()),
     authoritativeReadCached: authoritativeReadCache !== null,
     generation,
@@ -265,6 +297,7 @@
     storedFieldHits,
     storedFieldFallbacks,
     storedFieldTracedHits,
+    storedFieldColdReads,
     invalidations
   });
 })(typeof window !== 'undefined' ? window : globalThis);
