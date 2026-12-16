@@ -192,3 +192,62 @@ test('journal-aware projections still work without tracing',()=>{
   assert.equal(h.core.getStateHotCacheStatus().storedFieldHits,1);
   assert.equal(h.core.getStateHotCacheStatus().storedFieldTracedHits,0);
 });
+
+const TRACE_HISTORY='tp_perf_trace_pages_v1';
+const tracePage=(i,events=[])=>({id:'old-'+i,path:'/page-'+i,events});
+test('legacy trace history retains 30 previous sessions and reports exact evictions',()=>{
+ const seed=Array.from({length:30},(_,i)=>tracePage(i,[{name:'old',durationMs:1}]));
+ const {context,sessionStorage}=run('?perf=1',{[TRACE_HISTORY]:JSON.stringify(seed)});
+ const perf=context.TaskPointsPerf;
+ assert.equal(perf.buildReport().pageCount,31);
+ assert.equal(perf.persistCurrentPage(),true);
+ const saved=JSON.parse(sessionStorage.getItem(TRACE_HISTORY));
+ assert.equal(saved.pages.length,30);
+ assert.equal(saved.droppedPages,1);
+ assert.equal(saved.droppedEvents,1);
+ assert.equal(saved.pages[0].id,'old-1');
+ assert.equal(perf.persistCurrentPage(),true);
+ assert.equal(JSON.parse(sessionStorage.getItem(TRACE_HISTORY)).droppedPages,1);
+ const next=run('',sessionStorage.dump()).context.TaskPointsPerf.buildReport();
+ assert.equal(next.pageCount,31);
+ assert.equal(next.retention.droppedPages,1);
+ assert.equal(next.retention.droppedEvents,1);
+});
+test('history size cap evicts oldest pages and preserves newest page',()=>{
+ const events=Array.from({length:1000},(_,i)=>({name:'old',detail:{message:'x'.repeat(220)},durationMs:i}));
+ const {context,sessionStorage}=run('?perf=1',{[TRACE_HISTORY]:JSON.stringify(Array.from({length:7},(_,i)=>tracePage(i,events)))});
+ const perf=context.TaskPointsPerf;
+ assert.equal(perf.persistCurrentPage(),true);
+ const raw=sessionStorage.getItem(TRACE_HISTORY),saved=JSON.parse(raw);
+ assert.ok(raw.length<=1000000);
+ assert.ok(saved.droppedPages>0);
+ assert.equal(saved.pages.at(-1).id,perf.page.id);
+ assert.equal(saved.droppedEvents,saved.droppedPages*1000);
+});
+test('quota retry preserves newest session; total failure does not delete previous history',()=>{
+ const {context,sessionStorage}=run('?perf=1',{[TRACE_HISTORY]:JSON.stringify(Array.from({length:5},(_,i)=>tracePage(i,[{name:'old'}])))});
+ const originalSet=sessionStorage.setItem.bind(sessionStorage);
+ sessionStorage.setItem=(k,v)=>{if(k===TRACE_HISTORY&&JSON.parse(v).pages.length>2)throw Error('quota');originalSet(k,v);};
+ const perf=context.TaskPointsPerf;
+ assert.equal(perf.persistCurrentPage(),true);
+ const raw=sessionStorage.getItem(TRACE_HISTORY),saved=JSON.parse(raw);
+ assert.equal(saved.pages.length,2);assert.equal(saved.droppedPages,4);
+ sessionStorage.setItem=(k,v)=>{if(k===TRACE_HISTORY)throw Error('quota');originalSet(k,v);};
+ assert.equal(perf.persistCurrentPage(),false);
+ assert.equal(sessionStorage.getItem(TRACE_HISTORY),raw);
+ assert.equal(perf.buildReport().retention.persistFailed,true);
+});
+test('event cap is reported, repeat page persistence does not double count, clear resets retention',()=>{
+ const {context,sessionStorage}=run('?perf=1');
+ const perf=context.TaskPointsPerf;
+ for(let i=0;i<1300;i++)perf.mark('test');
+ const before=perf.buildReport();
+ assert.equal(before.pages[0].events.length,1200);
+ assert.ok(before.retention.droppedEvents>=100);
+ perf.persistCurrentPage();perf.persistCurrentPage();
+ assert.equal(perf.buildReport().retention.droppedEvents,before.retention.droppedEvents);
+ perf.clearTrace();
+ assert.equal(sessionStorage.getItem(TRACE_HISTORY),null);
+ assert.equal(perf.buildReport().retention.droppedEvents,0);
+ assert.equal(perf.buildReport().retention.droppedPages,0);
+});
