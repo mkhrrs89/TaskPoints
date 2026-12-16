@@ -9331,7 +9331,9 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     // This is the important part: old days stay normal.
     if (dayKeyStr < startKey) return null;
 
-    const streakDay = getHabitStreakDayForKey(habit, dayKeyStr, state, getIndexedFractions);
+    const streakDay = getIndexedFractions?.getStreakDay
+      ? getIndexedFractions.getStreakDay(habit, dayKeyStr)
+      : getHabitStreakDayForKey(habit, dayKeyStr, state, getIndexedFractions);
     if (streakDay <= 1) return null;
 
     const storedPoints = Number(entry?.points);
@@ -9528,14 +9530,14 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     return 'tasks';
   }
 
-  function createAggregationFreezeFractionsReader(state) {
+  function createAggregationFreezeFractionsReader(state, streakCache) {
     // Lazily index once, scoped strictly to this synchronous aggregation.
     // Use state.completions (not a potentially filtered aggregate input).
     // Preserve the first matching row per exact day key, including duplicates,
     // and keep habit and vice histories independent.
     let bySource;
     const empty = new Map();
-    return habit => {
+    const readFractions = habit => {
       if (!bySource) {
         bySource = new Map([['habit', new Map()], ['vice', new Map()]]);
         for (const entry of (Array.isArray(state?.completions) ? state.completions : [])) {
@@ -9551,29 +9553,84 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
       }
       return bySource.get(habit.category === 'vice' ? 'vice' : 'habit').get(String(habit.id)) || empty;
     };
+    if (streakCache) {
+      const currentHabits = new WeakMap();
+      readFractions.getStreakDay = (habit, dayKey) => {
+        let days = currentHabits.get(habit);
+        if (!days) {
+          // Freeze credits can change earlier and later scores after a
+          // backfill. Invalidate the ENTIRE affected habit, never just a day.
+          // Only memoize the streak length; completion points/formulas are
+          // always read fresh. Fraction order/first-row semantics are retained.
+          const key = JSON.stringify([habit.category, habit.id]);
+          const signature = JSON.stringify([habit, Array.from(readFractions(habit))]);
+          const prior = streakCache.previous.get(key);
+          days = prior?.signature === signature ? prior.days : new Map();
+          currentHabits.set(habit, days);
+          streakCache.next.set(key, { signature, days });
+        }
+        if (!days.has(dayKey)) {
+          days.set(dayKey, getHabitStreakDayForKey(habit, dayKey, state, readFractions));
+          streakCache.calculated += 1;
+        } else streakCache.reused += 1;
+        return days.get(dayKey);
+      };
+    }
+    return readFractions;
+  }
+
+  // Home owns this session-local memo. It keeps only habits used in the last
+  // successful aggregate and never caches settings-dependent point values.
+  function createHomeCompletionAggregator() {
+    let previous = new Map();
+    let priorState = null;
+    let priorZone = '';
+    return (completions, settings) => {
+      const zone = typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : '';
+      if (settings !== priorState || zone !== priorZone) previous = new Map();
+      const streakCache = { previous, next: new Map(), calculated: 0, reused: 0 };
+      const result = aggregateCompletionScores(completions, settings, true, streakCache);
+      previous = streakCache.next;
+      priorState = settings;
+      priorZone = zone;
+      global.TaskPointsPerf?.mark?.('home.derived.streakReuse', {
+        calculated: streakCache.calculated, reused: streakCache.reused
+      });
+      return { agg: result.agg, lifetimePoints: result.lifetimePoints };
+    };
   }
 
   function aggregateCompletionsByDate(completions, settings){
+    return aggregateCompletionScores(completions, settings, false).agg;
+  }
+
+  function aggregateCompletionScores(completions, settings, includeLifetime, streakCache){
     const dailyTotals   = {};
     const weeklyTotals  = {};
     const monthlyTotals = {};
 
-    if (!Array.isArray(completions)) return { dailyTotals, weeklyTotals, monthlyTotals };
+    let lifetimePoints = 0;
+    const agg = { dailyTotals, weeklyTotals, monthlyTotals };
+    if (!Array.isArray(completions)) return { agg, lifetimePoints };
 
     const calorieEntriesByDay = new Map();
-    const getIndexedFractions = createAggregationFreezeFractionsReader(settings);
+    const getIndexedFractions = createAggregationFreezeFractionsReader(settings, streakCache);
 
     completions.forEach(c => {
       if (!c || !c.completedAtISO) return;
 
       const d = new Date(c.completedAtISO);
-      if (!d || isNaN(d.getTime())) return;
+      if (!d || isNaN(d.getTime())) {
+        if (includeLifetime) lifetimePoints += pointsForCompletionInternal(c, settings, getIndexedFractions);
+        return;
+      }
 
       const dk = dateKey(d);
       const wk = isoWeekKey(d);
       const mk = monthKey(d);
 
       const pts = pointsForCompletionInternal(c, settings, getIndexedFractions);
+      if (includeLifetime) lifetimePoints += pts;
 
       dailyTotals[dk]   = addPoints(dailyTotals[dk], pts);
       weeklyTotals[wk]  = addPoints(weeklyTotals[wk], pts);
@@ -9602,7 +9659,7 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
       monthlyTotals[mk] = addPoints(monthlyTotals[mk], bonus);
     });
 
-    return { dailyTotals, weeklyTotals, monthlyTotals };
+    return { agg, lifetimePoints };
   }
 
   // Compute totals-with-inertia for ALL days in one pass (avoids O(N^2) callers)
@@ -11512,6 +11569,7 @@ simulateAiScoreForPlayerCore,
     moodPoints,
     categorizeCompletion,
     aggregateCompletionsByDate,
+    createHomeCompletionAggregator,
     computeInertia,
     computeDailyTotalsWithInertia,
     deriveTodayWithInertia,
