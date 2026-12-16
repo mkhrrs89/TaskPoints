@@ -72,3 +72,13 @@ test('An explicit destructive restore is not overridden by the stale-date guard'
   h.core.saveStateSnapshot(h.original,{immediateWrite:true,allowDestructiveOverwrite:true});
   assert.equal(h.read().completions[0].completedAtISO,h.original.completions[0].completedAtISO);
 });
+
+test('date edit records native prompt separately from applying the durable change',()=>{
+ const h=harness(),spans=[];
+ h.context.window={TaskPointsPerf:{span(name){spans.push('start:'+name);return ()=>spans.push('end:'+name);}}};
+ h.edit('completion');
+ assert.deepEqual(spans,['start:log.prompt.date','end:log.prompt.date','start:log.dateEdit.apply','end:log.dateEdit.apply']);
+ assert.equal(h.read().completions[0].dayKey,'2026-12-03');
+ spans.length=0;h.setInput(null);h.edit('completion');
+ assert.deepEqual(spans,['start:log.prompt.date','end:log.prompt.date']);
+});
