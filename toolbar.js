@@ -2227,12 +2227,6 @@ function getBestNotesTextFromStorageFallback() {
   let cacheAuthoritative = false;
 
   try {
-    const raw = localStorage.getItem(STORAGE_KEY_FALLBACK);
-    const state = raw ? (window.TaskPointsCore?.readTaskPointsStoredState ? TaskPointsCore.readTaskPointsStoredState(STORAGE_KEY_FALLBACK, {}) : parseTaskPointsRawFallback(raw, {})) : {};
-    stateNotes = typeof state.notes === 'string' ? state.notes : '';
-  } catch (_) {}
-
-  try {
     const cachedRaw = localStorage.getItem('taskpoints_notes_v1');
     cachePresent = cachedRaw !== null;
     cacheNotes = cachedRaw || '';
@@ -2241,6 +2235,15 @@ function getBestNotesTextFromStorageFallback() {
   } catch (_) {}
 
   if (cachePresent && (cacheDirty || cacheAuthoritative)) return cacheNotes;
+
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_FALLBACK);
+    const core = window.TaskPointsCore;
+    const state = !raw ? {} : typeof core?.readTaskPointsStoredUiFields === 'function'
+      ? core.readTaskPointsStoredUiFields(['notes'])
+      : core?.readTaskPointsStoredState ? core.readTaskPointsStoredState(STORAGE_KEY_FALLBACK, {}) : parseTaskPointsRawFallback(raw, {});
+    stateNotes = typeof state.notes === 'string' ? state.notes : '';
+  } catch (_) {}
   if (cacheNotes.trim() && !stateNotes.trim()) return cacheNotes;
   if (stateNotes.trim() && !cacheNotes.trim()) return stateNotes;
   if (cacheNotes === stateNotes) return cacheNotes;
