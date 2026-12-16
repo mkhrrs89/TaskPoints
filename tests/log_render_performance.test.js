@@ -40,7 +40,8 @@ test('Log optimized and legacy render identical rows, inertia, and pagination fo
  const optimized=harness(),legacy=harness({legacy:true});
  for(let i=0;i<4;i++){
   for(const h of [optimized,legacy]){h.page.selectPage(i);h.page.renderFull();}
-  assert.deepEqual(optimized.elements.logList,legacy.elements.logList);
+  // Each harness has its own simulated Element class. Compare rendered data, not prototypes or handlers.
+  assert.deepEqual(JSON.parse(JSON.stringify(optimized.elements.logList)),JSON.parse(JSON.stringify(legacy.elements.logList)));
   assert.equal(optimized.elements.logPagination.innerHTML,legacy.elements.logPagination.innerHTML);
  }
  assert.equal(optimized.counts().aggregateCalls,4);
