@@ -348,18 +348,27 @@
       let dataValue = 0;
       let dataPosition = 0;
 
+      // LZ writes each code least-significant-bit first. Reverse the code
+      // once, then fill output units in chunks rather than branching per bit.
+      // The emitted UTF-16 stream remains byte-for-byte compatible.
       const writeBits = (count, inputValue) => {
-        let value = inputValue;
-        for (let i = 0; i < count; i += 1) {
-          dataValue = (dataValue << 1) | (value & 1);
-          if (dataPosition === bitsPerChar - 1) {
-            dataPosition = 0;
+        let value = inputValue >>> 0;
+        value = ((value >>> 1) & 0x55555555) | ((value & 0x55555555) << 1);
+        value = ((value >>> 2) & 0x33333333) | ((value & 0x33333333) << 2);
+        value = ((value >>> 4) & 0x0f0f0f0f) | ((value & 0x0f0f0f0f) << 4);
+        value = ((value >>> 8) & 0x00ff00ff) | ((value & 0x00ff00ff) << 8);
+        value = ((value >>> 16) | (value << 16)) >>> 0;
+        while (count > 0) {
+          const take = Math.min(count, bitsPerChar - dataPosition);
+          dataValue = (dataValue << take) | (value >>> (32 - take));
+          value <<= take;
+          count -= take;
+          dataPosition += take;
+          if (dataPosition === bitsPerChar) {
             data.push(getCharFromInt(dataValue));
             dataValue = 0;
-          } else {
-            dataPosition += 1;
+            dataPosition = 0;
           }
-          value >>= 1;
         }
       };
 
