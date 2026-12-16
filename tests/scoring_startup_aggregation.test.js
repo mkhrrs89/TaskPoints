@@ -98,3 +98,21 @@ test('calendar lookup reuse preserves week and month boundaries and row order',(
  assert.deepEqual(result.weeklyTotals,{'2026-W52':2,'2026-W53':6,'2027-W01':5});
  assert.deepEqual(result.monthlyTotals,{'2026-12':4,'2027-01':9});
 });
+
+test('Log batch scoring matches each direct score with full history and filtered rows',()=>{
+ const {core}=harness(),state=fixture(core);
+ const rows=filtered(state).concat([{title:'Sleep Score (80)',points:10},{title:'Ordinary',points:5},{title:'Inertia Bonus — Avg 10',source:'inertia',points:1.5}]);
+ const expected=rows.map(row=>core.pointsForCompletion(row,state));let scans=0;
+ state.completions.push({get source(){scans++;return 'task'}});
+ assert.deepEqual(core.pointsForCompletionBatch(rows,state),expected);
+ assert.equal(scans,1);
+});
+test('Log inertia batch matches independent calls even across missing days',()=>{
+ const {core}=harness();
+ const totals={'2026-12-01':12,'2026-12-03':27,'2026-12-07':-4,'2026-12-08':16};
+ const dates=['2026-12-01','2026-12-02','2026-12-03','2026-12-04','2026-12-05','2026-12-07','2026-12-08','2026-12-09','invalid','2026-12-02'];
+ const settings={scoringSettings:{}};
+ const actual=core.computeInertiaForDates(totals,dates,settings);
+ for(const date of dates)assert.deepEqual(actual.get(date),core.computeInertia(totals,date,settings));
+ assert.equal(core.computeInertiaForDates(totals,[],settings).size,0);
+});
