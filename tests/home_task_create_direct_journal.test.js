@@ -6,12 +6,17 @@ const home = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 const journal = fs.readFileSync(path.join(__dirname, '..', 'task_mutation_journal.js'), 'utf8');
 const start = home.indexOf('function addTask(){');
 const end = home.indexOf('function setDueToday()', start);
-const source = home.slice(start, end);
+const notesStart = home.indexOf('function normalizeTaskNotes(value) {');
+const notesEnd = home.indexOf('\n}', notesStart) + 2;
+assert.ok(notesStart >= 0 && notesEnd > notesStart, 'task notes normalizer must exist');
+const source = home.slice(notesStart, notesEnd) + '\n' + home.slice(start, end);
 function harness({fail=false, legacy=false, stale=false, failSave=false, scheduleThrows=false}={}) {
   const events=[], frames=[], records=new Map();
   let id=0, writes=0;
   const state={tasks:[{id:'old',title:'Old'}],completions:[{id:'existing',points:12}],goldLedger:[{id:'gold'}]};
   const fields=Object.fromEntries(Object.entries({titleInput:'New task',pointsInput:'4.5',dueDateInput:'2026-12-05',importanceInput:'Critical',repeatInput:'custom',repeatCustomCount:'2',repeatCustomUnit:'week',tagsInput:'Work, Home'}).map(([k,value])=>[k,{value}]));
+  fields.taskNotesInput = {value:'Buy ingredients\nCook dinner'};
+  fields.taskNotesChecklistInput = {checked:true};
   const storage={getItem:k=>records.get(k)??null,setItem(k,v){if(fail)throw Error('quota');records.set(k,String(v));writes++;events.push('journal');},removeItem:k=>records.delete(k)};
   const quiet={warn(){},error(){},log(){}};
   const core={STORAGE_KEY:'taskpoints_v1',loadAppState:()=>({state}),saveStateSnapshot:()=>{throw Error('unexpected full save');},readTaskPointsStoredState:()=>state};
@@ -28,6 +33,9 @@ test('Create durably journals all task fields and closes before deferred list re
   assert.equal(task.title,'New task');assert.equal(task.points,4.5);assert.equal(task.importance,'Critical');assert.equal(task.dueDateISO,'2026-12-05');
   assert.deepEqual(task.recurrence,{mode:'custom',customCount:2,customUnit:'week'});
   assert.deepEqual(task.tags,['Work','Home']);
+  assert.equal(task.notes,'Buy ingredients\nCook dinner');
+  assert.equal(task.notesMode,'checklist');
+  assert.deepEqual(task.notesCheckedLines,[]);
   const saved=h.core.applyPendingTaskMutations({tasks:[{id:'old'}],completions:[]});
   assert.equal(saved.tasks.find(t=>t.id===task.id).title,'New task');
   assert.equal(h.state.completions[0].points,12);assert.equal(h.state.goldLedger[0].id,'gold');
