@@ -69,3 +69,32 @@ test('index is rebuilt after history changes without mutating input',()=>{
  const after=JSON.stringify(state);
  assert.deepEqual(core.aggregateCompletionsByDate(rows,state).dailyTotals,referenceDaily(core,rows,state));assert.equal(JSON.stringify(state),after);
 });
+
+test('shared habit lookup preserves first strict-ID match and fresh state across aggregates',()=>{
+ const {core}=harness();
+ const dates=['2026-12-30','2026-12-31','2027-01-01'];
+ const first={id:'x',category:'habit',streakMultiplierEnabled:true,streakMultiplierStartDateKey:dates[0],doneKeys:dates,pointsPerDay:4};
+ const second={...first,streakMultiplierEnabled:false};
+ const numeric={...first,id:7};
+ const state={habits:[first,second,numeric],scoringSettings:{},completions:[]};
+ state.completions=dates.flatMap(day=>['x',7,'7'].map(habitId=>({source:'habit',habitId,dayKey:day,completedAtISO:day+'T12:00:00',points:10})));
+ assert.deepEqual(core.aggregateCompletionsByDate(state.completions,state).dailyTotals,referenceDaily(core,state.completions,state));
+ state.habits.reverse();
+ assert.deepEqual(core.aggregateCompletionsByDate(state.completions,state).dailyTotals,referenceDaily(core,state.completions,state));
+});
+
+test('calendar lookup reuse preserves week and month boundaries and row order',()=>{
+ const {core}=harness();
+ const rows=[
+  {title:'Task',points:2,completedAtISO:'2026-12-27T23:59:59'},
+  {title:'Task',points:3,completedAtISO:'2026-12-28T00:00:01'},
+  {title:'Task',points:4,completedAtISO:'2027-01-01T12:00:00'},
+  {title:'Task',points:-1,completedAtISO:'2026-12-28T23:59:59'},
+  {title:'Task',points:5,completedAtISO:'2027-01-04T12:00:00'},
+  {title:'Task',points:100,completedAtISO:'invalid'}
+ ];
+ const result=core.aggregateCompletionsByDate(rows,{scoringSettings:{}});
+ assert.deepEqual(result.dailyTotals,{'2026-12-27':2,'2026-12-28':2,'2027-01-01':4,'2027-01-04':5});
+ assert.deepEqual(result.weeklyTotals,{'2026-W52':2,'2026-W53':6,'2027-W01':5});
+ assert.deepEqual(result.monthlyTotals,{'2026-12':4,'2027-01':9});
+});
