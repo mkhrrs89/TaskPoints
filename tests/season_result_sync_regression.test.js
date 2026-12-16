@@ -453,3 +453,28 @@ test('existing stale series game result is refreshed from matching matchup canon
   assert.equal(repaired.gameResults[0].playerAScore, 61.02);
   assert.equal(repaired.gameResults[0].playerBScore, 34.2);
 });
+
+test('protected Play-In slots share one full evidence index without changing either winner', () => {
+  const season = makePlayInSeason();
+  let scans = 0;
+  const state = {currentSeason:season,matchups:playInMatchups(),get gameHistory(){scans++;return [];}};
+  const repaired = core.repairPlayInSeriesFromProtectedRoundOf32Slots(season,{state,nowISO:'2026-06-07T00:00:00.000Z'});
+  assert.equal(repaired.ok,true);
+  assert.equal(scans,1);
+  assert.equal(repaired.season.series.season_1_june_2026_play_in_1.winnerId,'B');
+  assert.equal(repaired.season.series.season_1_june_2026_play_in_2.winnerId,'C');
+});
+
+test('ordinary drip cleanup never scans historical scores; recovery still excludes finalized old scores',()=>{
+  let reads=0;
+  const state={
+    gameHistory:[{get date(){reads++;return '2026-12-10';},playerId:'a'}],
+    opponentDripSchedules:[{date:'2026-12-16',playerId:'b'},{date:'2026-12-10',playerId:'a'},{date:'2026-12-10',playerId:'c'}]
+  };
+  const ordinary=core.cleanupOpponentDripSchedules(state,{todayKey:'2026-12-16'});
+  assert.equal(reads,0);
+  assert.deepEqual(ordinary.opponentDripSchedules,[state.opponentDripSchedules[0]]);
+  const recovery=core.cleanupOpponentDripSchedules(state,{todayKey:'2026-12-16',todayOnly:false});
+  assert.equal(reads,1);
+  assert.deepEqual(recovery.opponentDripSchedules,[state.opponentDripSchedules[0],state.opponentDripSchedules[2]]);
+});
