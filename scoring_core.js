@@ -9766,11 +9766,11 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     let previous = new Map();
     let priorState = null;
     let priorZone = '';
-    return (completions, settings) => {
+    return (completions, settings, onDatedCompletion) => {
       const zone = typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : '';
       if (settings !== priorState || zone !== priorZone) previous = new Map();
       const streakCache = { previous, next: new Map(), calculated: 0, reused: 0 };
-      const result = aggregateCompletionScores(completions, settings, true, streakCache);
+      const result = aggregateCompletionScores(completions, settings, true, streakCache, onDatedCompletion);
       previous = streakCache.next;
       priorState = settings;
       priorZone = zone;
@@ -9793,7 +9793,7 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     return aggregateCompletionScores(completions, settings, false).agg;
   }
 
-  function aggregateCompletionScores(completions, settings, includeLifetime, streakCache){
+  function aggregateCompletionScores(completions, settings, includeLifetime, streakCache, onDatedCompletion){
     const dailyTotals   = {};
     const weeklyTotals  = {};
     const monthlyTotals = {};
@@ -9816,6 +9816,8 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
       }
 
       const dk = dateKey(d);
+      // Home can build its display indexes from this same valid local date.
+      if (typeof onDatedCompletion === 'function') onDatedCompletion(c, dk, d.getTime());
       let calendar = calendarKeysByDay.get(dk);
       if (!calendar) {
         calendar = { wk: isoWeekKey(d), mk: monthKey(d) };

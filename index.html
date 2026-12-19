@@ -2190,51 +2190,44 @@ function getDerived(){
   }
   const batchAggregate = _derived.homeCompletionAggregator;
 
-  // one pass through completions for display indexes
-  for (const c of comps){
-    if (!c || !c.completedAtISO) continue;
-
-    if (!batchAggregate) _derived.lifetimePoints += getCompletionPoints(c);
-    
-    const d = new Date(c.completedAtISO);
-    if (isNaN(d.getTime())) continue;
-
-    // group by day key (for "today breakdown" etc)
-    d.setHours(0,0,0,0);
-    const k = dateKey(d);
-    let arr = _derived.byDay.get(k);
-    if (!arr){
-      arr = [];
-      _derived.byDay.set(k, arr);
-    }
-    arr.push(c);
-
-    // category lists (match your existing history filters)
-      const t = typeof c.title === 'string' ? c.title : '';
-
-      if (t.startsWith('Mood Score')) _derived.moodEntries.push(c);
-      if (t.startsWith('Work Score')) _derived.workEntries.push(c);
-      if (t.startsWith('Sleep Score')) _derived.sleepEntries.push(c);
-      if (t.startsWith('Calories')) _derived.caloriesEntries.push(c);
-
-
+  // Reuse the scorer's calendar key and timestamp. Keep numeric sort keys
+  // only for the four history lists, scoped to this rebuild.
+  const timestamps = new Map();
+  function indexCompletion(c, key, time) {
+    let rows = _derived.byDay.get(key);
+    if (!rows) _derived.byDay.set(key, rows = []);
+    rows.push(c);
+    const title = typeof c.title === 'string' ? c.title : '';
+    if (title.startsWith('Mood Score')) _derived.moodEntries.push(c);
+    else if (title.startsWith('Work Score')) _derived.workEntries.push(c);
+    else if (title.startsWith('Sleep Score')) _derived.sleepEntries.push(c);
+    else if (title.startsWith('Calories')) _derived.caloriesEntries.push(c);
+    else return;
+    timestamps.set(c, time);
   }
 
-  // sort once (instead of per-render per-history)
-  const byNewest = (a, b) => new Date(b.completedAtISO) - new Date(a.completedAtISO);
+  if (batchAggregate) {
+    const scored = batchAggregate(comps, state, indexCompletion);
+    _derived.agg = scored.agg;
+    _derived.lifetimePoints = scored.lifetimePoints;
+  }
+  // Older cached bundles ignore the callback. An empty index also covers
+  // legacy pages without a batch scorer and histories with no valid dates.
+  if (!_derived.byDay.size) {
+    for (const c of comps) {
+      if (!c || !c.completedAtISO) continue;
+      if (!batchAggregate) _derived.lifetimePoints += getCompletionPoints(c);
+      const d = new Date(c.completedAtISO);
+      if (Number.isFinite(d.getTime())) indexCompletion(c, dateKey(d), d.getTime());
+    }
+  }
+  if (!batchAggregate) _derived.agg = aggregateCompletionsByDate(comps);
+
+  const byNewest = (a, b) => timestamps.get(b) - timestamps.get(a);
   _derived.moodEntries.sort(byNewest);
   _derived.workEntries.sort(byNewest);
   _derived.caloriesEntries.sort(byNewest);
   _derived.sleepEntries.sort(byNewest);
-
-  // Keep the legacy path available during mixed-version deployment.
-  if (batchAggregate) {
-    const scored = batchAggregate(comps, state);
-    _derived.agg = scored.agg;
-    _derived.lifetimePoints = scored.lifetimePoints;
-  } else {
-    _derived.agg = aggregateCompletionsByDate(comps);
-  }
 
   _derived.builtRev = _derived.rev;
   _derived.builtState = state;

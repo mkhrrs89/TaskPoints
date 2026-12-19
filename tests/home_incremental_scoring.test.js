@@ -60,3 +60,46 @@ test('Home derived cache uses shared batch aggregator and preserves display inde
  const expected=second.lifetimePoints;window.TaskPointsCore={};api.markCompletionsDirty();
  assert.equal(api.getDerived().lifetimePoints,expected);
 });
+
+test('Home indexes local days once and preserves history order across mixed bundles', () => {
+  const { core } = loadCore();
+  const page = sources['index.html'];
+  const start = page.indexOf('const _derived = {');
+  const fragment = page.slice(start, page.indexOf('// ---------- /Derived cache ----------', start));
+  const rows = [
+    { title: 'Mood Score A', completedAtISO: '2026-11-01T01:30:00-04:00', points: 1 },
+    { title: 'Mood Score B', completedAtISO: '2026-11-01T01:30:00-05:00', points: 2 },
+    { title: 'Mood Score C', completedAtISO: '2026-11-01T06:30:00Z', points: 3 },
+    { title: 'Work Score', completedAtISO: '2026-12-01T02:00:00Z', points: 4 },
+    { title: 'Calories (1900)', completedAtISO: '2026-03-08T03:01:00-04:00', points: 5 },
+    { title: 'Sleep Score', completedAtISO: '2026-12-01T23:15:00-05:00', points: 6 },
+    { title: 'Task', completedAtISO: '2026-11-01T06:30:00Z', points: 7 },
+    { title: 'Mood Score invalid', completedAtISO: 'bad', points: 8 },
+    { title: 'Work Score missing', points: 9 }
+  ];
+  const state = { completions: rows, habits: [] };
+  const expected = new Map();
+  for (const row of rows.slice(0, 7)) {
+    const key = core.dateKey(new Date(row.completedAtISO));
+    if (!expected.has(key)) expected.set(key, []);
+    expected.get(key).push(row);
+  }
+  const old = core.createHomeCompletionAggregator();
+  const legacy = { createHomeCompletionAggregator: () => (entries, settings) => old(entries, settings) };
+  for (const bundle of [core, legacy, {}]) {
+    let parsed = 0;
+    class DisplayDate extends Date { constructor(...args) { super(...args); parsed++; } }
+    const result = new Function('state', 'window', 'dateKey', 'getCompletionPoints',
+      'aggregateCompletionsByDate', 'Date', fragment + ';return getDerived();')(
+      state, { TaskPointsCore: bundle }, core.dateKey, c => core.pointsForCompletion(c, state),
+      entries => core.aggregateCompletionsByDate(entries, state), DisplayDate);
+    assert.equal(parsed, bundle === core ? 0 : 8);
+    assert.deepEqual(result.byDay, expected);
+    assert.deepEqual(result.moodEntries, [rows[1], rows[2], rows[0]]);
+    assert.equal(result.workEntries[0], rows[3]);
+    assert.equal(result.caloriesEntries[0], rows[4]);
+    assert.equal(result.sleepEntries[0], rows[5]);
+    assert.deepEqual(result.agg, core.aggregateCompletionsByDate(rows, state));
+    assert.equal(result.lifetimePoints, rows.slice(0, 8).reduce((n,c) => n + core.pointsForCompletion(c,state), 0));
+  }
+});
