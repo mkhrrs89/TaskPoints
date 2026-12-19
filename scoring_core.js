@@ -740,6 +740,10 @@
     if (!raw) return raw;
     const parsed = JSON.parse(raw);
     if (!isCompressedTaskPointsStorageWrapper(parsed)) return raw;
+    return decodeCompressedWrapper(parsed);
+  }
+
+  function decodeCompressedWrapper(parsed) {
     if (typeof parsed.data !== 'string') throw new Error('TaskPoints compressed storage decode failed: wrapper data is missing or invalid.');
     try {
       return decompressStorageString(parsed.data);
@@ -748,10 +752,43 @@
     }
   }
 
+  // The loader and direct readers share only immutable text during startup.
+  // Never cache normalized objects or journal results here. Even on a hit,
+  // callers unpack a fresh graph and run their own current journal replay.
+  let startupDecode = null;
+  const startupDecodeUntil = Date.now() + 8000;
+  function releaseStartupDecode() { startupDecode = null; }
+
   function parseTaskPointsStorageJson(raw, fallback = {}) {
     if (!raw) return fallback;
     const decodedRaw = decodeTaskPointsStorageJson(raw);
     return unpackTaskPointsStorageState(JSON.parse(decodedRaw) || fallback);
+  }
+
+  function parseStartupStorageJson(raw, fallback = {}) {
+    if (!raw) return fallback;
+    if (startupDecode && Date.now() < startupDecodeUntil && startupDecode.raw === raw) {
+      const parsed = JSON.parse(startupDecode.text);
+      global.TaskPointsPerf?.mark?.('storage.startupDecodeHit');
+      return unpackTaskPointsStorageState(parsed || fallback);
+    }
+    const outer = JSON.parse(raw);
+    if (!isCompressedTaskPointsStorageWrapper(outer)) {
+      return unpackTaskPointsStorageState(outer || fallback);
+    }
+    const text = decodeCompressedWrapper(outer);
+    const result = unpackTaskPointsStorageState(JSON.parse(text) || fallback);
+    const remaining = startupDecodeUntil - Date.now();
+    // Bound retained strings to one entry, at most 16 Mi characters total.
+    if (remaining > 0 && typeof raw === 'string' && raw.length + text.length <= 16 * 1024 * 1024
+        && typeof global.setTimeout === 'function') {
+      if (!startupDecode) {
+        global.setTimeout(releaseStartupDecode, remaining)?.unref?.();
+        global.addEventListener?.('pagehide', releaseStartupDecode, { once: true });
+      }
+      startupDecode = { raw, text };
+    }
+    return result;
   }
 
 function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
@@ -807,7 +844,8 @@ function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
     const key = storageKey || STORAGE_KEY;
     const raw = localStorage.getItem(key);
     if (!raw) return fallback;
-    const state = parseTaskPointsStorageJson(raw, fallback || {});
+    const state = key === STORAGE_KEY ? parseStartupStorageJson(raw, fallback || {})
+      : parseTaskPointsStorageJson(raw, fallback || {});
     // Keep direct shared-reader consumers (older pages) current too.
     if (key === STORAGE_KEY && state) {
       applyPendingHabitDeltas(state);
@@ -6612,7 +6650,7 @@ workHistory: Array.isArray(src.workHistory) ? src.workHistory : [],
           const sharedParser = global.TaskPointsCore?.parseTaskPointsStorageJson;
           parsed = (typeof sharedParser === 'function' && sharedParser !== parseTaskPointsStorageJson
             ? sharedParser.call(global.TaskPointsCore, raw, {})
-            : parseTaskPointsStorageJson(raw, {})) || {};
+            : parseStartupStorageJson(raw, {})) || {};
           storageKeysFound.push(STORAGE_KEY);
         }
       }
@@ -11675,7 +11713,7 @@ return Number(cappedScore.toFixed(1));
     readTaskPointsStoredState,
     serializeTaskPointsStoredState,
     writeTaskPointsStoredState,
-    parseTaskPointsStorageJson,
+    parseTaskPointsStorageJson: parseStartupStorageJson,
     safeReplaceTaskPointsStorage,
     scheduleInteractiveRecompress,
     flushPendingInteractiveRecompresses,
