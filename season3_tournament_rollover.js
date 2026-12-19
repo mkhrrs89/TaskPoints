@@ -352,7 +352,12 @@
 
   if (global.document) {
     try {
-      persistAutomaticRollover();
+      // Only the automatic boot hook can skip the state read. Explicit calls
+      // still support late rollover and return the normalized state.
+      const day = effectiveDateKey();
+      if (day >= TOURNAMENT_START && day <= TOURNAMENT_END) {
+        persistAutomaticRollover({ effectiveDateKey: day });
+      }
     } catch (error) {
       console.error('Season 3 automatic October rollover failed', error);
     }
