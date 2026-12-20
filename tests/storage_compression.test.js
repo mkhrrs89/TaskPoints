@@ -538,6 +538,9 @@ test('optimized LZ16 compressor keeps legacy bytes for representative TaskPoints
     chars.push(String.fromCharCode((seed >>> 16) & 65535));
   }
   fixtures.push([chars.join(''), '8837fced', 270881]);
+  // Force dictionary overflow, then revisit phrases stored in the spill Map.
+  const prefix = Array.from({length:16000}, (_,i) => String.fromCharCode(i+256)).join('');
+  fixtures.push([prefix + prefix.slice(-4096).repeat(3), 'ff38b437', 37753]);
   for (const [input, expectedHash, expectedChars] of fixtures) {
     const compressed = core.compressStorageString(input);
     assert.equal(compressed.length, expectedChars, 'legacy compressed length must match');
@@ -562,4 +565,22 @@ test('optimized LZ16 still supports verified full-state saves', () => {
   for (const key of ['gameHistory', 'matchups', 'completions', 'reminders']) {
     assert.deepEqual(decoded[key].map(row => row.id), snapshot[key].map(row => row.id));
   }
+});
+
+test('large compression table allocation failure preserves exact LZ16 output', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'scoring_core.js'), 'utf8');
+  const win = {};
+  let rejected = 0;
+  class LimitedTable extends Uint32Array {
+    constructor(length) {
+      if (length > 1024) { rejected++; throw new RangeError('allocation'); }
+      super(length);
+    }
+  }
+  new Function('window', 'Uint32Array', source)(win, LimitedTable);
+  const raw = JSON.stringify(Array.from({length:4000}, (_,i) => ({id:i, title:'Task '+i})));
+  const encoded = win.TaskPointsCore.compressStorageString(raw);
+  assert.equal(rejected, 1);
+  assert.equal(encoded, core.compressStorageString(raw));
+  assert.equal(core.decompressStorageString(encoded), raw);
 });

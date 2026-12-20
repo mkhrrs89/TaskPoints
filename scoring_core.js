@@ -377,7 +377,7 @@
   const TaskPointsLZString = createTaskPointsLZString();
   function createTaskPointsLZString() {
     const f = String.fromCharCode;
-    function compress(uncompressed, bitsPerChar, getCharFromInt) {
+    function compress(uncompressed, bitsPerChar) {
       if (uncompressed == null) return "";
       // LZ-String's dictionary is logically a (phrase, next UTF-16 code unit)
       // trie. Numeric transitions avoid building and hashing temporary strings
@@ -385,12 +385,42 @@
       // The on-disk LZ16 wrapper, decode path, and safety checks do not change.
       const charDictionary = new Int32Array(65536);
       const newCharacterCodes = [];
-      const transitions = new Map();
+      // Flat lookup table for the common case. Keep exact numeric keys:
+      // the hash selects a slot only, never the phrase itself. Stop filling
+      // at 65% and spill into a Map to bound probing and temporary buffers.
+      let capacity = 1024;
+      while (capacity < uncompressed.length / 5 && capacity < 2097152) capacity *= 2;
+      let keys, codes;
+      try {
+        keys = new Float64Array(capacity);
+        codes = new Uint32Array(capacity);
+      } catch (error) {
+        // A large contiguous allocation may fail on mobile. Use a small
+        // table and the ordinary Map spill path instead of aborting a save.
+        if (capacity === 1024) throw error;
+        capacity = 1024;
+        keys = new Float64Array(capacity);
+        codes = new Uint32Array(capacity);
+      }
+      const mask = capacity - 1;
+      const limit = Math.floor(capacity * 0.65);
+      let used = 0;
+      let overflow = null;
       let wCode = 0;
       let dictSize = 3;
       let enlargeIn = 2;
       let numBits = 2;
+      // Convert output in small blocks instead of retaining a string per unit.
       const data = [];
+      const block = new Uint16Array(4096);
+      let offset = 0;
+      function append(value) {
+        block[offset++] = value + 32;
+        if (offset === block.length) {
+          data.push(f(...block));
+          offset = 0;
+        }
+      }
       let dataValue = 0;
       let dataPosition = 0;
 
@@ -411,7 +441,7 @@
           count -= take;
           dataPosition += take;
           if (dataPosition === bitsPerChar) {
-            data.push(getCharFromInt(dataValue));
+            append(dataValue);
             dataValue = 0;
             dataPosition = 0;
           }
@@ -453,12 +483,26 @@
         }
         // Exact numeric key for every practical browser dictionary size.
         const key = wCode * 65536 + character;
-        const extensionCode = transitions.get(key);
-        if (extensionCode !== undefined) {
+        const hash = Math.imul(wCode, 0x9e3779b1) ^ Math.imul(character, 0x85ebca6b);
+        let slot = (hash ^ (hash >>> 16)) & mask;
+        let probes = 0;
+        while (codes[slot] && keys[slot] !== key && probes < 32) {
+          slot = (slot + 1) & mask;
+          probes++;
+        }
+        const extensionCode = keys[slot] === key ? codes[slot] : overflow?.get(key);
+        if (extensionCode) {
           wCode = extensionCode;
         } else {
           emit(wCode);
-          transitions.set(key, dictSize++);
+          if (!codes[slot] && used < limit) {
+            keys[slot] = key;
+            codes[slot] = dictSize++;
+            used++;
+          } else {
+            if (!overflow) overflow = new Map();
+            overflow.set(key, dictSize++);
+          }
           wCode = characterCode;
         }
       }
@@ -467,11 +511,12 @@
       while (true) {
         dataValue <<= 1;
         if (dataPosition === bitsPerChar - 1) {
-          data.push(getCharFromInt(dataValue));
+          append(dataValue);
           break;
         }
         dataPosition += 1;
       }
+      if (offset) data.push(f(...block.subarray(0, offset)));
       return data.join('');
     }
     function decompress(length, resetValue, getNextValue) {
@@ -492,7 +537,7 @@
       }
     }
     return {
-      compressToUTF16(input) { if (input == null) return ''; return compress(input, 15, (a) => f(a + 32)) + ' '; },
+      compressToUTF16(input) { if (input == null) return ''; return compress(input, 15) + ' '; },
       decompressFromUTF16(compressed) { if (compressed == null) return ''; if (compressed === '') return null; return decompress(compressed.length, 16384, (index) => compressed.charCodeAt(index) - 32); }
     };
   }
