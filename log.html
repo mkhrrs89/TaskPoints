@@ -590,12 +590,13 @@ function getCompletionPoints(entry) {
   return Number(entry?.points) || 0;
 }
 
-function buildVisibleInertiaEntries(completions, pageKeys) {
+function buildVisibleInertiaEntries(completions, pageKeys, snapshot) {
   if (!Array.isArray(pageKeys) || pageKeys.length === 0) return [];
   if (!window.TaskPointsCore?.aggregateCompletionsByDate) return [];
   const endTiming = window.TaskPointsPerf?.span?.('log.inertia', { rows: completions.length, days: pageKeys.length });
   try {
-  const { dailyTotals } = TaskPointsCore.aggregateCompletionsByDate(completions, state);
+  const dailyTotals = snapshot?.dailyTotals ?? TaskPointsCore.aggregateCompletionsByDate(completions, state).dailyTotals;
+  if (snapshot) snapshot.dailyTotals = dailyTotals;
   const projected = TaskPointsCore.computeInertiaForDates?.(dailyTotals, pageKeys, state);
   return pageKeys.flatMap(dateKeyStr => {
     const { inertia, average } = projected?.get(dateKeyStr) || TaskPointsCore.computeInertia(dailyTotals, dateKeyStr, state);
@@ -727,21 +728,33 @@ function getBaseRows() {
     .map(item => item.row);
 }
 
-function getLogPageScope(baseRows) {
-  const keyedRows = baseRows.map(entry => ({entry, key: getCompletionDateKey(entry)}));
-  const dayKeys = Array.from(new Set(keyedRows.map(item => item.key).filter(Boolean)));
+function indexLogRows(baseRows) {
+  const pageByDay = new Map();
+  const pages = [];
+  // Append in original sort order, including interleaved fallback day keys.
+  for (const entry of baseRows) {
+    const key = getCompletionDateKey(entry);
+    if (!key) continue;
+    if (!pageByDay.has(key)) pageByDay.set(key, Math.floor(pageByDay.size / DAYS_PER_PAGE));
+    const page = pageByDay.get(key);
+    (pages[page] ??= []).push(entry);
+  }
+  return { pages, dayKeys: Array.from(pageByDay.keys()) };
+}
+
+function getLogPageScope(baseRows, index = indexLogRows(baseRows)) {
+  const { pages, dayKeys } = index;
   const totalPages = Math.max(1, Math.ceil(Math.max(dayKeys.length, 1) / DAYS_PER_PAGE));
   if (!Number.isFinite(currentLogPage)) currentLogPage = 0;
   currentLogPage = Math.min(Math.max(currentLogPage, 0), Math.max(totalPages - 1, 0));
   const pageStart = currentLogPage * DAYS_PER_PAGE;
   const pageEnd = pageStart + DAYS_PER_PAGE;
   const pageKeys = dayKeys.slice(pageStart, pageEnd);
-  const pageKeySet = new Set(pageKeys);
-  const visibleBaseRows = keyedRows.filter(item => pageKeySet.has(item.key)).map(item => item.entry);
+  const visibleBaseRows = pages[currentLogPage] || [];
   return { dayKeys, totalPages, pageStart, pageEnd, pageKeys, visibleBaseRows };
 }
 
-function renderRows(rows, dayKeys, totalPages, pageStart, pageEnd) {
+function renderRows(rows, dayKeys, totalPages, pageStart, pageEnd, snapshot) {
   const list=$('logList'), empty=$('empty'), pagination=$('logPagination');
   list.innerHTML='';
   if (pagination) pagination.innerHTML = '';
@@ -866,7 +879,8 @@ function renderRows(rows, dayKeys, totalPages, pageStart, pageEnd) {
           currentLogPage = clamped;
           const finish = window.TaskPointsPerf?.span?.('log.pagination', { direction: action });
           try {
-            render();
+            if (snapshot && logEnhancedReady) renderFull(snapshot);
+            else render();
             window.scrollTo({ top: 0, behavior: 'smooth' });
           } finally { finish?.(); }
         };
@@ -915,10 +929,17 @@ function renderBaseOnly(){
   if (window.TP_DEBUG_PERF) console.log('[log:perf] renderBaseOnlyMs', (performance.now() - perfStart).toFixed(1));
 }
 
-function renderFull(){
+function renderFull(previous){
   const perfStart = performance.now();
   const empty=$('empty'), pagination=$('logPagination'), list=$('logList');
-  const baseRows = getBaseRows();
+  // Only pagination buttons carry this snapshot. Edits, deletions, migrations
+  // and normal renders never pass it, even after in-place changes.
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const today = new Date().toDateString();
+  const reuse = previous && previous.source === state && previous.rows === state.completions
+    && previous.count === state.completions?.length && previous.zone === zone && previous.today === today
+    && previous.habits === state.habits && previous.settings === state.scoringSettings;
+  const baseRows = reuse ? previous.baseRows : getBaseRows();
   if(!baseRows.length){
     list.innerHTML = '';
     empty.style.display='block';
@@ -930,8 +951,14 @@ function renderFull(){
     return;
   }
 
-  const { dayKeys, totalPages, pageStart, pageEnd, pageKeys, visibleBaseRows } = getLogPageScope(baseRows);
-  const visibleInertiaRows = buildVisibleInertiaEntries(baseRows, pageKeys);
+  const snapshot = reuse ? previous : {
+    source: state, rows: state.completions, count: state.completions?.length,
+    habits: state.habits, settings: state.scoringSettings, zone, today,
+    baseRows, index: indexLogRows(baseRows)
+  };
+  if (reuse) window.TaskPointsPerf?.mark?.('log.paginationReuse');
+  const { dayKeys, totalPages, pageStart, pageEnd, pageKeys, visibleBaseRows } = getLogPageScope(baseRows, snapshot.index);
+  const visibleInertiaRows = buildVisibleInertiaEntries(baseRows, pageKeys, snapshot);
   const visibleRows = [...visibleBaseRows, ...visibleInertiaRows]
     .sort((a,b)=> new Date(b.completedAtISO)-new Date(a.completedAtISO));
 
@@ -952,7 +979,7 @@ function renderFull(){
     return renderFull();
   }
 
-  renderRows(visibleRows, dayKeys, totalPages, pageStart, pageEnd);
+  renderRows(visibleRows, dayKeys, totalPages, pageStart, pageEnd, snapshot);
   if (window.TP_DEBUG_PERF) console.log('[log:perf] renderFullMs', (performance.now() - perfStart).toFixed(1));
 }
 

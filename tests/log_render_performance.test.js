@@ -6,7 +6,7 @@ const logSource = fs.readFileSync(path.join(__dirname,'..','log.html'),'utf8');
 const coreSource = fs.readFileSync(path.join(__dirname,'..','scoring_core.js'),'utf8');
 
 function harness({legacy=false}={}) {
- const window={TP_DEBUG_PERF:false};
+ const window={TP_DEBUG_PERF:false,scrollTo(){}};
  const timings=[];
  window.TaskPointsPerf={span(name,detail){return ()=>timings.push({name,detail});}};
  new Function('window','localStorage','console',coreSource)(window,{getItem:()=>null,setItem(){},removeItem(){}},{warn(){},error(){},debug(){},log(){}});
@@ -59,4 +59,60 @@ test('Log cached timestamp sort and page grouping preserve original ordering and
  assert.deepEqual(rows.map(c=>c.id),reference.map(c=>c.id));
  const allKeys=Array.from(new Set(reference.map(c=>{const d=new Date(c.completedAtISO);return isNaN(d)?c.dayKey:h.core.dateKey(d)}).filter(Boolean)));
  for(let i=0;i<4;i++){h.page.selectPage(i);const scope=h.page.getLogPageScope(rows);assert.deepEqual(scope.pageKeys,allKeys.slice(i*15,i*15+15));}
+});
+
+function attachPagination(h) {
+  const buttons = {};
+  h.elements.logPagination.querySelectorAll = selector => {
+    if (selector !== 'button[data-page]') return [];
+    return ['next', 'prev'].map(action => {
+      buttons[action] = { getAttribute: () => action };
+      return buttons[action];
+    });
+  };
+  h.page.renderFull();
+  return action => buttons[action].onclick();
+}
+
+function comparePage(h, index) {
+  const fresh = harness();
+  Object.assign(fresh.state, JSON.parse(JSON.stringify(h.state)));
+  fresh.page.selectPage(index);
+  fresh.page.renderFull();
+  assert.equal(JSON.stringify(h.elements.logList), JSON.stringify(fresh.elements.logList));
+  assert.equal(h.elements.logPagination.innerHTML, fresh.elements.logPagination.innerHTML);
+}
+
+test('Older and Newer reuse one aggregation and match fresh pages in both directions', () => {
+  for (const legacy of [false, true]) {
+    const h = harness({legacy});
+    const click = attachPagination(h);
+    let page = 0;
+    for (const action of ['next','next','next','prev','prev','prev']) {
+      click(action);
+      page += action === 'next' ? 1 : -1;
+      comparePage(h, page);
+    }
+    assert.equal(h.counts().aggregateCalls, 1);
+  }
+});
+
+test('Log pagination rebuilds after date edits, deletion, replacement and settings changes', () => {
+  const h = harness();
+  const click = attachPagination(h);
+  h.state.completions[0].completedAtISO = '2026-11-22T09:00:00';
+  h.page.renderFull();
+  click('next');
+  comparePage(h, 1);
+  assert.equal(h.counts().aggregateCalls, 2);
+  h.state.completions.splice(4, 1);
+  click('prev');
+  comparePage(h, 0);
+  h.state.completions = h.state.completions.map(c => ({...c, points: 7}));
+  click('next');
+  comparePage(h, 1);
+  h.state.scoringSettings = {};
+  click('prev');
+  comparePage(h, 0);
+  assert.equal(h.counts().aggregateCalls, 5);
 });
