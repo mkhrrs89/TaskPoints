@@ -40,7 +40,7 @@ const server = http.createServer(async (req,res)=>{
     res.end(settingsFixture);
     return;
   }
-  if(name==='styles.css'||name==='assets/tailwind.css'){
+  if(name==='styles.css'||name==='assets/tailwind.css'||name==='mobile_safe_area.css'){
     res.writeHead(200,{'content-type':'text/css'});
     res.end(fs.readFileSync(path.join(root,name)));
     return;
@@ -103,7 +103,7 @@ async function main(){
       await settings.close();
     }
     console.log('PASS: Settings repair entry survives production collapse on mobile and desktop; direct heading cards preserved');
-    const recovery=await browser.newPage();
+    const recovery=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:false});
     await recovery.goto(origin+'/fixture.html');
     await recovery.addScriptTag({url:origin+'/storage_health_codec.js'});
     const holdSeed=await recovery.evaluate(async()=>{
@@ -111,6 +111,7 @@ async function main(){
       const counts=api.countsFor(api.parseStoredRaw(raw).state), hash=api.rawHash(raw);
       localStorage.setItem('taskpoints_v1',raw);
       localStorage.setItem('taskpoints_phase4_storage_mode_v1','off');
+      localStorage.setItem('taskpoints_pending_player_edits_v1',JSON.stringify({version:1,edits:[]}));
       localStorage.setItem('taskpoints_emergency_recovery_hold_v1',JSON.stringify({active:true,reason:'manual_emergency_recovery',enteredAtISO:'2026-12-13T02:54:04.000Z'}));
       localStorage.setItem('taskpoints_storage_data_loss_guard_v1',JSON.stringify({enabled:true,phase5bLiveBundleDisabled:true,phase5cEnabled:true,phase5cHookInstalled:true,phase5cMirrorsCurrentSave:true,phase5cLastVerifiedRawHash:hash,phase5cLastVerifiedCounts:counts}));
       const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('taskpoints_verified_secondary_v1',1);r.onupgradeneeded=()=>r.result.createObjectStore('snapshots',{keyPath:'id'});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
@@ -121,6 +122,7 @@ async function main(){
     });
     await recovery.goto(origin+'/storage_health.html');
     await recovery.waitForFunction(()=>typeof window.TaskPointsRecoveryHoldCompletion?.finish==='function');
+    assert.ok(await recovery.locator('main > header').evaluate(e=>e.getBoundingClientRect().top)>=59,'Storage Health header must clear status bar even when standalone and touch are not reported');
     assert.equal(await recovery.locator('#finishRecoveryBtn').isVisible(),true);
     recovery.once('dialog',dialog=>dialog.dismiss());
     await recovery.locator('#finishRecoveryBtn').click();
@@ -130,7 +132,7 @@ async function main(){
     await recovery.locator('#finishRecoveryBtn').click();
     await recovery.waitForFunction(()=>document.getElementById('finishRecoveryStatus').textContent.includes('Recovery hold finished'));
     const finished=await recovery.evaluate(()=>({raw:localStorage.getItem('taskpoints_v1'),mode:localStorage.getItem('taskpoints_phase4_storage_mode_v1'),hold:localStorage.getItem('taskpoints_emergency_recovery_hold_v1')}));
-    assert.equal(finished.raw,holdSeed);assert.equal(finished.mode,'off');assert.equal(finished.hold,null);
+    assert.equal(finished.raw,holdSeed);assert.equal(finished.mode,'off');assert.equal(finished.hold,null);assert.equal(await recovery.evaluate(()=>localStorage.getItem('taskpoints_pending_player_edits_v1')),'{"version":1,"edits":[]}');
     assert.equal(await recovery.evaluate(async()=> (await TaskPointsStorageHealth.verifySecondaryForRecoveryCompletion(localStorage.getItem('taskpoints_v1'))).verified),true);
     console.log('PASS: actual Storage Health recovery completion verifies independent IndexedDB copy, cancel and confirm; primary unchanged');
     await recovery.close();

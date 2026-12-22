@@ -14,13 +14,13 @@ const installedPolicy = policy.replace(/\(display-mode: (?:standalone|fullscreen
 async function main(){
  const browser = await chromium.launch({executablePath:process.env.CHROME_BIN,headless:true,args:['--no-sandbox']});
  try {
-  for(const [width,height,installed,expected] of [[390,844,false,44],[390,844,true,69],[844,390,true,34],[1440,900,true,44]]){
-   const page = await browser.newPage({viewport:{width,height},isMobile:width<1024,hasTouch:width<1024});
+  for(const [width,height,installed,expected] of [[390,844,false,69],[390,844,true,69],[844,390,true,34],[1440,900,true,44]]){
+   const page = await browser.newPage({viewport:{width,height},isMobile:width<1024,hasTouch:installed&&width<1024});
    await page.setContent(fixture(installed?installedPolicy:policy,shared));
    const measure = () => page.evaluate(()=>({settings:parseFloat(getComputedStyle(document.querySelector('#settingsContentRoot')).paddingTop),preview:parseFloat(getComputedStyle(document.querySelector('main')).paddingTop),gold:parseFloat(getComputedStyle(document.querySelector('.gold-shell')).paddingTop),audit:parseFloat(getComputedStyle(document.querySelector('.audit-page-frame')).paddingTop),island:document.querySelector('#todayScoreIsland').getBoundingClientRect().top,top:document.querySelector('[data-scroll-top]').getBoundingClientRect().top}));
    const result=await measure();
    assert.equal(result.settings,expected,JSON.stringify(result));
-   if(installed&&width<1024){
+   if(width<1024){
     const floor=width<height?59:24;
     assert.equal(result.preview,floor+12);
     assert.equal(result.gold,Math.max(76,floor+16));
@@ -34,7 +34,7 @@ async function main(){
    }
    await page.close();
   }
-  console.log('PASS: mobile installed safe-area floor, landscape, ordinary mobile and desktop layout, fixed controls, lifecycle return');
+  console.log('PASS: mobile safe-area floor without standalone/touch reports, landscape, desktop layout, fixed controls, lifecycle return');
  } finally {await browser.close();}
 }
 main().catch(error=>{console.error(String(error?.stack||error).slice(0,1500));process.exitCode=1;});

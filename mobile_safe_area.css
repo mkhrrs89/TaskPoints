@@ -5,10 +5,16 @@
   --tp-safe-top: env(safe-area-inset-top, 0px);
 }
 
-@media (display-mode: standalone) and (pointer: coarse) and (max-width: 1024px),
-       (display-mode: fullscreen) and (pointer: coarse) and (max-width: 1024px) {
+/* Do not depend on display-mode or pointer alone: iOS can report ordinary
+   browser mode on standalone navigation. Phone-width layouts always keep
+   clearance; wide touch or installed layouts cover landscape phones too. */
+@media (max-width: 767px),
+       (max-width: 1024px) and (pointer: coarse),
+       (max-width: 1024px) and (display-mode: standalone),
+       (max-width: 1024px) and (display-mode: fullscreen) {
   :root {
     --tp-safe-top: max(59px, env(safe-area-inset-top, 0px));
+    scroll-padding-top: calc(var(--tp-safe-top) + 12px);
   }
 
   /* One top padding on each document's content shell, not on html/body as
@@ -33,8 +39,10 @@
   }
 }
 
-@media (display-mode: standalone) and (pointer: coarse) and (max-width: 1024px) and (orientation: landscape),
-       (display-mode: fullscreen) and (pointer: coarse) and (max-width: 1024px) and (orientation: landscape) {
+@media (max-width: 767px) and (orientation: landscape),
+       (max-width: 1024px) and (pointer: coarse) and (orientation: landscape),
+       (max-width: 1024px) and (display-mode: standalone) and (orientation: landscape),
+       (max-width: 1024px) and (display-mode: fullscreen) and (orientation: landscape) {
   :root {
     --tp-safe-top: max(24px, env(safe-area-inset-top, 0px));
   }

@@ -7,7 +7,7 @@ const source = fs.readFileSync(path.join(__dirname,'..','recovery_hold_completio
 const PRIMARY='taskpoints_v1', HOLD='taskpoints_emergency_recovery_hold_v1', MODE='taskpoints_phase4_storage_mode_v1';
 const hold=JSON.stringify({active:true,reason:'manual_emergency_recovery',enteredAtISO:'2026-12-13T02:54:04.000Z'});
 function harness(){
- const rows=new Map([[PRIMARY,'exact current state'],[HOLD,hold],[MODE,'off'],['taskpoints_storage_data_loss_guard_v1',JSON.stringify({enabled:true,phase5bLiveBundleDisabled:true})],['taskpoints_pending_habit_deltas_v1','[]'],['taskpoints_backup_latest','original rolling backup'],['taskpoints_recovery_write_lock_v1','previous committed lock']]);
+ const rows=new Map([[PRIMARY,'exact current state'],[HOLD,hold],[MODE,'off'],['taskpoints_storage_data_loss_guard_v1',JSON.stringify({enabled:true,phase5bLiveBundleDisabled:true})],['taskpoints_pending_habit_deltas_v1','[]'],['taskpoints_pending_player_edits_v1','{"version":1,"edits":[]}'],['taskpoints_backup_latest','original rolling backup'],['taskpoints_recovery_write_lock_v1','previous committed lock']]);
  const context=vm.createContext({});vm.runInContext(source,context);
  const writes=[];const storage={getItem:k=>rows.get(k)??null,removeItem:k=>{writes.push(k);rows.delete(k)}};
  const locks={request:async(name,opts,fn)=>{assert.equal(name,'taskpoints_active_page_v1');assert.equal(opts.mode,'exclusive');assert.equal(opts.ifAvailable,true);return fn({});}};
@@ -30,4 +30,12 @@ test('changes while confirming or verifying prevent unlocking a newer hold or sa
   const h=harness();h.options.confirm=()=>{change(h);return true;};await assert.rejects(h.finish());assert.deepEqual(h.writes,[]);
  }
  const h=harness();let reads=0;h.options.verifySecondary=async()=>({verified:++reads===1,majorTotal:35781});await assert.rejects(h.finish(),/verification changed/);assert.deepEqual(h.writes,[]);
+});
+
+test('recognizes only the actual empty player journal envelope and preserves all bytes',async()=>{
+ const key='taskpoints_pending_player_edits_v1';
+ for (const raw of ['[]','{}','{"version":2,"edits":[]}','{"version":1,"edits":[],"unknown":true}','{"version":1,"edits":[{"playerId":"p1","patch":{"name":"new"}}]}']) {
+  const h=harness();h.rows.set(key,raw);await assert.rejects(h.finish(),/player edit|Player edit/);assert.deepEqual(h.writes,[]);assert.equal(h.rows.get(key),raw);
+ }
+ const h=harness();await h.finish();assert.equal(h.rows.get(key),'{"version":1,"edits":[]}');assert.deepEqual(h.writes,[HOLD]);
 });

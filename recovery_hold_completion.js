@@ -30,8 +30,22 @@
       throw Error('A storage incident or recovery attempt is still active. Recovery hold was retained.');
     for (const key of JOURNALS) {
       const value = storage.getItem(key);
-      // Only absent journals or explicitly empty arrays are proven clear.
-      if (value !== null && !(Array.isArray(parse(value)) && parse(value).length === 0))
+      if (value === null) continue;
+      const decoded = parse(value);
+      if (key === 'taskpoints_pending_player_edits_v1') {
+        // The core's verified compaction writes {version:1, edits:[]} rather
+        // than deleting the journal. Do not misclassify this valid empty
+        // envelope as pending, and never modify or discard its bytes.
+        if (decoded && decoded.version === 1 && Array.isArray(decoded.edits)
+          && Object.keys(decoded).length === 2) {
+          if (decoded.edits.length === 0) continue;
+          throw Error(`${decoded.edits.length} pending player edit(s) were found. Recovery hold was retained; no edits were discarded.`);
+        }
+        throw Error('Player edit journal has an unreadable or unsupported format. Recovery hold was retained.');
+      }
+      // Other journals remain fail-closed: only absent or explicitly empty
+      // arrays are accepted. Never treat unknown objects as empty.
+      if (!(Array.isArray(decoded) && decoded.length === 0))
         throw Error(`Pending or unreadable saved changes (${key}). Recovery hold was retained.`);
     }
     return {primary, holdRaw};
