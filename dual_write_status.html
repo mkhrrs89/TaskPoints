@@ -15,8 +15,9 @@
     pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.45; }
     .muted { opacity: .72; }
   </style>
+  <link rel="stylesheet" href="mobile_safe_area.css">
 </head>
-<body>
+<body class="tp-safe-body">
   <main>
     <h1>IndexedDB Dual-Write Status</h1>
     <p class="muted">This page does not delete data, switch reads, or modify images. The retry action only mirrors the current authoritative localStorage state into the existing shadow database.</p>

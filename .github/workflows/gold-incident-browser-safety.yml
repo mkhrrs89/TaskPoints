@@ -4,6 +4,10 @@ on:
     branches: [main]
     paths:
       - 'scripts/validate-gold-incident-browser.cjs'
+      - 'scripts/validate-mobile-safe-area-browser.cjs'
+      - 'mobile_safe_area.css'
+      - 'styles.css'
+      - 'dual_write_status.html'
       - 'settings.html'
       - 'mobile_boot_gate.js'
       - 'gold_incident_repair_preview.js'
@@ -39,4 +43,5 @@ jobs:
           export CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
           test -n "$CHROME_BIN"
           "$CHROME_BIN" --version
+          node scripts/validate-mobile-safe-area-browser.cjs
           node scripts/validate-gold-incident-browser.cjs

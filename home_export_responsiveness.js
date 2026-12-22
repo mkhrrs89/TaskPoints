@@ -70,7 +70,7 @@
     status.hidden = true;
     status.style.cssText = [
       'position:fixed',
-      'top:calc(env(safe-area-inset-top, 0px) + 4.75rem)',
+      'top:calc(var(--tp-safe-top, env(safe-area-inset-top, 0px)) + 4.75rem)',
       'right:1rem',
       'z-index:100001',
       'max-width:min(78vw, 19rem)',

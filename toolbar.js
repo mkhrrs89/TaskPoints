@@ -3446,7 +3446,7 @@ document.addEventListener('DOMContentLoaded', () => {
       island.className = 'md:hidden fixed tp-floating-island btn btn-teal rounded-full shadow-lg px-4 py-2 flex flex-col items-center';
       island.setAttribute('role', 'status');
       island.setAttribute('aria-live', 'polite');
-      island.style.top = 'calc(env(safe-area-inset-top, 0px) + 0.75rem)';
+      island.style.top = 'calc(var(--tp-safe-top, env(safe-area-inset-top, 0px)) + 0.75rem)';
       island.style.left = '0.75rem';
       island.innerHTML = `
         <span class="text-xs uppercase tracking-wide">Today</span>

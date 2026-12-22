@@ -452,7 +452,7 @@ test('Save Profile is right aligned and mobile section starts below floating sco
   const status = css.match(/#tpPlayerProfileSaved\s*\{([^}]+)\}/)?.[1] || '';
   assert.match(actions, /justify-content:\s*flex-end/);
   assert.match(status, /order:\s*-1/);
-  assert.match(css, /@media \(max-width: 640px\)\s*\{[\s\S]*?\.tp-player-profile-screen\s*\{[^}]*padding:\s*calc\(env\(safe-area-inset-top,\s*0px\)\s*\+\s*56px\)/);
+  assert.match(css, /@media \(max-width: 640px\)\s*\{[\s\S]*?\.tp-player-profile-screen\s*\{[^}]*padding:\s*calc\(var\(--tp-safe-top,\s*env\(safe-area-inset-top,\s*0px\)\)\s*\+\s*56px\)/);
   assert.match(css, /\.tp-player-profile-screen\s*\{[^}]*overflow-y:\s*auto/);
   assert.match(css, /\.tp-profile-topbar\s*\{[^}]*display:\s*grid/);
 });

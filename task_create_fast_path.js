@@ -56,7 +56,7 @@
     // toolbar remains untouched; the modal panel itself becomes the scroll area.
     if (overlay.style) {
       overlay.style.boxSizing = 'border-box';
-      overlay.style.paddingTop = 'max(8px, env(safe-area-inset-top, 0px))';
+      overlay.style.paddingTop = 'max(8px, var(--tp-safe-top, env(safe-area-inset-top, 0px)))';
       overlay.style.paddingBottom = 'calc(var(--tp-toolbar-stack-height, 68px) + env(safe-area-inset-bottom, 0px) + 8px)';
       overlay.style.overflowY = 'auto';
       overlay.style.webkitOverflowScrolling = 'touch';

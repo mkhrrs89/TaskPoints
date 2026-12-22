@@ -11,8 +11,8 @@
   const ORANGE_RIGHT = '0.75rem';
   const RED_FALLBACK_SIZE_PX = 60;
   const ORANGE_VERTICAL_NUDGE_PX = 4;
-  const FALLBACK_RED_TOP = 'calc(env(safe-area-inset-top, 0px) + 3.45rem)';
-  const FALLBACK_ORANGE_TOP = 'calc(env(safe-area-inset-top, 0px) + 3.7rem)';
+  const FALLBACK_RED_TOP = 'calc(var(--tp-safe-top, env(safe-area-inset-top, 0px)) + 3.45rem)';
+  const FALLBACK_ORANGE_TOP = 'calc(var(--tp-safe-top, env(safe-area-inset-top, 0px)) + 3.7rem)';
 
   let observer = null;
   let scheduled = false;

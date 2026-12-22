@@ -1,0 +1,41 @@
+/* Keep the installed touch app usable even if WebKit temporarily reports a
+   zero safe-area inset after returning from Files, Share, or the background.
+   This is layout only: never reset scroll, zoom, focus, or stored app data. */
+:root {
+  --tp-safe-top: env(safe-area-inset-top, 0px);
+}
+
+@media (display-mode: standalone) and (pointer: coarse) and (max-width: 1024px),
+       (display-mode: fullscreen) and (pointer: coarse) and (max-width: 1024px) {
+  :root {
+    --tp-safe-top: max(59px, env(safe-area-inset-top, 0px));
+  }
+
+  /* One top padding on each document's content shell, not on html/body as
+     well. Preserve the normal scroll container and avoid double insets. */
+  body:where(:not(.tp-safe-body)) > :where(main, .mx-auto, #appRoot, #settingsContentRoot, .gold-shell),
+  body.tp-safe-body {
+    padding-top: calc(var(--tp-safe-top) + 12px) !important;
+  }
+  body > :is(#appRoot, #settingsContentRoot) {
+    padding-top: calc(var(--tp-safe-top) + 10px) !important;
+  }
+  body > :is(.audit-page-frame, .tournament-page-frame) {
+    padding-top: max(64px, calc(var(--tp-safe-top) + 14px)) !important;
+  }
+  body > .gold-shell {
+    padding-top: max(76px, calc(var(--tp-safe-top) + 16px)) !important;
+  }
+  /* Home's score island has an inline top, so explicitly use our shared
+     inset here too. The existing alert stacking logic remains in charge. */
+  #todayScoreIsland, [data-scroll-top] {
+    top: calc(var(--tp-safe-top) + 0.75rem) !important;
+  }
+}
+
+@media (display-mode: standalone) and (pointer: coarse) and (max-width: 1024px) and (orientation: landscape),
+       (display-mode: fullscreen) and (pointer: coarse) and (max-width: 1024px) and (orientation: landscape) {
+  :root {
+    --tp-safe-top: max(24px, env(safe-area-inset-top, 0px));
+  }
+}
