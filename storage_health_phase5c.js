@@ -132,6 +132,29 @@
     };
   }
 
+  // Explicit recovery completion uses the same independent read as the health
+  // check, plus all decoded counts and an exact captured primary match. No
+  // primary write, mirror refresh, or mutation-capable runtime is involved.
+  api.verifySecondaryForRecoveryCompletion = async function(expectedRaw) {
+    const [secondary, vault] = await Promise.all([readLatestSecondary(), api.readSafetyVault()]);
+    const report = snapshot(secondary);
+    const counts = api.countsFor(api.parseStoredRaw(expectedRaw).state);
+    const sameCounts = [...api.COUNT_KEYS, 'total', 'majorTotal'].every(key =>
+      Number(secondary.record?.counts?.[key] ?? -1) === counts[key]);
+    // Equality between two copies alone does not prove a save is intact.
+    // Also require a populated known-good vault baseline and no drop in its
+    // major record categories. A legitimate deletion can require manual review.
+    const baseline = vault.slots?.find(slot => slot.id === 'latest')?.counts;
+    const vaultScaleVerified = vault.available === true && Number(baseline?.majorTotal) > 0
+      && api.MAJOR_KEYS.every(key => Number.isInteger(baseline?.[key]) && counts[key] >= baseline[key]);
+    return {
+      verified: report.verified === true && sameCounts && vaultScaleVerified
+        && secondary.record?.raw === expectedRaw
+        && localStorage.getItem(STORAGE_KEY) === expectedRaw,
+      majorTotal: counts.majorTotal
+    };
+  };
+
   function updateOverall() {
     const checks = [...document.querySelectorAll('#healthChecks .check')];
     const bad = checks.filter((item) => item.classList.contains('bad')).length;

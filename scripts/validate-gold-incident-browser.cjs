@@ -45,12 +45,12 @@ const server = http.createServer(async (req,res)=>{
     res.end(fs.readFileSync(path.join(root,name)));
     return;
   }
-  if(name==='gold_incident_repair_preview.html'){
+  if(name==='storage_health.html'||name==='gold_incident_repair_preview.html'){
     res.writeHead(200,{'content-type':'text/html','cache-control':'no-store'});
     res.end(fs.readFileSync(path.join(root,name)));
     return;
   }
-  if (modules.includes(name)||name==='gold_incident_repair_apply.js'||name==='storage_health_codec.js') {
+  if (modules.includes(name)||name==='gold_incident_repair_apply.js'||['storage_health_codec.js','storage_health_readers.js','storage_health_ui.js','storage_health_phase5c.js','recovery_hold_completion.js'].includes(name)) {
     res.writeHead(200,{'content-type':'text/javascript','cache-control':'no-store'});
     res.end(fs.readFileSync(path.join(root,name)));
   } else {
@@ -103,6 +103,37 @@ async function main(){
       await settings.close();
     }
     console.log('PASS: Settings repair entry survives production collapse on mobile and desktop; direct heading cards preserved');
+    const recovery=await browser.newPage();
+    await recovery.goto(origin+'/fixture.html');
+    await recovery.addScriptTag({url:origin+'/storage_health_codec.js'});
+    const holdSeed=await recovery.evaluate(async()=>{
+      const api=TaskPointsStorageHealth, raw=JSON.stringify({tasks:[{id:'task1'}],completions:[{id:'c1'}],players:[{id:'p1'}],goldLedger:[{id:'g1',amount:10}]});
+      const counts=api.countsFor(api.parseStoredRaw(raw).state), hash=api.rawHash(raw);
+      localStorage.setItem('taskpoints_v1',raw);
+      localStorage.setItem('taskpoints_phase4_storage_mode_v1','off');
+      localStorage.setItem('taskpoints_emergency_recovery_hold_v1',JSON.stringify({active:true,reason:'manual_emergency_recovery',enteredAtISO:'2026-12-13T02:54:04.000Z'}));
+      localStorage.setItem('taskpoints_storage_data_loss_guard_v1',JSON.stringify({enabled:true,phase5bLiveBundleDisabled:true,phase5cEnabled:true,phase5cHookInstalled:true,phase5cMirrorsCurrentSave:true,phase5cLastVerifiedRawHash:hash,phase5cLastVerifiedCounts:counts}));
+      const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('taskpoints_verified_secondary_v1',1);r.onupgradeneeded=()=>r.result.createObjectStore('snapshots',{keyPath:'id'});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+      await new Promise((resolve,reject)=>{const t=db.transaction('snapshots','readwrite');t.objectStore('snapshots').put({id:'latest',status:'passed_verification',raw,rawHash:hash,counts,verifiedAtISO:new Date().toISOString()});t.oncomplete=resolve;t.onabort=()=>reject(t.error);});db.close();
+      const vault=await new Promise((resolve,reject)=>{const r=indexedDB.open('taskpoints_safety_vault_v1',1);r.onupgradeneeded=()=>r.result.createObjectStore('snapshots',{keyPath:'id'});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+      await new Promise((resolve,reject)=>{const t=vault.transaction('snapshots','readwrite');t.objectStore('snapshots').put({id:'latest',counts,raw,createdAtISO:new Date().toISOString(),reason:'startup-known-good'});t.oncomplete=resolve;t.onabort=()=>reject(t.error);});vault.close();
+      return raw;
+    });
+    await recovery.goto(origin+'/storage_health.html');
+    await recovery.waitForFunction(()=>typeof window.TaskPointsRecoveryHoldCompletion?.finish==='function');
+    assert.equal(await recovery.locator('#finishRecoveryBtn').isVisible(),true);
+    recovery.once('dialog',dialog=>dialog.dismiss());
+    await recovery.locator('#finishRecoveryBtn').click();
+    await recovery.waitForFunction(()=>document.getElementById('finishRecoveryStatus').textContent.includes('Cancelled'));
+    assert.equal(await recovery.evaluate(()=>!!localStorage.getItem('taskpoints_emergency_recovery_hold_v1')),true);
+    recovery.once('dialog',dialog=>dialog.accept());
+    await recovery.locator('#finishRecoveryBtn').click();
+    await recovery.waitForFunction(()=>document.getElementById('finishRecoveryStatus').textContent.includes('Recovery hold finished'));
+    const finished=await recovery.evaluate(()=>({raw:localStorage.getItem('taskpoints_v1'),mode:localStorage.getItem('taskpoints_phase4_storage_mode_v1'),hold:localStorage.getItem('taskpoints_emergency_recovery_hold_v1')}));
+    assert.equal(finished.raw,holdSeed);assert.equal(finished.mode,'off');assert.equal(finished.hold,null);
+    assert.equal(await recovery.evaluate(async()=> (await TaskPointsStorageHealth.verifySecondaryForRecoveryCompletion(localStorage.getItem('taskpoints_v1'))).verified),true);
+    console.log('PASS: actual Storage Health recovery completion verifies independent IndexedDB copy, cancel and confirm; primary unchanged');
+    await recovery.close();
     const context=await browser.newContext();
     const p=await context.newPage(), stale=await context.newPage();
     for(const page of [p,stale]){
