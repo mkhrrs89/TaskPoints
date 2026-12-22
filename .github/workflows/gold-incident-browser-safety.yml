@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - 'scripts/validate-gold-incident-browser.cjs'
+      - 'settings.html'
+      - 'mobile_boot_gate.js'
       - 'gold_incident_repair_preview.js'
       - 'gold_incident_repair_preview.html'
       - 'gold_incident_repair_apply.js'

@@ -15,6 +15,15 @@ const env={ASSETS:{async fetch(req){
   return new Response(req.method==='HEAD'?null:fs.readFileSync(file,'utf8'),
     {headers:{'content-type':'text/javascript',etag:'"'+name+'-'+fs.statSync(file).size+'"'}});
 }}};
+// Exercise the exact production Settings collapse transform on real markup in
+// Chromium, without booting the app or opening any real user storage.
+const gateSource=fs.readFileSync(path.join(root,'mobile_boot_gate.js'),'utf8');
+const collapseScript=new Function(gateSource.slice(0,gateSource.lastIndexOf('export { isHomePagePath, transformHomeBoot };'))+'\nreturn SETTINGS_COLLAPSE_SCRIPT;')();
+const settingsFixture=fs.readFileSync(path.join(root,'settings.html'),'utf8')
+  .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'')
+  .replace('<details class="glass space-y-3" id="dataManagementSection">',
+    '<section class="glass" id="directHeadingRegression"><div class="text-lg font-semibold">Direct heading probe</div><p class="muted text-sm">Probe description</p><button type="button">Probe control</button></section><details class="glass space-y-3" id="dataManagementSection">')
+  .replace('</body>',collapseScript+'</body>');
 const server = http.createServer(async (req,res)=>{
   const url = new URL(req.url,'http://localhost');
   const name = url.pathname.slice(1);
@@ -24,6 +33,16 @@ const server = http.createServer(async (req,res)=>{
       res.writeHead(response.status,{'content-type':'text/javascript','cache-control':'no-store'});
       res.end(await response.text());
     }catch(error){res.writeHead(500);res.end(String(error));}
+    return;
+  }
+  if(name==='settings.html'){
+    res.writeHead(200,{'content-type':'text/html','cache-control':'no-store'});
+    res.end(settingsFixture);
+    return;
+  }
+  if(name==='styles.css'||name==='assets/tailwind.css'){
+    res.writeHead(200,{'content-type':'text/css'});
+    res.end(fs.readFileSync(path.join(root,name)));
     return;
   }
   if(name==='gold_incident_repair_preview.html'){
@@ -64,6 +83,26 @@ async function main(){
   const origin='http://127.0.0.1:'+server.address().port;
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox']});
   try {
+    for(const viewport of [{width:390,height:844},{width:1440,height:900}]){
+      const settings=await browser.newPage({viewport});
+      await settings.goto(origin+'/settings.html');
+      assert.equal(await settings.evaluate(()=>window.__tpSettingsSectionsCollapsed),true);
+      const shortcut=settings.locator('#goldIncidentRepairShortcut');
+      const repair=settings.locator('#goldIncidentRepairSettingsSection');
+      const probe=settings.locator('#directHeadingRegression');
+      assert.equal(await shortcut.isVisible(),true);
+      assert.equal(await repair.locator('summary').isVisible(),true);
+      assert.equal(await repair.locator('a').isVisible(),false);
+      await repair.locator('summary').click();
+      assert.equal(await repair.locator('a').isVisible(),true);
+      assert.equal(await probe.locator('summary').isVisible(),true);
+      await probe.locator('summary').click();
+      assert.equal(await probe.getByRole('button',{name:'Probe control'}).isVisible(),true);
+      await shortcut.click();
+      assert.equal(new URL(settings.url()).pathname,'/gold_incident_repair_preview.html');
+      await settings.close();
+    }
+    console.log('PASS: Settings repair entry survives production collapse on mobile and desktop; direct heading cards preserved');
     const context=await browser.newContext();
     const p=await context.newPage(), stale=await context.newPage();
     for(const page of [p,stale]){

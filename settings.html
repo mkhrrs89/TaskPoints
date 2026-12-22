@@ -99,6 +99,9 @@
           </div>
           <a href="audit.html" class="btn btn-teal btn-toolbar nav-btn ml-auto px-4 py-2 text-sm sm:text-base">Audit</a>
         </div>
+        <div class="flex flex-wrap gap-2">
+          <a id="goldIncidentRepairShortcut" class="btn btn-teal btn-toolbar nav-btn" href="gold_incident_repair_preview.html">Gold Incident Repair Preview</a>
+        </div>
       </div>
 
       <details class="glass space-y-3" id="dataManagementSection">
@@ -208,11 +211,18 @@
         </form>
       </details>
 
-      <section class="glass space-y-3" id="goldIncidentRepairSettingsSection">
-        <div class="text-lg font-semibold">Gold Incident Repair</div>
-        <p class="muted text-sm">Preview a Gold Ledger correction using the incident evidence file. Opening the preview does not change your saved data.</p>
-        <a class="btn btn-teal btn-toolbar nav-btn" href="gold_incident_repair_preview.html">Open Repair Preview</a>
-      </section>
+      <details class="glass space-y-3" id="goldIncidentRepairSettingsSection">
+        <summary class="flex items-center justify-between gap-3 flex-wrap cursor-pointer">
+          <div>
+            <div class="text-lg font-semibold">Gold Incident Repair</div>
+            <div class="muted text-sm">Preview a Gold Ledger correction using the incident evidence file.</div>
+          </div>
+        </summary>
+        <div class="space-y-3 pt-4">
+          <p class="muted text-sm">Opening the preview does not change your saved data.</p>
+          <a class="btn btn-teal btn-toolbar nav-btn" href="gold_incident_repair_preview.html">Open Repair Preview</a>
+        </div>
+      </details>
 
       <details class="glass space-y-3" id="seasonChampionshipRepairSection">
         <summary class="flex items-center justify-between gap-3 flex-wrap cursor-pointer">

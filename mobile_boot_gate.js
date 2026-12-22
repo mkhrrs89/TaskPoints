@@ -391,9 +391,16 @@ const SETTINGS_COLLAPSE_SCRIPT = `<script id="tp-settings-collapse-all">
       body.className = "space-y-3 pt-4";
 
       const headerParent = titleBlock?.parentElement || null;
-      titleBlock?.remove();
-      if (headerParent && headerParent !== card && !headerParent.children.length && !headerParent.textContent.trim()) {
-        headerParent.remove();
+      if (titleBlock === card) {
+        // A direct-child heading has no separate header wrapper. Removing
+        // titleBlock here would detach the entire card before replaceWith.
+        title.remove();
+        description?.remove();
+      } else {
+        titleBlock?.remove();
+        if (headerParent && headerParent !== card && !headerParent.children.length && !headerParent.textContent.trim()) {
+          headerParent.remove();
+        }
       }
 
       while (card.firstChild) body.appendChild(card.firstChild);
