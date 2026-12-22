@@ -26,6 +26,51 @@
     details, trace, ...(tips ? { tips } : {})
   });
 
+  // The December 12 incident repair predates durable repair receipts. Recognize
+  // only this exact evidenced transition, never a generic backward date change.
+  const incidentLaunch = { date: '2026-12-12', stamp: '2026-12-13T02:17:53.484Z' };
+  const originalLaunch = { date: '2026-11-05', stamp: '2026-11-05T11:46:23.479Z' };
+  const canonical = value => Array.isArray(value)
+    ? '[' + value.map(canonical).join(',') + ']'
+    : value && typeof value === 'object'
+      ? '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}'
+      : JSON.stringify(value);
+  function isVerifiedDecemberLaunchRepair(economy, ledger, previous, balanceIssues) {
+    const prior = previous.goldEconomy;
+    const priorRows = previous.goldLedger;
+    if (balanceIssues.length || economy?.launchDateKey !== originalLaunch.date ||
+        economy.launchedAtISO !== originalLaunch.stamp || prior.launchDateKey !== incidentLaunch.date ||
+        prior.launchedAtISO !== incidentLaunch.stamp || !priorRows.length || priorRows.length >= ledger.length) return false;
+    const openings = ledger.filter(row => row?.type === 'opening_balance');
+    if (!openings.length || openings.some(row => row.dateKey !== originalLaunch.date ||
+        row.createdAtISO !== originalLaunch.stamp)) return false;
+    // Every earlier row, not just its ID, must survive unchanged in append order.
+    if (!priorRows.every((row, i) => canonical(row) === canonical(ledger[i]))) return false;
+    const originals = new Map(ledger.map((row, i) => [row?.id, { row, i }]));
+    const corrections = ledger.map((row, i) => ({ row, i })).filter(({ row }) =>
+      row?.meta?.reason === 'gold_incident_historical_champion_reversal');
+    if (corrections.length !== 3) return false;
+    const reversed = new Set();
+    const amounts = [];
+    for (const { row, i } of corrections) {
+      const id = row.meta.reversalOf;
+      const original = originals.get(id);
+      if (!original || reversed.has(id) || i < priorRows.length || original.i >= i ||
+          row.id !== 'gold:incident-champion-reversal:' + id || row.type !== 'manual_adjustment' ||
+          original.row.type !== 'champion_bonus' || row.playerId !== original.row.playerId ||
+          !row.seasonId || row.seasonId !== original.row.seasonId ||
+          !entries(economy.ignoredChampionKeys).includes(row.seasonId) ||
+          !validDate(original.row.dateKey) || original.row.dateKey >= originalLaunch.date ||
+          row.meta.originalDateKey !== original.row.dateKey ||
+          !Number.isFinite(Date.parse(row.createdAtISO)) || Date.parse(row.createdAtISO) < Date.parse(incidentLaunch.stamp) ||
+          typeof original.row.amount !== 'number' || typeof row.amount !== 'number' ||
+          row.amount !== -original.row.amount) return false;
+      reversed.add(id);
+      amounts.push(row.amount);
+    }
+    return amounts.sort((a,b) => a-b).join(',') === '-30,-25,-25';
+  }
+
   function buildGoldIntegrityChecks(inputState, options = {}) {
     const state = inputState && typeof inputState === 'object' ? inputState : {};
     const ledger = entries(state.goldLedger);
@@ -209,6 +254,7 @@
     const launchIssues = [];
     const launchWarnings = [];
     let comparable = 0;
+    let recognizedRepairs = 0;
     if (!hasEconomy) issue(launchIssues, 'Gold economy version or launch date missing/invalid.');
     if (!Array.isArray(state.goldLedger)) issue(launchIssues, 'Gold ledger array is missing.');
     const nowLaunch = asId(economy?.launchedAtISO);
@@ -232,8 +278,12 @@
       const source = asId(snapshot?.source) || 'rolling backup';
       comparable++;
       if (nowLaunch && before !== nowLaunch) {
-        issue(launchIssues, source + ': Gold ledger initialization changed from ' +
-          before + ' to ' + nowLaunch + '.');
+        if (hasEconomy && isVerifiedDecemberLaunchRepair(economy, ledger, previous, balanceIssues)) {
+          recognizedRepairs++;
+        } else {
+          issue(launchIssues, source + ': Gold ledger initialization changed from ' +
+            before + ' to ' + nowLaunch + '.');
+        }
       }
       const currentIds = rowIds;
       const missing = prevLedger.filter(row => row?.id && !currentIds.has(asId(row.id)));
@@ -245,8 +295,9 @@
       'No earlier readable Gold ledger snapshot was available for launch-date/transaction continuity comparison.');
     const launchCheck = make('gold-ledger-launch-continuity', 'Gold Ledger initialization and history stay stable',
       launchIssues.length ? 'FAIL' : launchWarnings.length ? 'WARN' : 'PASS',
-      'Ledger launch timestamp is valid and unchanged from available rolling backups, and previously saved transactions are retained',
-      'Launch ' + (nowLaunch || 'missing') + ' • ' + comparable + ' prior snapshot(s) compared',
+      'Ledger launch timestamp is valid and unchanged from available rolling backups (except the verified December incident repair), and previously saved transactions are retained',
+      'Launch ' + (nowLaunch || 'missing') + ' • ' + comparable + ' prior snapshot(s) compared' +
+      (recognizedRepairs ? ' • ' + recognizedRepairs + ' pre-repair snapshot(s) verified and retained' : ''),
       [...launchIssues, ...launchWarnings],
       'state.goldEconomy + goldLedger[] + localStorage rolling backup snapshots',
       'Do not reset the Gold economy automatically; inspect older verified backups if the launch date unexpectedly changed.');

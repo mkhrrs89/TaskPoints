@@ -64,7 +64,7 @@ test('missing prior baseline warns rather than claiming continuity verified',()=
 });
 test('Audit page wires four Gold checks without replacing existing checks',()=>{
  const audit=fs.readFileSync(path.join(__dirname,'../audit.html'),'utf8');
- assert.match(audit,/audit_gold_integrity\.js\?v=20261105-1/);
+ assert.match(audit,/audit_gold_integrity\.js\?v=20261222-incident-continuity-1/);
  assert.match(audit,/checks\.push\(\.\.\.window\.TaskPointsAuditGoldIntegrity\.buildGoldIntegrityChecks/);
  assert.match(audit,/buildHabitViceScoringDateAudit/);
  assert.match(audit,/daily-total-parity/);
@@ -83,4 +83,49 @@ test('invalid economy metadata does not downgrade a real duplicate-ledger failur
  assert.equal(results[0].status,'FAIL');
  assert.equal(results[1].status,'FAIL');
  assert.equal(results[3].status,'FAIL');
+});
+
+function incidentFixture() {
+ const now=fixture();
+ now.goldEconomy.launchedAtISO='2026-11-05T11:46:23.479Z';
+ now.goldEconomy.ignoredChampionKeys=['s1','s2','s3'];
+ now.goldLedger.filter(r=>r.type==='opening_balance').forEach(r=>r.createdAtISO=now.goldEconomy.launchedAtISO);
+ let balance=6.2;
+ for (const [i,amount] of [25,25,30].entries()) {
+   balance=Math.round((balance+amount)*10)/10;
+   now.goldLedger.push({id:'bonus'+i,type:'champion_bonus',playerId:'D',seasonId:'s'+(i+1),dateKey:'2026-10-31',amount,balanceAfter:balance});
+ }
+ const prior=copy(now);
+ prior.goldEconomy.launchedAtISO='2026-12-13T02:17:53.484Z';
+ prior.goldEconomy.launchDateKey='2026-12-12';
+ prior.goldEconomy.ignoredChampionKeys=[];
+ for (const [i,amount] of [25,25,30].entries()) {
+   balance=Math.round((balance-amount)*10)/10;
+   now.goldLedger.push({id:'gold:incident-champion-reversal:bonus'+i,type:'manual_adjustment',playerId:'D',seasonId:'s'+(i+1),dateKey:'2026-12-22',createdAtISO:'2026-12-22T17:00:00.000Z',amount:-amount,balanceAfter:balance,meta:{reason:'gold_incident_historical_champion_reversal',reversalOf:'bonus'+i,originalDateKey:'2026-10-31'}});
+ }
+ return {now,prior};
+}
+test('verified incident launch repair preserves pre-repair snapshots and remains read only',()=>{
+ const {now,prior}=incidentFixture();const before=JSON.stringify({now,prior});
+ const checks=buildGoldIntegrityChecks(now,{rollingBackups:[{source:'old',state:prior},{source:'new',state:copy(now)}]});
+ assert.deepEqual(statuses(checks),['PASS','PASS','PASS','PASS']);
+ assert.match(checks[3].actual,/1 pre-repair snapshot/);
+ assert.equal(JSON.stringify({now,prior}),before);
+});
+test('incident recognition fails closed on unexpected launch, missing/mutated history or invalid reversal',()=>{
+ for(const change of [
+   (n,p)=>{n.goldEconomy.launchedAtISO='2026-11-05T11:46:24.479Z'},
+   (n,p)=>{p.goldEconomy.launchedAtISO='2026-12-14T02:17:53.484Z'},
+   (n,p)=>{n.goldLedger.splice(2,1)},
+   (n,p)=>{n.goldLedger[2].dateKey='2026-11-06'},
+   (n,p)=>{n.goldLedger.at(-1).meta.reversalOf='bonus0'},
+   (n,p)=>{n.goldLedger.at(-1).amount=-29},
+   (n,p)=>{n.goldLedger[0].createdAtISO='2026-11-05T11:46:24.479Z'},
+   (n,p)=>{n.goldLedger.pop()},
+   (n,p)=>{p.goldLedger=copy(n.goldLedger)},
+ ]) { const {now,prior}=incidentFixture();change(now,prior);assert.equal(run(now,prior)[3].status,'FAIL',change.toString()); }
+});
+test('one recognized pre-repair backup cannot hide mismatches in another',()=>{
+ const {now,prior}=incidentFixture();const unrelated=copy(prior);unrelated.goldEconomy.launchedAtISO='2026-12-15T00:00:00Z';
+ assert.equal(buildGoldIntegrityChecks(now,{rollingBackups:[prior,unrelated]})[3].status,'FAIL');
 });
