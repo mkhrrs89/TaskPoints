@@ -7872,10 +7872,10 @@ return { state: merged, storageKey };
     const digest = await global.crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
     return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
   }
-  async function readGoldRepairBackupRecord(db) {
+  async function readGoldRepairBackupRecord(db, id = 'latest') {
     const tx = db.transaction(GOLD_REPAIR_BACKUP_STORE, 'readonly');
     const done = shadowTransaction(tx);
-    const request = shadowRequest(tx.objectStore(GOLD_REPAIR_BACKUP_STORE).get('latest'));
+    const request = shadowRequest(tx.objectStore(GOLD_REPAIR_BACKUP_STORE).get(id));
     const [record] = await Promise.all([request, done]);
     if (!record) return null;
     if (record.schemaVersion !== 1 || typeof record.raw !== 'string' || !record.raw ||
@@ -7888,7 +7888,7 @@ return { state: merged, storageKey };
   }
   async function createVerifiedGoldRepairBackup(expectedRaw, purpose = 'gold-recalculation') {
     verifiedGoldRepairBackup = null;
-    if (!['gold-recalculation','gold-incident-repair'].includes(purpose))
+    if (!['gold-recalculation','gold-incident-repair','gold-downstream-repair'].includes(purpose))
       throw new Error('Invalid Gold recovery backup purpose.');
     if (typeof expectedRaw !== 'string' || !expectedRaw || localStorage.getItem(STORAGE_KEY) !== expectedRaw)
       throw new Error('Saved data changed. Run a fresh Gold preview.');
@@ -7903,13 +7903,14 @@ return { state: merged, storageKey };
     let db;
     try {
       db = await openGoldRepairBackupDb(true);
-      const record = { id: 'latest', schemaVersion: 1, timestamp: new Date().toISOString(),
+      const id = purpose === 'gold-downstream-repair' ? 'downstream-pre-repair' : 'latest';
+      const record = { id, schemaVersion: 1, timestamp: new Date().toISOString(),
         raw: expectedRaw, rawHash };
       const tx = db.transaction(GOLD_REPAIR_BACKUP_STORE, 'readwrite');
       const done = shadowTransaction(tx);
       tx.objectStore(GOLD_REPAIR_BACKUP_STORE).put(record);
       await done;
-      const verified = await readGoldRepairBackupRecord(db);
+      const verified = await readGoldRepairBackupRecord(db, id);
       if (!verified || verified.record.raw !== expectedRaw || localStorage.getItem(STORAGE_KEY) !== expectedRaw)
         throw new Error('Gold recovery snapshot changed before verification. No correction saved.');
       const token = Object.freeze({});
@@ -7964,8 +7965,15 @@ return { state: merged, storageKey };
   }
 
   function commitGoldIncidentRepair(expectedRaw, evidence, approvedPreview, backupToken) {
+    return commitProtectedGoldRepair(expectedRaw, evidence, approvedPreview, backupToken, 'gold-incident-repair');
+  }
+  function commitGoldDownstreamRepair(expectedRaw, recovery, approvedPreview, backupToken) {
+    return commitProtectedGoldRepair(expectedRaw, recovery, approvedPreview, backupToken, 'gold-downstream-repair');
+  }
+  function commitProtectedGoldRepair(expectedRaw, evidence, approvedPreview, backupToken, purpose) {
     assertGoldIncidentRepairReady(expectedRaw);
-    const planner = global.TaskPointsGoldIncidentRepairPreview;
+    const planner = purpose === 'gold-downstream-repair'
+      ? global.TaskPointsGoldDownstreamRepair : global.TaskPointsGoldIncidentRepairPreview;
     if (typeof planner?.buildCandidate !== 'function' || !backupToken)
       throw new Error('Incident planner and verified recovery snapshot are required.');
     const previous = parseTaskPointsStorageJson(expectedRaw,null);
@@ -7979,7 +7987,8 @@ return { state: merged, storageKey };
       const {goldEconomy,goldLedger,...other} = value;
       return other;
     };
-    if (!goldIncidentValuesEqual(withoutGold(previous),withoutGold(candidate))
+    if ((purpose === 'gold-downstream-repair' && !goldIncidentValuesEqual(previous.goldEconomy,candidate.goldEconomy))
+      || !goldIncidentValuesEqual(withoutGold(previous),withoutGold(candidate))
       || !previous.goldLedger.every((row,index) => goldIncidentValuesEqual(row,candidate.goldLedger[index])))
       throw new Error('Repair attempted to change existing records. No changes saved.');
     const raw = buildOptimizedTaskPointsStorageRaw(candidate).chosenRaw;
@@ -7988,7 +7997,7 @@ return { state: merged, storageKey };
     // Check again immediately before consuming the single-use recovery token.
     assertGoldIncidentRepairReady(expectedRaw);
     if (!consumeVerifiedGoldRepairBackup(backupToken,STORAGE_KEY,
-      {source:'gold-incident-repair',savePath:'gold-incident-repair'},'gold-incident-repair'))
+      {source:purpose,savePath:purpose},purpose))
       throw new Error('Verified incident recovery snapshot is stale or unavailable. No changes saved.');
     cancelPendingInteractiveRecompress(STORAGE_KEY);
     if (localStorage.getItem(STORAGE_KEY) !== expectedRaw) throw new Error('Saved data changed. Run a fresh preview.');
@@ -8003,6 +8012,15 @@ return { state: merged, storageKey };
     if (!db) return null;
     try {
       const verified = await readGoldRepairBackupRecord(db);
+      return verified ? { timestamp: verified.record.timestamp, state: verified.state } : null;
+    } finally { db.close(); }
+  }
+
+  async function readVerifiedGoldDownstreamRepairBackup() {
+    const db = await openGoldRepairBackupDb(false);
+    if (!db) return null;
+    try {
+      const verified = await readGoldRepairBackupRecord(db, 'downstream-pre-repair');
       return verified ? { timestamp: verified.record.timestamp, state: verified.state } : null;
     } finally { db.close(); }
   }
@@ -11773,7 +11791,9 @@ return Number(cappedScore.toFixed(1));
     saveValidatedSnapshot,
     createVerifiedGoldRepairBackup,
     commitGoldIncidentRepair,
+    commitGoldDownstreamRepair,
     readVerifiedGoldRepairBackup,
+    readVerifiedGoldDownstreamRepairBackup,
     mergeAndSaveState,
     saveAppState,
     getRecoveryCandidate,

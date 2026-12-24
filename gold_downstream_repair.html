@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TaskPoints — Gold Downstream Repair Preview</title>
+<style>
+:root{color-scheme:dark;font:15px/1.5 system-ui,sans-serif;background:#111418;color:#f2f3f5}
+*{box-sizing:border-box}body{margin:0}main{max-width:720px;margin:auto;padding:22px 16px max(28px,env(safe-area-inset-bottom))}
+a{color:#8ddbd2}h1{font-size:1.5rem;margin:16px 0 6px}h2{font-size:1.1rem;margin:0 0 12px}
+p{margin:8px 0 12px}.card{border:1px solid #3a414b;border-radius:12px;padding:16px;margin:14px 0;background:#1b2026}
+.muted{color:#b8c0ca;font-size:.88rem}.warn{color:#ffd18a}.good{color:#a3e2b9}.bad{color:#ffb1a4}
+input{display:block;max-width:100%;margin:12px 0}button{border:1px solid #55a39a;background:#23635e;color:white;padding:12px 16px;font:inherit;font-weight:650;border-radius:8px;min-height:44px}button:disabled{opacity:.55}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{padding:9px 5px;text-align:left;border-bottom:1px solid #3a414b;overflow-wrap:anywhere}td:not(:first-child),th:not(:first-child){text-align:right}th{color:#bbc3ce;font-weight:600;font-size:.84rem}.scroll{overflow-x:auto}.hidden{display:none}
+</style>
+  <link rel="stylesheet" href="mobile_safe_area.css?v=20261222-iphone-safe-top-2">
+</head>
+<body><main>
+<a href="gold_incident_repair_preview.html">← Gold Incident Repair</a>
+<h1>Gold Downstream Repair Preview</h1>
+<p>Replay the affected matchups using the saved theft rates without the erroneous championship awards. Only the net wallet adjustments are proposed. Existing history remains unchanged.</p>
+<section class="card">
+<button id="preview" type="button">Preview against current save</button>
+<p id="status" role="status" aria-live="polite" class="muted">Read-only until you confirm a repair.</p>
+</section>
+<section id="results" class="card hidden">
+<h2>Proposed wallet corrections</h2>
+<p id="summary"></p>
+<div class="scroll"><table><thead><tr><th>Player</th><th>Current</th><th>Correction</th><th>Proposed</th></tr></thead><tbody id="wallets"></tbody></table></div>
+<p class="good">Net Gold change: 0. Existing ledger and game history remain unchanged.</p>
+<p class="muted">Export a fresh full backup, close every other TaskPoints page, and keep IndexedDB Primary Off before applying. A separate verified recovery copy will be created without replacing the original incident recovery snapshot.</p>
+<button id="apply" type="button" disabled>Confirm &amp; Apply Downstream Repair</button>
+<p id="applyStatus" role="status" aria-live="polite" class="muted"></p>
+</section></main>
+<script src="storage_health_codec.js"></script>
+<script src="gold_downstream_repair.js?v=20261224-1"></script>
+<script src="gold_downstream_repair_apply.js?v=20261224-1"></script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+let approved=null;
+const status=(m,bad=false)=>{$('status').textContent=m;$('status').className=bad?'bad':'muted';};
+const applyStatus=(m,bad=false)=>{$('applyStatus').textContent=m;$('applyStatus').className=bad?'bad':'muted';};
+$('preview').onclick=()=>{
+  approved=null;$('apply').disabled=true;$('results').classList.add('hidden');applyStatus('');
+  try {
+    const raw=localStorage.getItem('taskpoints_v1');
+    if(!raw)throw Error('No current save is available.');
+    const state=TaskPointsStorageHealth.parseStoredRaw(raw).state;
+    const p=TaskPointsGoldDownstreamRepair.plan(state);
+    if(localStorage.getItem('taskpoints_v1')!==raw)throw Error('Save changed during preview. Try again.');
+    $('wallets').replaceChildren();
+    for(const w of p.wallets){const tr=document.createElement('tr');for(const value of [w.name,w.current.toFixed(1),(w.delta>0?'+':'')+w.delta.toFixed(1),w.proposed.toFixed(1)]){const td=document.createElement('td');td.textContent=value;tr.append(td);} $('wallets').append(tr);}
+    $('summary').textContent=p.reviewed+' matchups reviewed • '+p.changed+' thefts differ • '+p.wallets.length+' wallets • '+p.redistributed.toFixed(1)+' Gold redistributed • '+p.currentRows+' current transactions retained.';
+    approved={raw,preview:p};$('results').classList.remove('hidden');
+    $('apply').disabled=!p.wallets.length||typeof navigator.locks?.request!=='function';
+    status('Read-only preview complete. No saved data changed.');
+    if(!p.wallets.length)applyStatus('No corrections required.');
+    else if($('apply').disabled)applyStatus('Exclusive page access is unavailable in this browser.',true);
+  }catch(e){status(e.message||String(e),true);}
+};
+$('apply').onclick=async()=>{
+ if(!approved||$('apply').disabled)return;
+ const p=approved.preview;
+ if(!confirm('Apply the previewed redistribution of '+p.redistributed.toFixed(1)+' Gold across '+p.wallets.length+' wallets? Confirm that you have exported a fresh full backup and closed every other TaskPoints page.'))return;
+ $('apply').disabled=true;$('preview').disabled=true;
+ try{
+   const response=await TaskPointsGoldDownstreamApply.apply(approved,m=>applyStatus(m));
+   approved=null;status('Downstream Gold repair complete. All original transactions retained.');
+   applyStatus(response.lockWarning||'Repair verified. '+response.result.adjustments.length+' wallet corrections appended. Return to Audit.',Boolean(response.lockWarning));
+ }catch(e){approved=null;applyStatus((e.message||String(e))+' Reopen this preview page before retrying.',true);}
+};
+</script></body></html>
