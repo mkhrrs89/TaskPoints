@@ -26,6 +26,11 @@
     .gold-controls { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
     .gold-select { min-height:38px; padding:7px 10px; border-radius:10px; border:1px solid rgba(148,163,184,.3); background:#111827; color:#f8fafc; }
     .gold-table-wrap { overflow-x:auto; }
+    .ledger-pages { display:flex; align-items:center; gap:8px; margin:10px 0; flex-wrap:wrap; }
+    .ledger-pages[hidden] { display:none; }
+    .ledger-pages button,.ledger-pages select { min-height:44px; font-size:14px; }
+    .ledger-pages button:disabled { opacity:.45; }
+    #ledgerPages { scroll-margin-top:calc(94px + env(safe-area-inset-top,0px)); }
     .gold-table { width:100%; border-collapse:collapse; font-size:13px; }
     .gold-table th { text-align:left; padding:10px 8px; color:#94a3b8; font-size:11px; text-transform:uppercase; letter-spacing:.07em; border-bottom:1px solid rgba(148,163,184,.2); white-space:nowrap; }
     .gold-table td { padding:11px 8px; border-bottom:1px solid rgba(148,163,184,.11); vertical-align:middle; }
@@ -279,6 +284,11 @@
             </select>
           </div>
         </div>
+        <nav class="ledger-pages" id="ledgerPages" aria-label="Transaction pages" hidden>
+          <button type="button" class="gold-select" id="ledgerPrev">Newer</button>
+          <select class="gold-select" id="ledgerPage" aria-label="Transaction page"></select>
+          <button type="button" class="gold-select" id="ledgerNext">Older</button>
+        </nav>
         <div class="gold-table-wrap">
           <table class="gold-table">
             <thead><tr><th>Date</th><th>Player</th><th>Type</th><th>Amount</th><th>Balance</th><th>Details</th></tr></thead>
@@ -286,6 +296,10 @@
           </table>
           <div id="ledgerEmpty" class="gold-empty hidden">No Gold transactions match these filters.</div>
           </div>
+          <nav class="ledger-pages" id="ledgerBottom" aria-label="More transaction pages" hidden>
+            <button type="button" class="gold-select" id="ledgerBottomPrev">Newer</button>
+            <button type="button" class="gold-select" id="ledgerBottomNext">Older</button>
+          </nav>
         </div>
       </details>
     </main>
@@ -461,17 +475,40 @@
       select.value = [...select.options].some(option => option.value === selected) ? selected : '';
     }
 
+    // Keep layout and accessibility work bounded even with years of history.
+    const pageSize = 50;
+    const pages = document.getElementById('ledgerPages');
+    const picker = document.getElementById('ledgerPage');
+    const bottom = document.getElementById('ledgerBottom');
+    let ordered = null, filtered = [], pageIndex = 0;
     function renderLedger() {
       const playerId = document.getElementById('playerFilter').value;
       const type = document.getElementById('typeFilter').value;
-      const all = Array.isArray(state.goldLedger) ? state.goldLedger : [];
-      const filtered = all.filter((row) => (!playerId || String(row.playerId || '') === playerId) && (!type || row.type === type))
-        .slice()
-        .sort((a, b) => String(b.createdAtISO || b.dateKey || '').localeCompare(String(a.createdAtISO || a.dateKey || '')) || String(b.id || '').localeCompare(String(a.id || '')));
+      if (!ordered) {
+        ordered = (Array.isArray(state.goldLedger) ? state.goldLedger : []).slice()
+          .sort((a, b) => String(b.createdAtISO || b.dateKey || '').localeCompare(String(a.createdAtISO || a.dateKey || '')) || String(b.id || '').localeCompare(String(a.id || '')));
+      }
+      filtered = ordered.filter(row => (!playerId || String(row.playerId || '') === playerId) && (!type || row.type === type));
+      const total = Math.ceil(filtered.length / pageSize);
+      pages.hidden = bottom.hidden = total <= 1;
+      picker.replaceChildren(...Array.from({length: total}, (_, i) =>
+        new Option('Page ' + (i + 1) + ' of ' + total, String(i))));
+      showPage(0);
+      renderGoldLedgerHistoryCheck(playerId);
+    }
+    function showPage(index) {
+      pageIndex = Math.max(0, Math.min(index, Math.ceil(filtered.length / pageSize) - 1));
+      const start = pageIndex * pageSize;
+      const visible = filtered.slice(start, start + pageSize);
+      picker.value = String(pageIndex);
+      for (const id of ['ledgerPrev','ledgerBottomPrev']) document.getElementById(id).disabled = !pageIndex;
+      for (const id of ['ledgerNext','ledgerBottomNext']) document.getElementById(id).disabled = start + pageSize >= filtered.length;
       const tbody = document.getElementById('ledgerRows');
       const empty = document.getElementById('ledgerEmpty');
-      document.getElementById('transactionCount').textContent = `${filtered.length} of ${all.length} transactions`;
-      tbody.innerHTML = filtered.map((row) => {
+      document.getElementById('transactionCount').textContent =
+        (filtered.length > pageSize ? (start + 1) + '–' + (start + visible.length) + ' · ' : '') +
+        filtered.length + ' of ' + ordered.length + ' transactions';
+      tbody.innerHTML = visible.map((row) => {
         const amount = roundGold(row.amount);
         const amountClass = amount < 0 ? 'negative' : 'positive';
         const sign = amount > 0 ? '+' : '';
@@ -486,7 +523,13 @@
         </tr>`;
       }).join('');
       empty.classList.toggle('hidden', filtered.length !== 0);
-      renderGoldLedgerHistoryCheck(playerId);
+    }
+    picker.addEventListener('change', () => showPage(Number(picker.value)));
+    for (const id of ['ledgerPrev','ledgerNext','ledgerBottomPrev','ledgerBottomNext']) {
+      document.getElementById(id).addEventListener('click', () => {
+        showPage(pageIndex + (id.endsWith('Next') ? 1 : -1));
+        if (id.startsWith('ledgerBottom')) pages.scrollIntoView({block:'start'});
+      });
     }
 
     const economy = state.goldEconomy || {};
@@ -504,6 +547,7 @@
       const refreshed = event.detail?.state || loadState();
       if (!refreshed || !Array.isArray(refreshed.goldLedger)) return;
       state = refreshed;
+      ordered = null;
       players = new Map((Array.isArray(state.players) ? state.players : []).map(player =>
         [String(player.id || player.playerId || ''), player]));
       historicalCheck = window.TaskPointsGoldLedgerIntegrity?.analyzeGoldLedger?.(state);
