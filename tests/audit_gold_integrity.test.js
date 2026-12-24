@@ -64,7 +64,7 @@ test('missing prior baseline warns rather than claiming continuity verified',()=
 });
 test('Audit page wires four Gold checks without replacing existing checks',()=>{
  const audit=fs.readFileSync(path.join(__dirname,'../audit.html'),'utf8');
- assert.match(audit,/audit_gold_integrity\.js\?v=20261222-incident-continuity-1/);
+ assert.match(audit,/audit_gold_integrity\.js\?v=20261224-incident-diagnostic-2/);
  assert.match(audit,/checks\.push\(\.\.\.window\.TaskPointsAuditGoldIntegrity\.buildGoldIntegrityChecks/);
  assert.match(audit,/buildHabitViceScoringDateAudit/);
  assert.match(audit,/daily-total-parity/);
@@ -128,4 +128,19 @@ test('incident recognition fails closed on unexpected launch, missing/mutated hi
 test('one recognized pre-repair backup cannot hide mismatches in another',()=>{
  const {now,prior}=incidentFixture();const unrelated=copy(prior);unrelated.goldEconomy.launchedAtISO='2026-12-15T00:00:00Z';
  assert.equal(buildGoldIntegrityChecks(now,{rollingBackups:[prior,unrelated]})[3].status,'FAIL');
+});
+
+test('known timestamp transition reports precise failed evidence without allowing it',()=>{
+ const {now,prior}=incidentFixture();
+ prior.goldLedger[2].dateKey='2026-11-07';
+ const check=run(now,prior)[3];
+ assert.equal(check.status,'FAIL');
+ assert.match(check.details.join(' '),/Backup ledger differs at row 3 of 8 \(fields: dateKey\)/);
+});
+test('known timestamp transition reports reversal already in a stale backup',()=>{
+ const {now,prior}=incidentFixture();
+ prior.goldLedger.push(copy(now.goldLedger.at(-3)));
+ const check=run(now,prior)[3];
+ assert.equal(check.status,'FAIL');
+ assert.match(check.details.join(' '),/Backup already contains an incident reversal/);
 });

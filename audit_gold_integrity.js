@@ -35,27 +35,42 @@
     : value && typeof value === 'object'
       ? '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}'
       : JSON.stringify(value);
-  function isVerifiedDecemberLaunchRepair(economy, ledger, previous, balanceIssues) {
+  function verifyDecemberLaunchRepair(economy, ledger, previous, balanceIssues) {
     const prior = previous.goldEconomy;
     const priorRows = previous.goldLedger;
-    if (balanceIssues.length || economy?.launchDateKey !== originalLaunch.date ||
-        economy.launchedAtISO !== originalLaunch.stamp || prior.launchDateKey !== incidentLaunch.date ||
-        prior.launchedAtISO !== incidentLaunch.stamp || !priorRows.length || priorRows.length >= ledger.length) return false;
+    if (economy?.launchedAtISO !== originalLaunch.stamp || prior.launchedAtISO !== incidentLaunch.stamp)
+      return { ok: false, reason: 'Not the known incident timestamp transition.' };
+    if (balanceIssues.length) return { ok: false, reason: 'Current ledger balance integrity failed.' };
+    if (economy.launchDateKey !== originalLaunch.date || prior.launchDateKey !== incidentLaunch.date)
+      return { ok: false, reason: 'Launch date key differs (current: ' + asId(economy.launchDateKey) +
+        ', backup: ' + asId(prior.launchDateKey) + ').' };
+    if (!priorRows.length || priorRows.length >= ledger.length)
+      return { ok: false, reason: 'Unexpected ledger length (backup: ' + priorRows.length + ', current: ' + ledger.length + ').' };
     const openings = ledger.filter(row => row?.type === 'opening_balance');
     if (!openings.length || openings.some(row => row.dateKey !== originalLaunch.date ||
-        row.createdAtISO !== originalLaunch.stamp)) return false;
+        row.createdAtISO !== originalLaunch.stamp))
+      return { ok: false, reason: 'Original opening-balance date or timestamp does not match.' };
     // Every earlier row, not just its ID, must survive unchanged in append order.
-    if (!priorRows.every((row, i) => canonical(row) === canonical(ledger[i]))) return false;
+    const mismatch = priorRows.findIndex((row, i) => canonical(row) !== canonical(ledger[i]));
+    if (mismatch !== -1) {
+      const a = priorRows[mismatch], b = ledger[mismatch];
+      const fields = [...new Set([...Object.keys(a || {}), ...Object.keys(b || {})])]
+        .filter(key => canonical(a?.[key]) !== canonical(b?.[key])).slice(0, 8);
+      return { ok: false, reason: 'Backup ledger differs at row ' + (mismatch + 1) +
+        ' of ' + priorRows.length + ' (fields: ' + (fields.join(', ') || 'row shape') + ').' };
+    }
     const originals = new Map(ledger.map((row, i) => [row?.id, { row, i }]));
     const corrections = ledger.map((row, i) => ({ row, i })).filter(({ row }) =>
       row?.meta?.reason === 'gold_incident_historical_champion_reversal');
-    if (corrections.length !== 3) return false;
+    if (corrections.length !== 3) return { ok: false, reason: 'Expected three incident reversals; found ' + corrections.length + '.' };
     const reversed = new Set();
     const amounts = [];
     for (const { row, i } of corrections) {
       const id = row.meta.reversalOf;
       const original = originals.get(id);
-      if (!original || reversed.has(id) || i < priorRows.length || original.i >= i ||
+      if (i < priorRows.length)
+        return { ok: false, reason: 'Backup already contains an incident reversal despite the old launch timestamp.' };
+      if (!original || reversed.has(id) || original.i >= i ||
           row.id !== 'gold:incident-champion-reversal:' + id || row.type !== 'manual_adjustment' ||
           original.row.type !== 'champion_bonus' || row.playerId !== original.row.playerId ||
           !row.seasonId || row.seasonId !== original.row.seasonId ||
@@ -64,11 +79,12 @@
           row.meta.originalDateKey !== original.row.dateKey ||
           !Number.isFinite(Date.parse(row.createdAtISO)) || Date.parse(row.createdAtISO) < Date.parse(incidentLaunch.stamp) ||
           typeof original.row.amount !== 'number' || typeof row.amount !== 'number' ||
-          row.amount !== -original.row.amount) return false;
+          row.amount !== -original.row.amount) return { ok: false, reason: 'Incident reversal at current row ' + (i + 1) + ' did not match its original award or exclusion metadata.' };
       reversed.add(id);
       amounts.push(row.amount);
     }
-    return amounts.sort((a,b) => a-b).join(',') === '-30,-25,-25';
+    return amounts.sort((a,b) => a-b).join(',') === '-30,-25,-25'
+      ? { ok: true } : { ok: false, reason: 'Incident reversal amounts differ from the three approved corrections.' };
   }
 
   function buildGoldIntegrityChecks(inputState, options = {}) {
@@ -278,11 +294,14 @@
       const source = asId(snapshot?.source) || 'rolling backup';
       comparable++;
       if (nowLaunch && before !== nowLaunch) {
-        if (hasEconomy && isVerifiedDecemberLaunchRepair(economy, ledger, previous, balanceIssues)) {
+        const verification = hasEconomy
+          ? verifyDecemberLaunchRepair(economy, ledger, previous, balanceIssues)
+          : { ok: false, reason: 'Current economy metadata is invalid.' };
+        if (verification.ok) {
           recognizedRepairs++;
         } else {
           issue(launchIssues, source + ': Gold ledger initialization changed from ' +
-            before + ' to ' + nowLaunch + '.');
+            before + ' to ' + nowLaunch + '. ' + verification.reason);
         }
       }
       const currentIds = rowIds;
