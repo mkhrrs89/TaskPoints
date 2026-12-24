@@ -119,7 +119,7 @@
     return core;
   }
 
-  function readLatest() {
+  function checkedStorage() {
     const core = requireCore();
     const storage = global.localStorage;
     if (!storage) throw new Error('This browser cannot access saved TaskPoints data.');
@@ -129,6 +129,11 @@
     if (!storage.getItem(STORAGE_KEY)) {
       throw new Error('No authoritative saved TaskPoints data was found. Nothing was changed.');
     }
+    return { core, storage };
+  }
+
+  function readLatest() {
+    const { core, storage } = checkedStorage();
     const loaded = core.loadAppState({ syncDerived: false, persistSync: false });
     const state = loaded?.state || loaded;
     const raw = storage.getItem(STORAGE_KEY);
@@ -252,11 +257,11 @@
       String(row?.playerId || '') === playerId ? sum + (Number(row.amount) || 0) : sum, 0));
   }
 
-  const api = { plan, preview, commit, buildEntry, parseGoldAmount, readLatest };
+  const api = { plan, preview, commit, buildEntry, parseGoldAmount, readLatest, installForm };
   global.TaskPointsManualGoldAdjustment = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 
-  function installForm() {
+  function installForm(roster) {
     const form = global.document?.getElementById?.('goldManualForm');
     if (!form || form.dataset.installed === '1') return;
     form.dataset.installed = '1';
@@ -298,13 +303,17 @@
       }
     }
     try {
-      const current = readLatest();
+      // Only the initial picker needs the roster. Preview and commit always
+      // call readLatest so neither can rely on stale wallet balances.
+      let state = roster;
+      if (Array.isArray(roster?.players)) checkedStorage();
+      else state = readLatest().state;
       const ids = new Set(['YOU']);
-      (Array.isArray(current.state.players) ? current.state.players : []).forEach(player => {
+      (Array.isArray(state.players) ? state.players : []).forEach(player => {
         const id = String(player?.id || player?.playerId || '').trim();
         if (id) ids.add(id);
       });
-      [...ids].map(id => ({ id, name: nameFor(current.state, id) }))
+      [...ids].map(id => ({ id, name: nameFor(state, id) }))
         .sort((a, b) => a.id === 'YOU' ? -1 : b.id === 'YOU' ? 1 : a.name.localeCompare(b.name))
         .forEach(item => {
           // The YOU wallet is a real player wallet, not an NPC roster entry.
@@ -357,7 +366,7 @@
   }
 
   if (global.document?.readyState === 'loading') {
-    global.document.addEventListener('DOMContentLoaded', installForm, { once: true });
+    global.document.addEventListener('DOMContentLoaded', () => installForm(), { once: true });
   } else {
     installForm();
   }

@@ -308,6 +308,7 @@
   <script src="scoring_core.js"></script>
   <script src="gold_ledger_integrity.js?v=20261105-gold-check-1"></script>
   <script src="gold_circulation_total.js?v=20261108-gold-in-circulation-1"></script>
+  <script src="gold_manual_adjustment.js?v=20261224-ledger-roster"></script>
   <script>
   (function () {
     const core = window.TaskPointsCore || {};
@@ -319,7 +320,10 @@
       try {
         const loaded = core.loadAppState?.({ syncDerived: false, persistSync: false });
         const state = loaded?.state || loaded || {};
-        if (core.reconcileGoldEconomy) core.reconcileGoldEconomy(state);
+        // The production loader already reconciles this snapshot.
+        if (!core.loadAppState?.__taskPointsGreedAware && core.reconcileGoldEconomy) {
+          core.reconcileGoldEconomy(state);
+        }
         return state;
       } catch (error) {
         console.error('Could not load Gold Ledger state', error);
@@ -327,7 +331,9 @@
       }
     }
 
+    const started = Date.now();
     let state = loadState();
+    const loadedAt = Date.now();
     let players = new Map((Array.isArray(state.players) ? state.players : []).map((player) => [String(player.id || player.playerId || ''), player]));
     const playerName = (id) => {
       if (String(id) === 'YOU') return String(state.youName || 'You');
@@ -539,6 +545,13 @@
     renderBalances();
     installPlayerFilter();
     renderLedger();
+    if (Array.isArray(state.players)) {
+      window.TaskPointsManualGoldAdjustment?.installForm?.({ players: state.players, youName: state.youName });
+    }
+    window.TaskPointsPerf?.mark?.('goldLedger.ready', {
+      loadMs: loadedAt - started, renderMs: Date.now() - loadedAt,
+      totalRows: ordered.length, renderedRows: Math.min(pageSize, filtered.length)
+    });
     document.getElementById('playerFilter').addEventListener('change', renderLedger);
     document.getElementById('typeFilter').addEventListener('change', renderLedger);
     window.addEventListener('taskpoints:gold-manual-adjusted', (event) => {
@@ -557,7 +570,6 @@
     });
   })();
   </script>
-  <script src="gold_manual_adjustment.js?v=20261117-you-wallet-2"></script>
   <script src="gold_recalculation.js?v=20261208-deduplicate-history-1"></script>
 </body>
 </html>
