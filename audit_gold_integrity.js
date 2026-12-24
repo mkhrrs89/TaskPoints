@@ -87,6 +87,14 @@
       ? { ok: true } : { ok: false, reason: 'Incident reversal amounts differ from the three approved corrections.' };
   }
 
+  function isEmptyIncidentSnapshot(snapshot) {
+    const previous = snapshot?.state || snapshot;
+    return Number(previous?.goldEconomy?.version) === 1 &&
+      previous.goldEconomy.launchedAtISO === incidentLaunch.stamp &&
+      previous.goldEconomy.launchDateKey === incidentLaunch.date &&
+      Array.isArray(previous.goldLedger) && previous.goldLedger.length === 0;
+  }
+
   function buildGoldIntegrityChecks(inputState, options = {}) {
     const state = inputState && typeof inputState === 'object' ? inputState : {};
     const ledger = entries(state.goldLedger);
@@ -271,6 +279,9 @@
     const launchWarnings = [];
     let comparable = 0;
     let recognizedRepairs = 0;
+    let emptyIncidentSnapshots = 0;
+    let verifiedRecoveryRows = 0;
+    let recoveryVerification;
     if (!hasEconomy) issue(launchIssues, 'Gold economy version or launch date missing/invalid.');
     if (!Array.isArray(state.goldLedger)) issue(launchIssues, 'Gold ledger array is missing.');
     const nowLaunch = asId(economy?.launchedAtISO);
@@ -292,6 +303,35 @@
       const before = asId(prevEconomy.launchedAtISO);
       if (!before || !Number.isFinite(Date.parse(before))) return;
       const source = asId(snapshot?.source) || 'rolling backup';
+      if (!prevLedger.length && isEmptyIncidentSnapshot(snapshot) && nowLaunch === originalLaunch.stamp) {
+        emptyIncidentSnapshots++;
+        // An empty rolling backup cannot prove history. Use only the separate,
+        // hash-checked recovery copy created just before the incident repair.
+        if (!recoveryVerification) {
+          const recovery = options.verifiedIncidentRecovery?.state;
+          const timestamp = Date.parse(options.verifiedIncidentRecovery?.timestamp);
+          const reversalIndex = ledger.findIndex(row => row?.meta?.reason === 'gold_incident_historical_champion_reversal');
+          const reversalTime = Date.parse(ledger[reversalIndex]?.createdAtISO);
+          if (!recovery || Number(recovery.goldEconomy?.version) !== 1 ||
+              !Array.isArray(recovery.goldLedger) || recovery.goldLedger.length !== reversalIndex ||
+              !Number.isFinite(timestamp) ||
+              !Number.isFinite(reversalTime) || timestamp < Date.parse(incidentLaunch.stamp) || timestamp > reversalTime) {
+            recoveryVerification = { ok: false, reason: 'No eligible independently verified pre-repair recovery snapshot.' };
+          } else {
+            recoveryVerification = verifyDecemberLaunchRepair(economy, ledger, recovery, balanceIssues);
+            if (recoveryVerification.ok) {
+              verifiedRecoveryRows = recovery.goldLedger.length;
+              comparable++;
+            }
+          }
+        }
+        if (!recoveryVerification.ok) issue(launchIssues, source + ': empty incident ledger; ' + recoveryVerification.reason);
+        return;
+      }
+      if (!prevLedger.length && nowLaunch === before) {
+        issue(launchWarnings, source + ': empty Gold ledger; cannot verify history from this snapshot.');
+        return;
+      }
       comparable++;
       if (nowLaunch && before !== nowLaunch) {
         const verification = hasEconomy
@@ -316,15 +356,17 @@
       launchIssues.length ? 'FAIL' : launchWarnings.length ? 'WARN' : 'PASS',
       'Ledger launch timestamp is valid and unchanged from available rolling backups (except the verified December incident repair), and previously saved transactions are retained',
       'Launch ' + (nowLaunch || 'missing') + ' • ' + comparable + ' prior snapshot(s) compared' +
-      (recognizedRepairs ? ' • ' + recognizedRepairs + ' pre-repair snapshot(s) verified and retained' : ''),
+      (recognizedRepairs ? ' • ' + recognizedRepairs + ' pre-repair snapshot(s) verified and retained' : '') +
+      (emptyIncidentSnapshots ? ' • ' + emptyIncidentSnapshots + ' empty incident snapshot(s), not used as history evidence' : '') +
+      (verifiedRecoveryRows ? ' • Independent pre-repair copy: ' + verifiedRecoveryRows + ' unchanged transactions verified' : ''),
       [...launchIssues, ...launchWarnings],
-      'state.goldEconomy + goldLedger[] + localStorage rolling backup snapshots',
+      'state.goldEconomy + goldLedger[] + rolling backups + verified incident recovery snapshot',
       'Do not reset the Gold economy automatically; inspect older verified backups if the launch date unexpectedly changed.');
 
     return [balanceCheck, theftCheck, coverageCheck, launchCheck];
   }
 
-  const api = { buildGoldIntegrityChecks };
+  const api = { buildGoldIntegrityChecks, isEmptyIncidentSnapshot };
   global.TaskPointsAuditGoldIntegrity = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -64,7 +64,7 @@ test('missing prior baseline warns rather than claiming continuity verified',()=
 });
 test('Audit page wires four Gold checks without replacing existing checks',()=>{
  const audit=fs.readFileSync(path.join(__dirname,'../audit.html'),'utf8');
- assert.match(audit,/audit_gold_integrity\.js\?v=20261224-incident-diagnostic-2/);
+ assert.match(audit,/audit_gold_integrity\.js\?v=20261224-incident-recovery-baseline-3/);
  assert.match(audit,/checks\.push\(\.\.\.window\.TaskPointsAuditGoldIntegrity\.buildGoldIntegrityChecks/);
  assert.match(audit,/buildHabitViceScoringDateAudit/);
  assert.match(audit,/daily-total-parity/);
@@ -143,4 +143,29 @@ test('known timestamp transition reports reversal already in a stale backup',()=
  const check=run(now,prior)[3];
  assert.equal(check.status,'FAIL');
  assert.match(check.details.join(' '),/Backup already contains an incident reversal/);
+});
+
+test('empty incident rolling snapshots require a verified nonempty independent recovery baseline',()=>{
+ const {now,prior}=incidentFixture();const empty={...prior,goldLedger:[]};
+ const recovery={timestamp:'2026-12-22T16:59:59.000Z',state:prior};
+ const options={rollingBackups:[empty,empty,empty]};
+ assert.equal(buildGoldIntegrityChecks(now,options)[3].status,'FAIL');
+ const check=buildGoldIntegrityChecks(now,{...options,verifiedIncidentRecovery:recovery})[3];
+ assert.equal(check.status,'PASS');
+ assert.match(check.actual,/3 empty incident snapshot/);
+ assert.match(check.actual,/Independent pre-repair copy: 8 unchanged transactions verified/);
+ for(const invalid of [
+   {...recovery,timestamp:'2026-12-22T17:01:00Z'},
+   {...recovery,state:empty},
+   {...recovery,state:{...prior,goldLedger:prior.goldLedger.slice(0,-1)}},
+   {...recovery,state:{...prior,goldLedger:prior.goldLedger.slice(1)}},
+ ]) assert.equal(buildGoldIntegrityChecks(now,{...options,verifiedIncidentRecovery:invalid})[3].status,'FAIL');
+ const changed=copy(now);changed.goldLedger[2].dateKey='2026-11-06';
+ assert.equal(buildGoldIntegrityChecks(changed,{...options,verifiedIncidentRecovery:recovery})[3].status,'FAIL');
+ const unrelated=copy(prior);unrelated.goldEconomy.launchedAtISO='2026-12-15T02:00:00.000Z';
+ assert.equal(buildGoldIntegrityChecks(now,{rollingBackups:[empty,unrelated],verifiedIncidentRecovery:recovery})[3].status,'FAIL');
+});
+test('empty same-launch backups cannot count as history verification',()=>{
+ const {now}=incidentFixture();
+ assert.equal(run(now,{...now,goldLedger:[]})[3].status,'WARN');
 });

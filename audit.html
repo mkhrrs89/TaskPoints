@@ -186,7 +186,7 @@
   <script src="scoring_core.js?v=20261105-calories-untracked-1"></script>
   <script src="audit_integrity.js"></script>
   <script src="audit_habit_vice_scoring_dates.js"></script>
-  <script src="audit_gold_integrity.js?v=20261224-incident-diagnostic-2"></script>
+  <script src="audit_gold_integrity.js?v=20261224-incident-recovery-baseline-3"></script>
   <script src="audit_selected_day_breakdown.js"></script>
   <script src="audit_run_habit_completion.js?v=20261118-1"></script>
 <script>
@@ -2613,7 +2613,7 @@ if (!season) {
       };
     }
 
-    function executeAudit() {
+    async function executeAudit() {
       const dateInput = $('auditDate');
       const selected = dateInput?.value || defaultAuditDate();
       const dateKey = TaskPointsCore.dateKey(selected);
@@ -2698,8 +2698,19 @@ const actualTotal = round2(Number(derivedActualTotal) || 0);
         }
       });
       if (typeof window.TaskPointsAuditGoldIntegrity?.buildGoldIntegrityChecks === 'function') {
+        let verifiedIncidentRecovery = null;
+        if (goldBackups.some(snapshot => window.TaskPointsAuditGoldIntegrity.isEmptyIncidentSnapshot?.(snapshot)) &&
+            state.goldEconomy?.launchedAtISO === '2026-11-05T11:46:23.479Z') {
+          try {
+            // Read only; the core validates the independent snapshot's hash and shape.
+            verifiedIncidentRecovery = await TaskPointsCore.readVerifiedGoldRepairBackup?.();
+          } catch (error) {
+            goldBackupReadErrors.push('Independent Gold recovery snapshot could not be verified (' + (error?.message || error) + ').');
+          }
+        }
         checks.push(...window.TaskPointsAuditGoldIntegrity.buildGoldIntegrityChecks(state, {
           rollingBackups: goldBackups,
+          verifiedIncidentRecovery,
           backupReadErrors: goldBackupReadErrors,
           getGoldBalance: typeof TaskPointsCore.getGoldBalance === 'function'
             ? (currentState, playerId) => TaskPointsCore.getGoldBalance(currentState, playerId)
@@ -3879,9 +3890,9 @@ if (!dripSchedule) {
       }
 
       requestAnimationFrame(() => {
-        setTimeout(() => {
+        setTimeout(async () => {
           try {
-            executeAudit();
+            await executeAudit();
             setAuditProgressState('complete');
             // Successful automatic page-open audits and manual button audits
             // both credit the habit. Internal re-runs remain diagnostic-only.

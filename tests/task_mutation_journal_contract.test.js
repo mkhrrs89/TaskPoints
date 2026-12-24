@@ -550,7 +550,7 @@ test('SCWM guard allows explicit import/reset and Log deletion, never resurrecti
 test('Audit scores pending Sleep entries and deletes after journal replay without forcing a save', () => {
   const audit = fs.readFileSync(path.join(__dirname, '..', 'audit.html'), 'utf8');
   const start = audit.indexOf('    function loadAuditStateAfterPendingScores(');
-  const end = audit.indexOf('    function executeAudit()', start);
+  const end = audit.indexOf('    async function executeAudit()', start);
   assert.ok(start >= 0 && end > start);
   const catchUp = new Function(audit.slice(start, end) + '; return loadAuditStateAfterPendingScores;')();
   for (const mode of ['upsert', 'delete', 'no-journal']) {
@@ -606,8 +606,8 @@ test('Audit scores pending Sleep entries and deletes after journal replay withou
 test('Audit catch-up executes inside the existing progress phase, before snapshot construction', () => {
   const audit=fs.readFileSync(path.join(__dirname,'..','audit.html'),'utf8');
   const run=audit.slice(audit.indexOf('    function runAudit(options = {}) {'),audit.indexOf('    function storeLastReport('));
-  assert.match(run,/setAuditProgressState\('running'\);[\s\S]*?requestAnimationFrame\(\(\) => \{\s*setTimeout\(\(\) => \{\s*try \{\s*executeAudit\(\);/);
-  const execute=audit.slice(audit.indexOf('    function executeAudit() {'),audit.indexOf('    function runAudit(options = {}) {'));
+  assert.match(run,/setAuditProgressState\('running'\);[\s\S]*?requestAnimationFrame\(\(\) => \{\s*setTimeout\(async \(\) => \{\s*try \{\s*await executeAudit\(\);/);
+  const execute=audit.slice(audit.indexOf('    async function executeAudit() {'),audit.indexOf('    function runAudit(options = {}) {'));
   assert.match(execute,/const loadedState = loadAuditStateAfterPendingScores\(\);[\s\S]*?TaskPointsCore\.buildDaySnapshot\(dateKey, state\)/);
   assert.match(execute,/id: 'you-matchup-scores',[\s\S]*?status: matchupScoreIssues.length \? 'FAIL' : 'PASS'/);
 });

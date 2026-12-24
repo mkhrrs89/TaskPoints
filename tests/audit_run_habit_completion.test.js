@@ -136,7 +136,7 @@ test('invalid points and journal write failure cannot falsely mark the habit', (
   assert.equal(broken.pending.length,0);
 });
 
-test('Audit page credits successful manual and page-open audits, but not internal re-runs or failures', () => {
+test('Audit page credits successful manual and page-open audits, but not internal re-runs or failures', async () => {
   assert.match(page, /<script src="audit_run_habit_completion\.js\?v=/);
   assert.match(page, /bindPress\('runAuditBtn', \(\) => runAudit\(\{ userInitiated: true \}\)\)/);
   assert.match(page, /runAudit\(\{ autoOnLoad: true \}\);\s*\}\);/);
@@ -159,26 +159,26 @@ test('Audit page credits successful manual and page-open audits, but not interna
     console:{error(){},warn(){}},String
   };
   vm.runInNewContext(block+';this.runAudit=runAudit;',context);
-  context.runAudit({autoOnLoad:true});
+  await context.runAudit({autoOnLoad:true});
   assert.ok(seen.indexOf('progress:complete')>=0);
   assert.ok(seen.indexOf('habit')>seen.indexOf('progress:complete'),
     'automatic page-load audit must credit the habit only after finishing');
   assert.equal(elements.auditHabitCreditStatus.textContent,'Run Audit habit marked complete for today.');
 
   seen.length=0;
-  context.runAudit({userInitiated:true});
+  await context.runAudit({userInitiated:true});
   assert.ok(seen.indexOf('habit')>seen.indexOf('progress:complete'),
     'manual Run Audit button must still credit successful audits');
 
   seen.length=0;
-  context.runAudit();
+  await context.runAudit();
   assert.ok(seen.includes('progress:complete'));
   assert.ok(!seen.includes('habit'), 'internal diagnostic re-runs must not credit the habit');
 
   fail=true;
   for (const options of [{autoOnLoad:true}, {userInitiated:true}]) {
     seen.length=0;
-    context.runAudit(options);
+    await context.runAudit(options);
     assert.ok(seen.includes('progress:error'));
     assert.ok(!seen.includes('habit'), 'failed audits must never credit the habit');
   }
