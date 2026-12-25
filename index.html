@@ -7062,9 +7062,7 @@ const updateTodayScoreIsland = (value) => {
   if (!matchup) {
     setHomeMatchupTypeLabel('');
     setHomeSeriesRecordLabel('');
-    const yesterdayPanelEl = $('yesterdayResultsPanel');
-    if (yesterdayPanelEl) yesterdayPanelEl.classList.remove('yesterday-win');
-    clearYesterdayResultClasses();
+    // Yesterday's result can still be valid on a day off. Its renderer owns those styles.
     diffValueEl.textContent = '—';
     oppScoreEl.textContent = '—';
     const yourNum = Number(yourScore);
@@ -16599,13 +16597,17 @@ const featuredTitle = featured.title || 'Featured matchup';
 }
 
 /* ---------- RENDER/WIRE ---------- */
+let firstHomeRender = true;
 function renderAll(options = {}) {
+  // Keep scheduleRender's callback identity stable for coalescing.
+  const useLiveTasks = firstHomeRender || options?.preferCurrentTaskState;
+  firstHomeRender = false;
   return tpPerfTime('renderAll', () => {
     const perfLabel = window.TP_DEBUG_PERF ? 'renderAll' : null;
     if (perfLabel) console.time(perfLabel);
     try {
 try { tpPerfTime('renderStats (call)', () => renderStats()); } catch (e) { console.error('renderStats error:', e); }
-try { tpPerfTime('renderTasks', () => options?.preferCurrentTaskState
+try { tpPerfTime('renderTasks', () => useLiveTasks
   ? renderTasks(getTaskCardLayoutStateInput()) : renderTasks()); } catch (e) { console.error('renderTasks error:', e); }
 try { tpPerfTime('renderHomeWorkHours', () => renderHomeWorkHours()); } catch (e) { console.error('renderHomeWorkHours error:', e); }
 try { tpPerfTime('renderReminders', () => renderReminders()); } catch (e) { console.error('renderReminders error:', e); }
@@ -16797,7 +16799,7 @@ renderViceWeekLabels();
 startHomeLists();
 
 // The critical-task island can reuse Home's revision-checked task list.
-scheduleRender(() => renderAll({ preferCurrentTaskState: true }));
+scheduleRender(renderAll);
 startHomeWorkHoursWeekRollover();
 scheduleHomeSeasonMaterializationAfterFirstPaint();
 scheduleHomeHistoricalRepairPersistenceAfterFirstPaint();

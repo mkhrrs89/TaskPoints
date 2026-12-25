@@ -154,3 +154,22 @@ test('Inbox reads only messages when supported and retains the older reader fall
   delete TaskPointsCore.readTaskPointsStoredUiFields;
   assert.equal(run(),'full');
 });
+
+test('Home with no matchup renders the score and leaves yesterday to its own renderer', () => {
+  const snippet = home.slice(home.indexOf('function renderTodaysMatchup('),home.indexOf('function getMatchupDateKeyForStats('));
+  const elements = Object.fromEntries(['matchupOpponent','matchupOpponentScore','matchupYourScore',
+    'matchupDiffValue','matchupOpponentRecord','matchupYourRecord','todayScoreIslandValue',
+    'yesterdayResultsPanel'].map(k => [k, node()]));
+  elements.yesterdayResultsPanel.classList.add('yesterday-win');
+  const graphs = [];
+  const ctx = { window:{}, state:{ matchups:[] }, $: id => elements[id],
+    getPlayerById: () => null, setPlayerColorSwatches(){}, setHomeScoreboardGradientColors(){},
+    chooseHomeUserMatchupForDate: () => null, setHomeSeriesRecordLabel(){}, setHomeMatchupTypeLabel(){},
+    getYourRecordText: () => '1–0', drawLiveDiffGraph: data => graphs.push(data) };
+  vm.runInNewContext(snippet + "\nrenderTodaysMatchup('2026-12-24', 13.6)", ctx);
+  assert.equal(elements.matchupYourScore.textContent, '13.6');
+  assert.equal(elements.todayScoreIslandValue.textContent, '13.6');
+  assert.equal(elements.matchupOpponentScore.textContent, '—');
+  assert.ok(elements.yesterdayResultsPanel.classList.contains('yesterday-win'));
+  assert.deepEqual(graphs, [null]);
+});
