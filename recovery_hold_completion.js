@@ -19,9 +19,19 @@
     const hold = parse(holdRaw);
     const diagnostics = parse(storage.getItem(DIAGNOSTICS));
     if (!primary) throw Error('The current save is missing. Recovery hold was retained.');
-    if (!holdRaw || hold?.active !== true || hold.reason !== 'manual_emergency_recovery'
-      || !Number.isFinite(Date.parse(hold.enteredAtISO)))
-      throw Error('No eligible original manual recovery hold was found. No protection changed.');
+    const manual = hold?.reason === 'manual_emergency_recovery' && Number.isFinite(Date.parse(hold.enteredAtISO));
+    const restored = hold?.reason === 'verified_secondary_post_restore_validation' && hold.restored === true
+      && typeof hold.restoredAtISO === 'string' && Number.isFinite(Date.parse(hold.restoredAtISO));
+    if (hold?.active !== true || !(manual || restored))
+      throw Error('No eligible recovery hold was found. No protection changed.');
+    const commitRaw = restored ? storage.getItem('taskpoints_recovery_write_lock_v1') : null;
+    if (restored) {
+      const commit = parse(commitRaw);
+      if (commit?.active !== true || commit.reason !== 'verified_secondary_manual_restore' ||
+          !commit.token || !(Number(commit.committedAtMs) > 0) ||
+          Number(commit.committedAtMs) > Date.parse(hold.restoredAtISO))
+        throw Error('The completed restore could not be verified. Recovery hold was retained.');
+    }
     if (storage.getItem(MODE) !== 'off') throw Error('IndexedDB Primary must remain Off.');
     if (diagnostics?.enabled !== true || diagnostics?.phase5bLiveBundleDisabled !== true)
       throw Error('The data-loss guard could not be verified.');
@@ -48,12 +58,12 @@
       if (!(Array.isArray(decoded) && decoded.length === 0))
         throw Error(`Pending or unreadable saved changes (${key}). Recovery hold was retained.`);
     }
-    return {primary, holdRaw};
+    return {primary, holdRaw, commitRaw};
   }
 
   function requireUnchanged(storage, expected) {
     const now = capture(storage);
-    if (now.primary !== expected.primary || now.holdRaw !== expected.holdRaw)
+    if (now.primary !== expected.primary || now.holdRaw !== expected.holdRaw || now.commitRaw !== expected.commitRaw)
       throw Error('The current save or recovery hold changed. No protection changed. Retry from Storage Health.');
   }
 
@@ -68,7 +78,7 @@
       requireUnchanged(storage, expected);
       if (checked?.verified !== true || !(checked.majorTotal > 0))
         throw Error('The current save, independent secondary copy, or known-good vault baseline could not be verified. Recovery hold was retained.');
-      if (!confirm(`Keep the current save (${checked.majorTotal.toLocaleString()} major records) and finish the original recovery hold? No saved records will be replaced. Confirm that a fresh full backup was exported and other TaskPoints pages are closed.`))
+      if (!confirm(`Keep the current save (${checked.majorTotal.toLocaleString()} major records) and finish the recovery hold? No saved records will be replaced. Confirm that a fresh full backup was exported and other TaskPoints pages are closed.`))
         return {finished:false, cancelled:true};
       // Confirmation can remain open indefinitely. Re-read the independent
       // mirror and live protection conditions after it, then compare the
@@ -97,7 +107,7 @@
         verifySecondary:global.TaskPointsStorageHealth?.verifySecondaryForRecoveryCompletion,
         confirm:message=>global.confirm(message),notify:message=>{status.textContent=message;}});
       if (result.finished) {
-        status.textContent = `Recovery hold finished. All ${result.majorTotal.toLocaleString()} major records remain unchanged. IndexedDB Primary is Off. Refresh Storage Health to confirm, then reopen Gold Incident Repair Preview.`;
+        status.textContent = `Recovery hold finished. All ${result.majorTotal.toLocaleString()} major records remain unchanged. IndexedDB Primary is Off. Refresh Storage Health to confirm.`;
         global.document.getElementById('refreshBtn')?.click();
       } else {
         status.textContent = 'Cancelled. Recovery hold and all saved data remain unchanged.';

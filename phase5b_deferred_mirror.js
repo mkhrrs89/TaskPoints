@@ -524,6 +524,22 @@
   core.HOME_NATIVE_SNAPSHOT_FORMAT = HOME_NATIVE_FORMAT;
   core.queuePhase5CVerifiedSecondaryWrite = () => { const raw = get(KEY); return raw ? queue(raw) : false; };
   core.flushPhase5CVerifiedSecondaryWrites = flush;
+  // A flush can finish without promotion (quota, journal, stale source).
+  // For explicit corrections, verify actual committed bytes before success.
+  core.verifySecondaryCheckpoint = async function(expected) {
+    if (!expected || get(KEY) !== expected || journalCount()) return false;
+    queue(expected);
+    await flush();
+    if (get(KEY) !== expected) return false;
+    const db = await open();
+    try {
+      const tx = db.transaction(STORE, 'readonly');
+      const [row] = await Promise.all([request(tx.objectStore(STORE).get('latest')), done(tx)]);
+      return row?.status === 'passed_verification' && row.raw === expected
+        && row.rawHash === hash(expected) && Number(row.counts?.majorTotal) > 0
+        && get(KEY) === expected && !journalCount();
+    } finally { db.close(); }
+  };
   core.getPhase5CVerifiedSecondaryStatus = () => {
     const d = json(get(DIAG), {}) || {};
     return {

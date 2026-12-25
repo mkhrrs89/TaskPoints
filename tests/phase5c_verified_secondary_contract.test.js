@@ -367,3 +367,15 @@ test('native-only surviving backup protects against partial loss when latest is 
   assert.deepEqual(harness.indexedDB.read(DB_NAME, 'home_native_latest'), native);
   assert.match(harness.core.getPhase5CVerifiedSecondaryStatus().lastError, /^secondary_suspicious_record_loss:/);
 });
+
+test('explicit checkpoint waits for a committed exact copy and rejects stale status metadata',async()=>{
+  const {core,localStorage,indexedDB}=install();
+  const raw=JSON.stringify(makeState('correction'));
+  localStorage.setItem(STORAGE_KEY,raw);
+  assert.equal(await core.verifySecondaryCheckpoint(raw),true);
+  assert.equal(indexedDB.read(DB_NAME,'latest').raw,raw);
+  indexedDB.remove(DB_NAME,'latest');
+  assert.equal(await core.verifySecondaryCheckpoint(raw),false);
+  assert.equal(await core.verifySecondaryCheckpoint('old'),false);
+  assert.equal(localStorage.getItem(STORAGE_KEY),raw);
+});

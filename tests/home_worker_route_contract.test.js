@@ -20,7 +20,7 @@ test('both Home URLs invoke the existing Cloudflare startup coordinator', () => 
   }
   assert.match(worker, /isHomePagePath\(url\.pathname\)/);
   assert.match(worker, /transformHomeBoot\(response\)/);
-  assert.match(bootGate, /element\.after\(COORDINATOR_SCRIPT/);
+  assert.match(bootGate, /element\.after\(BOOT_RECOVERY_LINK \+ COORDINATOR_SCRIPT/);
   assert.match(bootGate, /element\.append\(SETTINGS_COLLAPSE_SCRIPT \+ RUNTIME_LOADER_SCRIPT/);
   assert.match(bootGate, /element\.setAttribute\('data-tp-boot-deferred'/);
 });

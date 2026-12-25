@@ -419,7 +419,7 @@
           &&tenth(rows.get(e.id).balanceAfter)===tenth(e.balanceAfter)))
         throw Error('Gold verification failed. Inspect saved history before retrying.');
       pending=null;
-      return {state:saved,adjustments,stats:verified.stats};
+      return {state:saved,adjustments,stats:verified.stats,raw};
     }finally{saving=false;}
   }
   let preparing=false;
@@ -432,9 +432,16 @@
       if(latest.raw!==approved.raw)throw Error('Your saved data changed. Run a fresh preview.');
       if(typeof latest.core.createVerifiedGoldRepairBackup!=='function')
         throw Error('Verified recovery storage is unavailable. Refresh the app before applying.');
+      if(typeof latest.core.verifySecondaryCheckpoint!=='function'||typeof latest.core.readVerifiedGoldRecalculationBackup!=='function')
+        throw Error('Update TaskPoints before saving corrections. No Gold changed.');
       const token=await latest.core.createVerifiedGoldRepairBackup(approved.raw);
       if(!token)throw Error('Verified recovery snapshot could not be created. No Gold changed.');
-      return commit(approved,token);
+      const saved=commit(approved,token);
+      const message='Gold was written but the recovery copy could not be verified. Do not apply again. Check Storage Health.';
+      try{
+        if(await latest.core.verifySecondaryCheckpoint(saved.raw)!==true)throw Error(message);
+      }catch(_){throw Error(message);}
+      return saved;
     }finally{preparing=false;}
   }
   function escape(text){return str(text).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -482,10 +489,10 @@
         'Original transactions will be kept. A verified recovery snapshot is required before saving. Have you exported a current backup?';
       if(!global.confirm?.(question))return;
       saveBtn.disabled=true;previewBtn.disabled=true;
-      notice('Creating and verifying a recovery snapshot before saving…');
+      notice('Keep this page open while TaskPoints verifies the backup, saves corrections and checks the recovery copy…');
       try{
         const saved=await commitWithRecovery(shown);shown=null;
-        notice('Verified: '+saved.adjustments.length+' corrections saved; original transactions preserved.');
+        notice('Verified: '+saved.adjustments.length+' corrections saved. Recovery copy verified. Original transactions preserved.');
         global.dispatchEvent?.(new CustomEvent('taskpoints:gold-manual-adjusted',
           {detail:{state:saved.state,source:'gold-recalculation'}}));
       }catch(e){shown=null;results.replaceChildren();notice(e?.message||String(e),true);}

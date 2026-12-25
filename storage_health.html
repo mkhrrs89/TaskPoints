@@ -46,7 +46,7 @@
 
     <section id="finishRecoveryPanel" class="panel mb-4" hidden>
       <h2 class="text-lg font-bold mb-2">Finish Emergency Recovery</h2>
-      <p class="text-sm muted mb-3">Keep your current save if it exactly matches the independently verified secondary copy. This only releases the existing manual recovery hold after confirmation; it never restores an older copy or enables IndexedDB Primary.</p>
+      <p class="text-sm muted mb-3">Keep your current save if it exactly matches the independently verified secondary copy. After confirmation, this releases the manual or post-restore hold. Your saved data and storage mode stay unchanged.</p>
       <button id="finishRecoveryBtn" type="button" class="btn btn-teal btn-toolbar">Verify &amp; Finish Recovery</button>
       <p id="finishRecoveryStatus" class="text-sm muted mt-3" role="status" aria-live="polite">Export a fresh full backup and close every other TaskPoints page first.</p>
     </section>
@@ -99,7 +99,7 @@
   <script src="storage_health_readers.js" defer></script>
   <script src="storage_health_ui.js" defer></script>
   <script src="storage_health_phase5c.js?v=20261222-finish-recovery-1" defer></script>
-  <script src="recovery_hold_completion.js?v=20261222-finish-recovery-2" defer></script>
+  <script src="recovery_hold_completion.js?v=20261224-post-restore" defer></script>
 
 </body>
 </html>

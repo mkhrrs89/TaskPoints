@@ -225,3 +225,25 @@ test('missing-primary incident blocks Home before deferred runtime execution', a
   });
   await assert.rejects(startup(),{code:'TASKPOINTS_STORAGE_RECOVERY_REQUIRED'});
 });
+
+test('an empty shell cannot reopen Home over an unresolved missing-save incident', async () => {
+  const body = loaderHtml.slice(loaderHtml.indexOf('  const starter = async'),loaderHtml.indexOf('    await replayDeferredRuntime()'));
+  const startup = vm.runInNewContext(body + '\n}; starter;', {
+    isSettingsPage:false, preflightIndependentRecovery:async()=>false,
+    window:{localStorage:{getItem:key=>key==='taskpoints_v1'?'{"tasks":[]}':
+      JSON.stringify({active:true,reason:'established_primary_missing'})}}
+  });
+  await assert.rejects(startup(),{code:'TASKPOINTS_STORAGE_RECOVERY_REQUIRED'});
+});
+
+test('local evidence stops a missing primary before Home replay, including on database failure',async()=>{
+  for(const initial of [{[lifecycleKey]:'present'},{taskpoints_storage_data_loss_guard_v1:JSON.stringify({lastVaultCounts:{majorTotal:36138},phase5cLastVerifiedCounts:{majorTotal:36144}})}]){
+    const h=backupProbeHarness(initial);
+    assert.equal(await h.run(),true);
+    assert.deepEqual(h.opens,[]);
+    const incident=JSON.parse(h.rows.get(incidentKey));
+    assert.equal(incident.reason,'established_primary_missing');
+    if(!initial[lifecycleKey])assert.equal(incident.previousCounts.majorTotal,36144);
+    assert.equal(h.rows.has(primaryKey),false);
+  }
+});

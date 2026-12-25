@@ -54,6 +54,8 @@ function install(candidate=state(),overrides={}) {
   };
   const core={
     STORAGE_KEY:'taskpoints_v1',
+    readVerifiedGoldRecalculationBackup(){},
+    async verifySecondaryCheckpoint(raw){return raw===localStorage.getItem('taskpoints_v1');},
     parseTaskPointsStorageJson(raw,fallback){try{return JSON.parse(raw);}catch{return fallback;}},
     saveValidatedSnapshot(candidate,options){
       saveCalls++;
@@ -249,11 +251,12 @@ test('crossed slate rejects missing participants, arbitrary outsiders, and wrong
 test('UI recovery path waits for verified snapshot before protected save and passes its token',async()=>{
   const token={},calls=[];
   const h=install(crossedSlate(),{core:{
+    async verifySecondaryCheckpoint(raw){calls.push('verify');assert.equal(raw,h.localStorage.getItem('taskpoints_v1'));return true;},
     async createVerifiedGoldRepairBackup(raw){calls.push('backup');assert.equal(raw,h.localStorage.getItem('taskpoints_v1'));return token;},
     saveValidatedSnapshot(candidate,options){calls.push('save');assert.equal(options.goldRepairBackupToken,token);assert.equal(options.requireVerifiedRollingBackup,true);h.localStorage.setItem('taskpoints_v1',JSON.stringify(candidate));return {state:candidate};}
   }});
   h.api.preview();await h.api.commitWithRecovery();
-  assert.deepEqual(calls,['backup','save']);assert.equal(h.api.preview().changes.length,0);
+  assert.deepEqual(calls,['backup','save','verify']);assert.equal(h.api.preview().changes.length,0);
 });
 test('UI recovery path blocks on failed snapshot or changed saved state',async()=>{
   const h=install(crossedSlate(),{core:{async createVerifiedGoldRepairBackup(){throw Error('quota');}}});
@@ -349,4 +352,67 @@ test('delegated ranking collector history source marker deduplicates reversed pl
   const p=h.api.preview();
   assert.equal(p.stats.duplicateHistoryCopies,1);
   assert.deepEqual(clone(p.changes),clone(baseline.changes));
+});
+
+test('missing checkpoint support stops before taking a backup or writing',async()=>{
+  let calls=0;
+  const h=install(crossedSlate(),{core:{verifySecondaryCheckpoint:null,async createVerifiedGoldRepairBackup(){calls++;}}});
+  h.api.preview();
+  await assert.rejects(h.api.commitWithRecovery(),/Update TaskPoints/);
+  assert.equal(calls,0);
+  assert.equal(h.getWrites(),0);
+});
+
+test('failed recovery verification after a write reports a partial save and never repeats the corrections',async()=>{
+  for(const failure of [async()=>false,async()=>{throw Error('quota');}]){
+    const h=install(crossedSlate(),{core:{async createVerifiedGoldRepairBackup(){return {};},verifySecondaryCheckpoint:failure}});
+    h.api.preview();
+    await assert.rejects(h.api.commitWithRecovery(),/Gold was written.*Do not apply again/);
+    await assert.rejects(h.api.commitWithRecovery(),/Preview/);
+    assert.equal(h.getWrites(),1);
+    assert.equal(h.api.preview().changes.length,0);
+  }
+});
+
+test('confirmed replay writes exactly once, with no quota fallback, trimming or unrelated changes',()=>{
+  const core=fs.readFileSync(path.join(__dirname,'..','scoring_core.js'),'utf8');
+  const functions=core.slice(core.indexOf('  function consumeVerifiedGoldRepairBackup('),
+    core.indexOf('  function commitGoldIncidentRepair('))+
+    core.slice(core.indexOf('  function saveGoldRecalculation('),core.indexOf('  function getRecoveryCandidate('));
+  const original=state(),raw=JSON.stringify(original);
+  const candidate={...original,goldLedger:[...original.goldLedger,{id:'correction',type:'gold_recalculation_adjustment',amount:1}]};
+  function setup(mode){
+    let primary=raw, attempts=0;
+    const token={},api=new Function('token','raw','read','write','mode',`
+      const STORAGE_KEY='taskpoints_v1',global={TaskPointsCore:{}};
+      const localStorage={getItem:k=>k===STORAGE_KEY?read():null};
+      let verifiedGoldRepairBackup={token,raw,purpose:'gold-recalculation'};
+      const validateSnapshotShape=()=>({ok:true}),detectSuspiciousDrop=()=>({suspicious:false});
+      const readPendingHabitDeltas=()=>[],readPendingPlayerEdits=()=>[];
+      const readStoredStateRaw=()=>JSON.parse(read()),parseTaskPointsStorageJson=JSON.parse;
+      const buildOptimizedTaskPointsStorageRaw=s=>({chosenRaw:JSON.stringify(mode==='lossy'?{...s,players:[]}:s)});
+      const cancelPendingInteractiveRecompress=()=>{},safeReplaceTaskPointsStorage=(_,v)=>write(v);
+      ${functions}
+      return saveValidatedSnapshot;
+    `)(token,raw,()=>primary,v=>{attempts++;if(mode==='quota')throw Error('QuotaExceededError');primary=v;},mode);
+    return {apply:s=>api(s,{source:'gold-recalculation',savePath:'gold-recalculation',goldRepairBackupToken:token}),
+      primary:()=>primary,attempts:()=>attempts};
+  }
+  const success=setup();
+  success.apply(candidate);
+  assert.deepEqual(JSON.parse(success.primary()),candidate);
+  assert.throws(()=>success.apply(candidate),/stale/);
+  assert.equal(success.attempts(),1);
+  const quota=setup('quota');
+  assert.throws(()=>quota.apply(candidate),/QuotaExceeded/);
+  assert.equal(quota.primary(),raw);
+  assert.equal(quota.attempts(),1);
+  const tamper=setup();
+  assert.throws(()=>tamper.apply({...candidate,notes:'changed'}),/preserve/);
+  const altered=clone(candidate);altered.goldLedger[0].amount=0;
+  assert.throws(()=>tamper.apply(altered),/preserve/);
+  assert.equal(tamper.attempts(),0);
+  const lossy=setup('lossy');
+  assert.throws(()=>lossy.apply(candidate),/encoding/);
+  assert.equal(lossy.attempts(),0);
 });

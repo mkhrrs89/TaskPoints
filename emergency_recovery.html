@@ -463,6 +463,14 @@
           reason: 'Original state before Gold correction', state: backup.state
         });
       } catch (error) { errors.push(`Gold recovery snapshot: ${error?.message || error}`); }
+      try {
+        const backup = await window.TaskPointsCore?.readVerifiedGoldRecalculationBackup?.();
+        if (backup?.state) addCandidate({
+          id: 'gold-recalculation-backup', source: 'Verified pre-recalculation snapshot',
+          kind: 'gold-recalculation-backup', timestamp: backup.timestamp,
+          reason: 'Original state before Gold Recalculation', state: backup.state
+        });
+      } catch (error) { errors.push(`Gold recalculation snapshot: ${error?.message || error}`); }
       renderCandidates();
       renderDiagnostic(errors);
       const candidates = sortedCandidates();

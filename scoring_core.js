@@ -7903,7 +7903,9 @@ return { state: merged, storageKey };
     let db;
     try {
       db = await openGoldRepairBackupDb(true);
-      const id = purpose === 'gold-downstream-repair' ? 'downstream-pre-repair' : 'latest';
+      // The December audit still needs the original incident evidence in 'latest'.
+      const id = purpose === 'gold-recalculation' ? 'recalculation-before'
+        : purpose === 'gold-downstream-repair' ? 'downstream-pre-repair' : 'latest';
       const record = { id, schemaVersion: 1, timestamp: new Date().toISOString(),
         raw: expectedRaw, rawHash };
       const tx = db.transaction(GOLD_REPAIR_BACKUP_STORE, 'readwrite');
@@ -8008,10 +8010,18 @@ return { state: merged, storageKey };
   }
 
   async function readVerifiedGoldRepairBackup() {
+    return readGoldSnapshotById('latest');
+  }
+
+  async function readVerifiedGoldRecalculationBackup() {
+    return readGoldSnapshotById('recalculation-before');
+  }
+
+  async function readGoldSnapshotById(id) {
     const db = await openGoldRepairBackupDb(false);
     if (!db) return null;
     try {
-      const verified = await readGoldRepairBackupRecord(db);
+      const verified = await readGoldRepairBackupRecord(db, id);
       return verified ? { timestamp: verified.record.timestamp, state: verified.state } : null;
     } finally { db.close(); }
   }
@@ -8692,6 +8702,35 @@ const cleanedInitialCandidate = cleanupOpponentDripSchedules(dedupedSaveState, {
   // Full snapshot writes are potentially destructive. Use this helper for replace-all flows:
   // imports, explicit resets, and restore operations. Patch/merge saves should keep using
   // mergeAndSaveState/saveAppState and should not go through this guard.
+  // A confirmed replay can only append corrections. Avoid normal save-time
+  // normalization, journal merges and quota retries changing unrelated data.
+  function saveGoldRecalculation(candidate, options) {
+    const expected = verifiedGoldRepairBackup?.raw;
+    if (!expected || verifiedGoldRepairBackup.token !== options.goldRepairBackupToken ||
+        verifiedGoldRepairBackup.purpose !== 'gold-recalculation')
+      throw Error('Gold backup is stale. No changes saved. Run a fresh preview.');
+    assertGoldIncidentRepairReady(expected);
+    const original = parseTaskPointsStorageJson(expected, null);
+    const prior = original?.goldLedger;
+    const rows = candidate.goldLedger;
+    if (!Array.isArray(prior) || !Array.isArray(rows) || rows.length <= prior.length
+      || !rows.slice(prior.length).every(row => row?.type === 'gold_recalculation_adjustment')
+      || !goldIncidentValuesEqual(original, { ...candidate, goldLedger: rows.slice(0, prior.length) }))
+      throw Error('Gold recalculation must preserve every existing record. No changes saved.');
+    const raw = buildOptimizedTaskPointsStorageRaw(candidate).chosenRaw;
+    if (!raw || !goldIncidentValuesEqual(candidate, parseTaskPointsStorageJson(raw, null)))
+      throw Error('Gold recalculation failed encoding verification. No changes saved.');
+    assertGoldIncidentRepairReady(expected);
+    if (!consumeVerifiedGoldRepairBackup(options.goldRepairBackupToken, STORAGE_KEY, options))
+      throw Error('Gold backup is stale. No changes saved. Run a fresh preview.');
+    cancelPendingInteractiveRecompress(STORAGE_KEY);
+    if (localStorage.getItem(STORAGE_KEY) !== expected) throw Error('Save changed. Run a fresh preview.');
+    safeReplaceTaskPointsStorage(STORAGE_KEY, raw);
+    if (localStorage.getItem(STORAGE_KEY) !== raw)
+      throw Error('Gold write could not be verified. Check Storage Health before retrying.');
+    return { state: candidate, trimmed: false };
+  }
+
   function saveValidatedSnapshot(state, options = {}) {
     const storageKey = options.storageKey || STORAGE_KEY;
     const shapeCheck = validateSnapshotShape(state);
@@ -8711,6 +8750,8 @@ const cleanedInitialCandidate = cleanupOpponentDripSchedules(dedupedSaveState, {
       }
     }
 
+    if (options.goldRepairBackupToken && storageKey === STORAGE_KEY && options.source === 'gold-recalculation')
+      return saveGoldRecalculation(state, options);
     const backupVerified = options.goldRepairBackupToken
       ? consumeVerifiedGoldRepairBackup(options.goldRepairBackupToken, storageKey, options)
       : storeRollingBackup(storageKey, options);
@@ -11793,6 +11834,7 @@ return Number(cappedScore.toFixed(1));
     commitGoldIncidentRepair,
     commitGoldDownstreamRepair,
     readVerifiedGoldRepairBackup,
+    readVerifiedGoldRecalculationBackup,
     readVerifiedGoldDownstreamRepairBackup,
     mergeAndSaveState,
     saveAppState,

@@ -712,17 +712,24 @@ const RUNTIME_LOADER_SCRIPT = `<script id="tp-mobile-boot-runtime-loader">
     const read = key => {
       try { return window.localStorage?.getItem(key) ?? null; } catch (_) { return null; }
     };
-    // The synchronous core guard already handles surviving local evidence.
-    if (read('taskpoints_primary_lifecycle_v1') !== null
-      || read('taskpoints_storage_guard_incident_v1')
-      || read('taskpoints_safety_vault_meta_v1')) return false;
-    let diag = {};
+    // Stop before Home scripts can initialize an empty state. Local evidence
+    // works even when the browser cannot open its independent databases.
+    const lifecycle = read('taskpoints_primary_lifecycle_v1');
+    if (lifecycle === 'confirmed_reset' || read('taskpoints_storage_guard_incident_v1')
+      || read('taskpoints_v1') !== null) return false;
+    let diag = {}, vault = {};
     try { diag = JSON.parse(read('taskpoints_storage_data_loss_guard_v1') || '{}') || {}; } catch (_) {}
-    if (Number(diag.phase5cLastVerifiedCounts?.majorTotal || 0) > 0
-      || Number(diag.lastVaultCounts?.majorTotal || 0) > 0
-      || read('taskpoints_v1') !== null || !window.indexedDB) return false;
-    const evidence = await probeIndependentBackup('taskpoints_safety_vault_v1', ['latest','prev1','prev2','prev3'])
-      || await probeIndependentBackup('taskpoints_verified_secondary_v1', ['latest','home_native_latest']);
+    try { vault = JSON.parse(read('taskpoints_safety_vault_meta_v1') || '{}') || {}; } catch (_) {}
+    const counts = [diag.phase5cLastVerifiedCounts, diag.lastVaultCounts]
+      .filter(value => Number(value?.majorTotal) > 0)
+      .sort((a,b) => Number(b.majorTotal) - Number(a.majorTotal))[0];
+    let evidence = null;
+    if (lifecycle === 'present' || counts || (vault.schemaVersion === 1 && typeof vault.latestRawHash === 'string')) {
+      evidence = {counts: counts || null, source: 'local'};
+    } else if (window.indexedDB) {
+      evidence = await probeIndependentBackup('taskpoints_safety_vault_v1', ['latest','prev1','prev2','prev3'])
+        || await probeIndependentBackup('taskpoints_verified_secondary_v1', ['latest','home_native_latest']);
+    }
     if (!evidence || read('taskpoints_v1') !== null
       || read('taskpoints_primary_lifecycle_v1') === 'confirmed_reset') return false;
     // Evidence is only a reason to STOP, not authorization to restore a copy.
@@ -738,14 +745,13 @@ const RUNTIME_LOADER_SCRIPT = `<script id="tp-mobile-boot-runtime-loader">
   }
 
   const starter = async () => {
-    // An existing missing-primary incident must stop Home before loading
-    // the normal runtime. Let the core check a restored primary as usual.
+    // A blank shell can appear after the key went missing. Only a verified
+    // recovery clears this incident. Key presence alone proves nothing.
     if (!isSettingsPage) {
       let missing = false;
       try {
         const incident = JSON.parse(window.localStorage.getItem('taskpoints_storage_guard_incident_v1') || 'null');
-        missing = incident?.active === true && incident.reason === 'established_primary_missing'
-          && window.localStorage.getItem('taskpoints_v1') === null;
+        missing = incident?.active === true && incident.reason === 'established_primary_missing';
       } catch (_) { /* existing preflight and core guards still run */ }
       if (missing) {
         const error = new Error('TaskPoints primary save is missing');

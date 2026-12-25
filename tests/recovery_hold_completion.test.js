@@ -39,3 +39,20 @@ test('recognizes only the actual empty player journal envelope and preserves all
  }
  const h=harness();await h.finish();assert.equal(h.rows.get(key),'{"version":1,"edits":[]}');assert.deepEqual(h.writes,[HOLD]);
 });
+
+test('completed secondary restore can finish only after confirmation and both exact verifications',async()=>{
+ const restored={active:true,reason:'verified_secondary_post_restore_validation',restored:true,restoredAtISO:'2026-12-25T03:10:00Z'};
+ const lockKey='taskpoints_recovery_write_lock_v1';
+ const commit=JSON.stringify({active:true,reason:'verified_secondary_manual_restore',token:'restore1',committedAtMs:Date.parse(restored.restoredAtISO)-20});
+ const h=harness();h.rows.set(HOLD,JSON.stringify(restored));h.rows.set(lockKey,commit);
+ assert.equal((await h.finish()).finished,true);assert.equal(h.reads(),2);assert.deepEqual(h.writes,[HOLD]);
+ for (const patch of [{restored:false},{restoredAtISO:null},{reason:'verified_secondary_restore_in_progress'}]){
+   const blocked=harness();blocked.rows.set(HOLD,JSON.stringify({...restored,...patch}));
+   await assert.rejects(blocked.finish());assert.deepEqual(blocked.writes,[]);
+ }
+ const changed=harness();changed.rows.set(HOLD,JSON.stringify(restored));
+ await assert.rejects(changed.finish(),/completed restore/);
+ changed.rows.set(lockKey,commit);
+ changed.options.verifySecondary=async()=>({verified:false,majorTotal:36144});
+ await assert.rejects(changed.finish());assert.deepEqual(changed.writes,[]);
+});
