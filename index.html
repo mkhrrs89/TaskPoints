@@ -35,6 +35,7 @@ Nothing visible on the page is built here. === -->
   </script>
   <script src="home_indexeddb_bootstrap.js"></script>
   <title>TaskPoints — To-Do + Points Tracker</title>
+  <link rel="preload" href="mobile_nav.js" as="script" fetchpriority="high">
   <!-- --- Basic page metadata (END) --------------------------- -->
 
   <!-- iPhone / iOS PWA settings -->
@@ -536,6 +537,8 @@ Nothing visible on the page is built here. === -->
 
 <!-- === BODY (START) === -->  
 <body class="min-h-screen" style="background:#0b0d10;">
+  <div id="bottomToolbarMount" style="min-height:0"></div>
+  <script async src="mobile_nav.js" fetchpriority="high"></script>
 
 <div
   id="bootSplash"
@@ -10124,8 +10127,12 @@ let viceTapHandlerBound = false;
 // A restack must never replace a bubble while its pointer gesture is live.
 let activeHabitPointerGesture = null;
 
+// Initial rendering only. Normal edits also clear their pending entry so
+// an idle callback can never replace an editor the user has just opened.
+const pendingHomeLists = new Map();
+
 function renderHabits(){
-  scheduleHomeStreaksAtRiskRender();
+  if (!pendingHomeLists.delete('habits')) scheduleHomeStreaksAtRiskRender();
   const wrap  = $('habitsList');
   const empty = $('habitsEmpty');
   wrap.innerHTML = '';
@@ -10402,7 +10409,7 @@ if (!habitTapHandlerBound) {
 }
 
 function renderVices(){
-  scheduleHomeStreaksAtRiskRender();
+  if (!pendingHomeLists.delete('vices')) scheduleHomeStreaksAtRiskRender();
   const wrap  = $('vicesList');
   const empty = $('vicesEmpty');
   wrap.innerHTML = '';
@@ -11804,6 +11811,7 @@ scheduleHomeStreaksAtRiskRender();
 
 /* ---------- FLEX ACTIONS ---------- */
 function renderFlexActions(){
+  pendingHomeLists.delete('flex');
   const list = $('flexList'), empty = $('flexEmpty');
   if (!list || !empty) return;
   list.innerHTML = '';
@@ -14933,12 +14941,49 @@ function homeTabsAreMobile(){
   return !!(window.matchMedia && window.matchMedia('(max-width: 767px)').matches);
 }
 
+function renderVisibleHomeLists() {
+  for (const [key, render] of pendingHomeLists) {
+    if (!document.querySelector('[data-home-panel="' + key + '"]')?.hidden) {
+      render();
+    }
+  }
+}
+
+function startHomeLists() {
+  // Habits and Vices share this summary. Compute it once even when both
+  // lists are hidden and their first renders fall in separate frames.
+  scheduleHomeStreaksAtRiskRender();
+  pendingHomeLists.set('habits', () => renderHabits());
+  pendingHomeLists.set('vices', () => renderVices());
+  pendingHomeLists.set('flex', () => renderFlexActions());
+  renderVisibleHomeLists();
+  if (!pendingHomeLists.size) return;
+
+  // Give the selected tab a paint first, then warm one hidden list at
+  // a time. Tab selection and desktop resize always take priority.
+  function scheduleNext() {
+    if (!pendingHomeLists.size) return;
+    const run = () => {
+      const entry = pendingHomeLists.entries().next().value;
+      if (!entry) return;
+      try { entry[1](); } finally {
+        pendingHomeLists.delete(entry[0]);
+        scheduleNext();
+      }
+    };
+    if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 1500 });
+    else window.setTimeout(run, 120);
+  }
+  requestAnimationFrame(() => requestAnimationFrame(scheduleNext));
+}
+
 function syncHomeTabPanelVisibility(){
   const isMobile = homeTabsAreMobile();
   document.querySelectorAll('[data-home-panel]').forEach((panel) => {
     const active = panel.classList.contains('is-active');
     panel.hidden = isMobile ? !active : false;
   });
+  renderVisibleHomeLists();
 }
 
 function setHomeTab(tabKey){
@@ -16749,12 +16794,10 @@ markHomeLifecycleBaseline();
 
 renderHabitWeekLabels();
 renderViceWeekLabels();
-renderHabits();
-renderVices();
-renderFlexActions();
+startHomeLists();
 
-// paint ASAP
-scheduleRender(renderAll);
+// The critical-task island can reuse Home's revision-checked task list.
+scheduleRender(() => renderAll({ preferCurrentTaskState: true }));
 startHomeWorkHoursWeekRollover();
 scheduleHomeSeasonMaterializationAfterFirstPaint();
 scheduleHomeHistoricalRepairPersistenceAfterFirstPaint();
@@ -17487,7 +17530,7 @@ function tpPerfMark(label) {
   <span>Add Task</span>
 </button>
 
-<div id="bottomToolbarMount"></div>
+<div class="tp-nav-spacer" aria-hidden="true"></div>
 
 <script>
   (() => {

@@ -4,6 +4,7 @@
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
   <title>TaskPoints — Audit</title>
+  <link rel="preload" href="mobile_nav.js" as="script" fetchpriority="high">
 
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' fill='%230a2f2f'/><text x='50' y='60' font-size='48' text-anchor='middle' fill='white'>TP</text></svg>"><link rel="stylesheet" href="assets/tailwind.css">
 
@@ -65,6 +66,8 @@
   
 </head>
 <body class="min-h-screen">
+  <div id="bottomToolbarMount" style="min-height:0"></div>
+  <script async src="mobile_nav.js" fetchpriority="high"></script>
   <div class="audit-page-frame mx-auto max-w-6xl p-4 sm:p-6 pb-20 md:pb-10">
 
     <div class="flex items-center justify-between gap-3 mb-3 md:hidden">
@@ -4072,6 +4075,6 @@ if (!dripSchedule) {
       runAudit({ autoOnLoad: true });
     });
   </script>
-  <div id="bottomToolbarMount"></div>
+  <div class="tp-nav-spacer" aria-hidden="true"></div>
 </body>
 </html>

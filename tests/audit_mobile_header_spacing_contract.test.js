@@ -5,7 +5,7 @@ const path = require('node:path');
 
 const root = path.join(__dirname, '..');
 const audit = fs.readFileSync(path.join(root, 'audit.html'), 'utf8');
-const toolbar = fs.readFileSync(path.join(root, 'toolbar.js'), 'utf8');
+const toolbar = fs.readFileSync(path.join(root, 'mobile_nav.js'), 'utf8');
 
 test('Audit page clears the iPhone status bar without shifting desktop layout', () => {
   assert.match(audit, /<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"\/>/);

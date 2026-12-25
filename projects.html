@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>TaskPoints — Projects</title>
+  <link rel="preload" href="mobile_nav.js" as="script" fetchpriority="high">
 
   <!-- Tailwind (matches the rest of your app setup) -->
   
@@ -103,6 +104,8 @@ body.projects-compact .quickSetInput{
 </head>
 
   <body class="min-h-screen projects-compact">
+  <div id="bottomToolbarMount" style="min-height:0"></div>
+  <script async src="mobile_nav.js" fetchpriority="high"></script>
   <div class="mx-auto max-w-6xl p-3 sm:p-4 pb-16 md:pb-5">
 
     <div class="flex items-center justify-between gap-3 mb-3 md:hidden">
@@ -915,6 +918,6 @@ document.addEventListener("click", (e) => {
     <span>⬆️</span>
     <span>Top</span>
   </button>
-  <div id="bottomToolbarMount"></div>
+  <div class="tp-nav-spacer" aria-hidden="true"></div>
 </body>
 </html>

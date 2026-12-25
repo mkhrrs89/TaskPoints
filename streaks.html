@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>TaskPoints — Streaks</title>
+  <link rel="preload" href="mobile_nav.js" as="script" fetchpriority="high">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='48' fill='%230b0d10'/><text x='50' y='62' font-size='60' text-anchor='middle' fill='white'>TP</text></svg>">
   <link rel="stylesheet" href="assets/tailwind.css">
   <link rel="stylesheet" href="styles.css">
@@ -218,6 +219,8 @@
   </style>
 </head>
 <body>
+  <div id="bottomToolbarMount" style="min-height:0"></div>
+  <script async src="mobile_nav.js" fetchpriority="high"></script>
   <main class="streaks-page">
     <div class="streaks-shell">
       <header class="streaks-header">
@@ -286,7 +289,7 @@
     </div>
   </main>
 
-  <div id="bottomToolbarMount"></div>
+  <div class="tp-nav-spacer" aria-hidden="true"></div>
 
   <script src="scoring_core.js?v=20261209-vice-freezes-1"></script>
   <script>

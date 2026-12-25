@@ -4,12 +4,15 @@
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
   <title>TaskPoints — Trash</title>
+  <link rel="preload" href="mobile_nav.js" as="script" fetchpriority="high">
   <link rel="stylesheet" href="assets/tailwind.css">
   <link rel="stylesheet" href="styles.css">
   
   <script src="toolbar.js" defer></script>
 </head>
 <body class="min-h-screen">
+  <div id="bottomToolbarMount" style="min-height:0"></div>
+  <script async src="mobile_nav.js" fetchpriority="high"></script>
   <div class="mx-auto max-w-6xl p-4 sm:p-6 pb-20 md:pb-6">
     <header class="mb-4">
       <div class="row items-center">
@@ -127,5 +130,6 @@ document.addEventListener('click', (e) => {
 appState = loadState();
 render();
 </script>
+<div class="tp-nav-spacer" aria-hidden="true"></div>
 </body>
 </html>

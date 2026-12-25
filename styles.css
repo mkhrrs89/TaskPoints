@@ -42,6 +42,7 @@
   }
 }
 
+.tp-nav-spacer,
 #bottomToolbarMount {
   min-height: calc(var(--tp-toolbar-height) + var(--tp-safe-bottom));
 }

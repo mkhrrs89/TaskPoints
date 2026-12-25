@@ -5,7 +5,7 @@ const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..');
 const nav = fs.readFileSync(path.join(ROOT, 'streaks_nav_link.js'), 'utf8');
-const toolbar = fs.readFileSync(path.join(ROOT, 'toolbar.js'), 'utf8');
+const toolbar = fs.readFileSync(path.join(ROOT, 'mobile_nav.js'), 'utf8');
 const styles = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8');
 
 function section(source, from, to) {
@@ -73,7 +73,7 @@ test('Shared mobile drag expansion, press effects and toolbar height remain inst
 });
 
 test('Old upper navigation is removed from mobile layout before first paint', () => {
-  const toolbar = fs.readFileSync(path.join(ROOT, 'toolbar.js'), 'utf8');
+  const toolbar = fs.readFileSync(path.join(ROOT, 'mobile_nav.js'), 'utf8');
   assert.match(styles, /@media \(max-width: 767px\)\s*\{\s*header \.header-nav\s*\{\s*display: none !important;/);
   assert.match(toolbar, /function syncRetiredMobileHeaderNavigation\(\)/);
   assert.match(toolbar, /document\.querySelectorAll\('header \.header-nav'\)/);
@@ -89,9 +89,9 @@ test('Old upper navigation is removed from mobile layout before first paint', ()
 });
 
 test('Mobile nav detaches and desktop resize restores the same header node', () => {
-  const toolbar = fs.readFileSync(path.join(ROOT, 'toolbar.js'), 'utf8');
+  const toolbar = fs.readFileSync(path.join(ROOT, 'mobile_nav.js'), 'utf8');
   const begin = toolbar.indexOf('const detachedMobileHeaderNavs = [];');
-  const end = toolbar.indexOf("document.addEventListener('DOMContentLoaded', () => {", begin);
+  const end = toolbar.indexOf("function setupHeaders() {", begin);
   assert.ok(begin >= 0 && end > begin, 'shared header navigation lifecycle exists');
   const snippet = toolbar.slice(begin, end);
   const vm = require('node:vm');

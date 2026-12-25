@@ -4,6 +4,7 @@
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
   <title>TaskPoints — Inbox</title>
+  <link rel="preload" href="mobile_nav.js" as="script" fetchpriority="high">
 
   <meta name="apple-mobile-web-app-capable" content="yes"/>
   <meta name="apple-mobile-web-app-status-bar-style" content="default"/>
@@ -32,6 +33,8 @@
 </head>
 
 <body class="min-h-screen inbox-page">
+  <div id="bottomToolbarMount" style="min-height:0"></div>
+  <script async src="mobile_nav.js" fetchpriority="high"></script>
   <div
     class="mx-auto max-w-6xl p-4 sm:p-6 pb-24"
     style="padding-top: calc(env(safe-area-inset-top) + 12px);"
@@ -232,7 +235,7 @@
     <div id="inboxMessages" class="space-y-3"></div>
   </div>
 
-  <div id="bottomToolbarMount"></div>
+  <div class="tp-nav-spacer" aria-hidden="true"></div>
 
 <script src="scoring_core.js"></script>
 <script id="tp-inbox-runtime">
@@ -282,6 +285,11 @@
   function loadInboxState() {
     const startedAt = performance.now();
     try {
+      // The list and its badge only need messages. Keep full-state reads
+      // available for older bundles and for edits through the core.
+      if (typeof window.TaskPointsCore?.readTaskPointsStoredUiFields === "function") {
+        return TaskPointsCore.readTaskPointsStoredUiFields(["inboxMessages"]);
+      }
       if (window.TaskPointsCore?.readTaskPointsStoredState) {
         return TaskPointsCore.readTaskPointsStoredState(STORAGE_KEY, {}) || {};
       }
