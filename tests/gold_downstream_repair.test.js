@@ -58,3 +58,19 @@ test('downstream commit uses separate single-use recovery purpose and protects n
    else {assert.throws(()=>api.commitGoldDownstreamRepair(raw,recovery,approved,token),/stale or unavailable/);assert.equal(writes,0);}
  }
 });
+
+test('Gold replay recognizes only the complete verified theft redistribution',()=>{
+  const replay=require('../gold_recalculation');
+  const {state,recovery}=fixture();
+  const {candidate,adjustments}=planner.buildCandidate(state,recovery,planner.plan(state),'2026-12-24T12:00:00Z');
+  const verify=rows=>replay.verifiedRedistributionRows({...candidate,goldLedger:rows});
+  const rows=candidate.goldLedger;
+  const ordinary={id:'manual',type:'manual_adjustment',amount:1,playerId:'A'};
+  assert.deepEqual([...verify([...rows,ordinary])],adjustments.map(r=>r.id));
+  assert.equal(verify([...state.goldLedger,ordinary]).size,0);
+  assert.throws(()=>verify(rows.slice(0,-1)),/could not be verified/);
+  assert.throws(()=>verify([...rows,adjustments[0]]),/could not be verified/);
+  for(const patch of [{amount:1},{id:'other'},{meta:{}},{playerId:'C'},{balanceAfter:1}]){
+    assert.throws(()=>verify([...rows.slice(0,-1),{...rows.at(-1),...patch}]),/could not be verified/);
+  }
+});

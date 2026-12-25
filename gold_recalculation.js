@@ -258,6 +258,31 @@
     return omit;
   }
 
+  // The December repair already paid the net theft differences. They belong
+  // in actual balances but replay computes them from the games themselves.
+  function verifiedRedistributionRows(s) {
+    const reason='gold_incident_theft_redistribution', prefix='gold:incident-theft-redistribution:v1:';
+    const marked=e=>e.meta?.reason===reason||str(e.id).startsWith(prefix);
+    const rows=s.goldLedger, start=rows.findIndex(marked);
+    const omit=new Set();
+    if(start<0)return omit;
+    const repair=global.TaskPointsGoldDownstreamRepair;
+    if(!repair?.plan)throw Error('December theft verification unavailable. Reload Gold Ledger.');
+    const expected=repair.plan({...s,goldLedger:rows.slice(0,start)});
+    const first=rows[start];
+    const fail=()=>{throw Error('December theft corrections could not be verified. No changes made.');};
+    if(!expected.wallets.length||!dayOK(first.dateKey)||!Number.isFinite(Date.parse(first.createdAtISO)))fail();
+    expected.wallets.forEach((w,i)=>{
+      const row=rows[start+i];
+      if(!row||row.type!=='manual_adjustment'||row.id!==prefix+w.id||row.playerId!==w.id
+        ||row.meta?.reason!==reason||row.meta.reviewedMatchups!==expected.reviewed
+        ||row.meta.changedThefts!==expected.changed||row.amount!==w.delta||row.balanceAfter!==w.proposed
+        ||row.dateKey!==first.dateKey||row.createdAtISO!==first.createdAtISO)fail();
+      omit.add(row.id);
+    });
+    if(rows.slice(start+expected.wallets.length).some(marked))fail();
+    return omit;
+  }
   function plan(s,options={}) {
     const until=throughDay(options.now||new Date()),launch=str(s?.goldEconomy?.launchDateKey);
     const inspected=checkLedger(s);
@@ -292,10 +317,11 @@
     matches.sort((x,y)=>x.when.localeCompare(y.when)||x.stamp.localeCompare(y.stamp)||x.key.localeCompare(y.key));
     const validIds=new Set(matches.map(m=>m.gameId).filter(Boolean));
     const reversedChampionRows=incidentReversedChampionRows(s);
+    const redistribution=verifiedRedistributionRows(s);
     const events=[],frozen=[],missing=[];
     let external=0;
     s.goldLedger.forEach((e,i)=>{
-      if(reversedChampionRows.has(e.id)||e.type==='opening_balance'||e.type===TYPE
+      if(redistribution.has(e.id)||reversedChampionRows.has(e.id)||e.type==='opening_balance'||e.type===TYPE
         ||(e.type==='matchup_adjustment'&&e?.meta?.reason==='retroactive_score_edit'))return;
       const when=dateKey(e);
       if(!dayOK(when))throw Error('Gold transaction has an invalid date.');
@@ -338,7 +364,7 @@
     }
     changes.sort((a,b)=>a.playerId==='YOU'?-1:b.playerId==='YOU'?1:
       Math.abs(b.delta)-Math.abs(a.delta)||a.name.localeCompare(b.name));
-    return {launch,until,changes,stats:{games:matches.length,duplicateHistoryCopies:deduplicated.duplicates,incorrectResults:conflicting,
+    return {launch,until,changes,stats:{verifiedRedistributions:redistribution.size,games:matches.length,duplicateHistoryCopies:deduplicated.duplicates,incorrectResults:conflicting,
       affected:changes.length,frozenTransactions:frozen.length,externalTransactions:external,
       replacedDays,orphanTransactions:missing.length,orphanGames:replacedDays.reduce((n,d)=>n+d.games,0),
       totalChange:money(changes.reduce((n,r)=>n+tenth(r.delta),0))}};
@@ -432,6 +458,7 @@
           ' · <strong>Wallets changed:</strong> '+t.affected+
           ' · <strong>Net Gold change:</strong> '+(t.totalChange>0?'+':'')+t.totalChange.toFixed(1)+'</p>'+
           '<p><strong>Your Gold:</strong> '+(you?(you.before.toFixed(1)+' → '+you.after.toFixed(1)):'No change')+'</p>'+
+          (t.verifiedRedistributions?'<p>December theft repair verified. '+t.verifiedRedistributions+' wallet corrections are already included in current balances and will not be added again.</p>':'')+
           (t.duplicateHistoryCopies?'<p><strong>Duplicate history copies ignored:</strong> '+t.duplicateHistoryCopies+' (original game records retained).</p>':'')+
           (t.orphanTransactions?'<p><strong>Replaced games:</strong> '+t.orphanGames+
             ' · <strong>Unmatched historical transactions:</strong> '+t.orphanTransactions+
@@ -465,7 +492,7 @@
       finally{previewBtn.disabled=false;}
     });
   }
-  const api={plan,preview,commit,commitWithRecovery,readLatest:read,throughDay,incidentReversedChampionRows};
+  const api={plan,preview,commit,commitWithRecovery,readLatest:read,throughDay,incidentReversedChampionRows,verifiedRedistributionRows};
   global.TaskPointsGoldRecalculation=api;
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   if(global.document?.readyState==='loading')
