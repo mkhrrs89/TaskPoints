@@ -1,6 +1,7 @@
 (function installVerifiedSecondaryRestore(global) {
   'use strict';
 
+  const INCIDENT_KEY = 'taskpoints_storage_guard_incident_v1';
   const STORAGE_KEY = 'taskpoints_v1';
   const MODE_KEY = 'taskpoints_phase4_storage_mode_v1';
   const HOLD_KEY = 'taskpoints_emergency_recovery_hold_v1';
@@ -259,8 +260,10 @@
     candidate = verifyRecord(await readLatest(), api);
     const journals = currentJournalState();
     const current = readCurrent(api);
+    const incidentRaw = localStorage.getItem(INCIDENT_KEY);
+    checkIncident(incidentRaw, candidate.counts, true);
     validation = {
-      api,
+      api, incidentRaw,
       verified: true,
       ...journals,
       currentRaw: current.raw,
@@ -268,6 +271,52 @@
       currentCounts: current.counts
     };
     return validation;
+  }
+
+  // An absent primary has no original hash for startup to recognize.
+  // Only the explicitly confirmed, verified restore can resolve this case.
+  function checkIncident(expected, counts, beforeWrite) {
+    if (localStorage.getItem(INCIDENT_KEY) !== expected)
+      throw Error('Storage protection changed. Keep the recovery hold and review the copies again.');
+    if (expected === null) return;
+    if (beforeWrite) {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw !== null) {
+        const api = global.TaskPointsStorageHealth;
+        const state = api.parseStoredRaw(raw).state;
+        // Some screens initialize an empty shell after the missing-save event.
+        // Never infer emptiness solely from the displayed major record count.
+        if (!state || typeof state !== 'object' || Array.isArray(state) ||
+            (Object.keys(state).length && !Array.isArray(state.tasks)) ||
+            api.countsFor(state).total !== 0 ||
+            [...api.COUNT_KEYS,'goldLedger'].some(k => state[k] !== undefined &&
+              (!Array.isArray(state[k]) || state[k].length !== 0))) {
+          throw Error('The primary contains data or an unknown format. Review it before restoring.');
+        }
+      }
+    }
+    const incident = JSON.parse(expected);
+    if (incident?.schemaVersion !== 1 || incident.active !== true ||
+        incident.reason !== 'established_primary_missing' || incident.previousRawHash !== null ||
+        incident.candidateCounts !== null || !Number.isFinite(Date.parse(incident.blockedAtISO)) ||
+        !(counts.majorTotal > 0) || !(counts.majorTotal >= (incident.previousCounts?.majorTotal ?? 0))) {
+      throw Error('Storage protection requires separate review. Keep the recovery hold active.');
+    }
+  }
+
+  function resolveMissingPrimary(lockFinalized, holdFinalized) {
+    const expected = validation.incidentRaw;
+    checkIncident(expected, candidate.counts, false);
+    if (expected === null) return;
+    const lock = readRecoveryLock();
+    const hold = JSON.parse(localStorage.getItem(HOLD_KEY));
+    if (!restoreVerified || !lockFinalized || !holdFinalized || !recoveryLockToken ||
+        lock?.token !== recoveryLockToken || !(Number(lock.committedAtMs) > 0) ||
+        hold?.active !== true || hold.restored !== true || localStorage.getItem(MODE_KEY) !== 'off' ||
+        localStorage.getItem(STORAGE_KEY) !== candidate.raw || localStorage.getItem(INCIDENT_KEY) !== expected)
+      throw Error('Storage protection retained. Review recovery status.');
+    localStorage.removeItem(INCIDENT_KEY);
+    if (localStorage.getItem(INCIDENT_KEY) !== null) throw Error('Storage protection remains active.');
   }
 
   async function revalidateImmediatelyBeforeRestore() {
@@ -327,6 +376,7 @@
         enteredAtISO: new Date().toISOString(),
         reason: 'verified_secondary_restore_in_progress'
       }));
+      checkIncident(validation.incidentRaw, candidate.counts, true);
       markRecoveryAttemptWriteBoundary();
       localStorage.setItem(STORAGE_KEY, candidate.raw);
       authoritativeWriteOccurred = true;
@@ -352,6 +402,7 @@
         }));
       } catch (_) { holdFinalized = false; }
 
+      resolveMissingPrimary(lockFinalized, holdFinalized);
       $('message').className = lockFinalized ? 'good mb-4' : 'warning mb-4';
       $('message').textContent = lockFinalized
         ? `Verified secondary copy restored and read back successfully.${holdFinalized ? '' : ' Post-restore hold metadata could not be expanded, but the restored save is committed and verified.'} Reloading TaskPoints with IndexedDB Primary left Off.`
@@ -383,7 +434,7 @@
       const result = await validate();
       renderCounts(candidate.counts);
       $('verifiedAt').textContent = `Verified ${formatTime(candidate.verifiedAtISO)} • exact hash and counts confirmed`;
-      $('candidateStatus').textContent = 'Verified';
+      $('candidateStatus').textContent = result.incidentRaw ? 'Verified • missing save' : 'Verified';
       $('candidateStatus').className = 'pill good-pill';
       $('downloadBtn').disabled = false;
       const exactMatch = result.currentRaw === candidate.raw;
