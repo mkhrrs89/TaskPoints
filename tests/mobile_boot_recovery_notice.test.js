@@ -207,3 +207,21 @@ test('independent probe avoids stale latch if another page restores primary; ret
   assert.equal(await quota.run(), true);
   assert.equal(quota.window.__taskPointsIndependentRecoveryEvidence.counts.majorTotal, 34000);
 });
+
+test('Home provides a static verified-copy link outside the splash before runtime startup', () => {
+  const markup = new Function(moduleSource + '\nreturn BOOT_RECOVERY_LINK;')();
+  assert.match(markup, /href="\/verified_secondary_recovery\.html"/);
+  assert.match(markup, /#bootSplash ~ #tp-verified-copy-link/);
+  assert.match(markup, /pointer-events:auto!important/);
+  assert.match(source, /element.after\(BOOT_RECOVERY_LINK \+ COORDINATOR_SCRIPT/);
+  assert.doesNotMatch(markup, /<script|onclick|localStorage/);
+});
+
+test('missing-primary incident blocks Home before deferred runtime execution', async () => {
+  const body = loaderHtml.slice(loaderHtml.indexOf('  const starter = async'),loaderHtml.indexOf('    await replayDeferredRuntime()'));
+  const startup = vm.runInNewContext(body + '\n}; starter;', {
+    isSettingsPage: false, window:{localStorage:{getItem:key=>key==='taskpoints_v1'?null:
+      JSON.stringify({active:true,reason:'established_primary_missing'})}}
+  });
+  await assert.rejects(startup(),{code:'TASKPOINTS_STORAGE_RECOVERY_REQUIRED'});
+});

@@ -1,5 +1,20 @@
 const DEFERRED_SCRIPT_TYPE = 'application/x-taskpoints-boot-deferred';
 
+// A plain sibling link works even if the runtime loader never starts.
+// The high specificity overrides Home's pending-state sibling hiding rule.
+const BOOT_RECOVERY_LINK = `<style>
+#tp-verified-copy-link{display:none}
+html.tp-boot-pending body > #bootSplash ~ #tp-verified-copy-link{
+  display:block;position:fixed;z-index:2147483647;top:calc(env(safe-area-inset-top,0px) + 18px);
+  left:16px;right:16px;margin:auto;max-width:360px;padding:15px 8px;
+  visibility:visible!important;opacity:1!important;pointer-events:auto!important;
+  border:1px solid #438c83;border-radius:14px;background:#143a3e;color:#e2fff9;
+  text-align:center;font:600 15px/1.4 system-ui,sans-serif;text-decoration:underline;
+  animation:tp-show-recovery-link 3s step-end both;
+}
+@keyframes tp-show-recovery-link{from{transform:translateY(-200vh)}to{transform:none}}
+</style><a id="tp-verified-copy-link" href="/verified_secondary_recovery.html">Preview verified recovery copy</a>`;
+
 const COORDINATOR_SCRIPT = `<script id="tp-mobile-boot-runtime-coordinator">
 (function coordinateTaskPointsMobileBoot(){
   if (window.__tpMobileBootCoordinator) return;
@@ -188,6 +203,7 @@ const COORDINATOR_SCRIPT = `<script id="tp-mobile-boot-runtime-coordinator">
     revealed = true;
     bootTraceStage('home-revealed');
     cleanup();
+    document.getElementById("tp-verified-copy-link")?.remove();
     document.getElementById("tp-boot-recovery-notice")?.remove();
     if (typeof originalCompleteBootView === "function") {
       originalCompleteBootView(revealOptions);
@@ -722,6 +738,21 @@ const RUNTIME_LOADER_SCRIPT = `<script id="tp-mobile-boot-runtime-loader">
   }
 
   const starter = async () => {
+    // An existing missing-primary incident must stop Home before loading
+    // the normal runtime. Let the core check a restored primary as usual.
+    if (!isSettingsPage) {
+      let missing = false;
+      try {
+        const incident = JSON.parse(window.localStorage.getItem('taskpoints_storage_guard_incident_v1') || 'null');
+        missing = incident?.active === true && incident.reason === 'established_primary_missing'
+          && window.localStorage.getItem('taskpoints_v1') === null;
+      } catch (_) { /* existing preflight and core guards still run */ }
+      if (missing) {
+        const error = new Error('TaskPoints primary save is missing');
+        error.code = 'TASKPOINTS_STORAGE_RECOVERY_REQUIRED';
+        throw error;
+      }
+    }
     const independentRecoveryRequired = await preflightIndependentRecovery();
     if (!isSettingsPage && independentRecoveryRequired) {
       const error = new Error('TaskPoints found surviving recovery copies without a primary save');
@@ -804,7 +835,7 @@ function transformHomeBoot(response) {
     })
     .on('script#tp-early-matrix-bootstrap', {
       element(element) {
-        element.after(COORDINATOR_SCRIPT, { html: true });
+        element.after(BOOT_RECOVERY_LINK + COORDINATOR_SCRIPT, { html: true });
       }
     })
     .on('script', {
