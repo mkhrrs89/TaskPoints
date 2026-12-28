@@ -468,7 +468,7 @@
 
   function refreshHomeGold() {
     if (typeof global.getHomepageGoldValue !== 'function') return;
-    const state = loadState();
+    const state = global.TaskPointsHomeLiveState?.getState?.() || loadState();
     const youElement = global.document?.getElementById?.('matchupYourGold');
     if (youElement) youElement.textContent = global.formatHomepageGold?.('YOU') || `Gold: ${global.getHomepageGoldValue('YOU').toFixed(1)}`;
 

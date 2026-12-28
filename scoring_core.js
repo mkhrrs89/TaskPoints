@@ -822,18 +822,38 @@
       return unpackTaskPointsStorageState(outer || fallback);
     }
     const text = decodeCompressedWrapper(outer);
-    const result = unpackTaskPointsStorageState(JSON.parse(text) || fallback);
+    const decoded = JSON.parse(text);
+    const result = unpackTaskPointsStorageState(decoded || fallback);
     const remaining = startupDecodeUntil - Date.now();
-    // Bound retained strings to one entry, at most 16 Mi characters total.
-    if (remaining > 0 && typeof raw === 'string' && raw.length + text.length <= 16 * 1024 * 1024
+    // Large Home saves can exceed 16 Mi characters even when compressed
+    // storage is small. Allow one extra-large entry only until Home opens.
+    const gate = global.__tpMobileBootCoordinator;
+    const openingHome = !!gate && !gate.isRevealed?.();
+    const maxChars = (openingHome ? 32 : 16) * 1024 * 1024;
+    if (decoded && remaining > 0 && typeof raw === 'string' && raw.length + text.length <= maxChars
         && typeof global.setTimeout === 'function') {
       if (!startupDecode) {
         global.setTimeout(releaseStartupDecode, remaining)?.unref?.();
         global.addEventListener?.('pagehide', releaseStartupDecode, { once: true });
+        if (openingHome) global.addEventListener?.('tp:bootFinished', releaseStartupDecode, { once: true });
       }
-      startupDecode = { raw, text };
+      // Only primitive facts about the original bytes, before any caller
+      // mutates its copy or applies journals. Never retain the object graph.
+      const season = result?.currentSeason;
+      startupDecode = {
+        raw, text,
+        officialSeasonId: typeof season?.id === 'string'
+          && ['locked', 'active', 'champion_crowned', 'finalized'].includes(season.status)
+          ? season.id : '',
+        healthyPrimary: hasEnoughRecoveryRecords(result)
+      };
     }
     return result;
+  }
+
+  function isOfficialStartupSeason(raw, id) {
+    return !!id && typeof raw === 'string' && startupDecode?.raw === raw && Date.now() < startupDecodeUntil
+      && startupDecode.officialSeasonId === id;
   }
 
 function buildOptimizedTaskPointsStorageRaw(state, prepared = null) {
@@ -8761,16 +8781,29 @@ const cleanedInitialCandidate = cleanupOpponentDripSchedules(dedupedSaveState, {
     return saveStateSnapshot(state, options);
   }
 
+  function recoveryRecordCount(current) {
+    const counts = summarizeSnapshotCounts(current);
+    return counts.tasks + counts.completions + counts.habits + counts.players
+      + counts.matchups + counts.schedule + counts.gameHistory;
+  }
+
+  function hasEnoughRecoveryRecords(current) {
+    return validateSnapshotShape(current).ok && recoveryRecordCount(current) >= 30;
+  }
+
   function getRecoveryCandidate(options = {}) {
     const storageKey = options.storageKey || STORAGE_KEY;
+    // The toolbar checks the same primary just decoded at startup. Only
+    // reuse a positive check with byte-for-byte identical storage. Changed,
+    // missing, small and malformed saves always take the full recovery path.
+    if (storageKey === STORAGE_KEY && startupDecode?.healthyPrimary && Date.now() < startupDecodeUntil) {
+      try {
+        if (localStorage.getItem(storageKey) === startupDecode.raw) return null;
+      } catch (_) {}
+    }
     const current = readStoredStateRaw(storageKey);
-    const currentShape = validateSnapshotShape(current);
-    const currentSummary = summarizeSnapshotCounts(current);
-
-    const currentTotal =
-      currentSummary.tasks + currentSummary.completions + currentSummary.habits + currentSummary.players
-      + currentSummary.matchups + currentSummary.schedule + currentSummary.gameHistory;
-    if (currentShape.ok && currentTotal >= 30) return null;
+    if (hasEnoughRecoveryRecords(current)) return null;
+    const currentTotal = recoveryRecordCount(current);
 
     for (let i = 0; i < BACKUP_SLOT_KEYS.length; i += 1) {
       const slotKey = BACKUP_SLOT_KEYS[i];
@@ -9411,6 +9444,10 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
 
   // A synchronous aggregation can supply its own read-only fractions index.
   // Direct callers continue to use the current state's completion rows.
+  function freezeWeekStart(key) {
+    return addDaysToDateKey(key, -((fromKey(key).getDay() + 6) % 7));
+  }
+
   function computeHabitFreezeStatus(habit, state, asOfDayKey, getIndexedFractions) {
     const empty = { balance: 0, earned: 0, spent: 0, streak: 0, protectedDays: [] };
     if (!habit || habit.streakMultiplierEnabled !== true
@@ -9429,7 +9466,9 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
         fractions.set(entry.dayKey, isVice ? 1 : getHabitCompletionFraction(entry));
       }
     }
-    const lastClosed = addDaysToDateKey(asOfDayKey, -1);
+    const previousDay = getIndexedFractions?.previousDay || (key => addDaysToDateKey(key, -1));
+    const nextDay = getIndexedFractions?.nextDay || (key => addDaysToDateKey(key, 1));
+    const lastClosed = previousDay(asOfDayKey);
     const isComplete = key => done.has(key) && !failed.has(key);
     const manualDays = new Set((Array.isArray(habit.manualStreakFreezeDays) ? habit.manualStreakFreezeDays : [])
       .filter(key => /^\d{4}-\d{2}-\d{2}$/.test(String(key))
@@ -9442,10 +9481,10 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     const thresholdRaw = Number(habit.daysPerCompleteWeek);
     const threshold = Number.isFinite(thresholdRaw) && thresholdRaw > 0 && thresholdRaw <= 7
       ? Math.round(thresholdRaw) : 0;
-    const weekFor = key => addDaysToDateKey(key, -((fromKey(key).getDay() + 6) % 7));
+    const weekFor = getIndexedFractions?.weekStart || freezeWeekStart;
     const completedWeekTotals = new Map();
     const completedEarnedWeeks = new Set();
-    for (let key = HABIT_FREEZE_EARN_START; key <= asOfDayKey; key = addDaysToDateKey(key, 1)) {
+    for (let key = HABIT_FREEZE_EARN_START; key <= asOfDayKey; key = nextDay(key)) {
       if (!threshold || !isComplete(key)) continue;
       const weekKey = weekFor(key);
       const sum = (completedWeekTotals.get(weekKey) || 0) + (fractions.get(key) ?? 1);
@@ -9459,15 +9498,15 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     const firstManualDay = manualDays.size ? [...manualDays].sort()[0] : null;
     const scanStart = firstManualDay && firstManualDay < HABIT_FREEZE_EARN_START
       ? firstManualDay : HABIT_FREEZE_EARN_START;
-    const beforeStart = addDaysToDateKey(scanStart, -1);
-    let streak = getHabitStreakDayForKey(habit, beforeStart);
+    const beforeStart = previousDay(scanStart);
+    let streak = getHabitStreakDayForKey(habit, beforeStart, null, getIndexedFractions);
     let eligible = streak >= 2;
     let availableAuto = 0, autoSpent = 0, earned = 0;
     const protectedDays = [];
     const manualProtectedDays = [];
     const weeklyTotals = new Map(), earnedWeekKeys = new Set();
 
-    for (let key = scanStart; key <= asOfDayKey; key = addDaysToDateKey(key, 1)) {
+    for (let key = scanStart; key <= asOfDayKey; key = nextDay(key)) {
       const complete = isComplete(key);
       let protectedMiss = false;
       if (complete) {
@@ -9578,7 +9617,7 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     while (cursor && done.has(cursor)) {
       count += 1;
       if (count > 5000) break;
-      cursor = addDaysToDateKey(cursor, -1);
+      cursor = getIndexedFractions?.previousDay ? getIndexedFractions.previousDay(cursor) : addDaysToDateKey(cursor, -1);
     }
 
     return count;
@@ -9619,7 +9658,7 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     // post-cutoff completion adds only the new day's tapered growth; it
     // never retroactively reduces the multiplier already earned.
     if (dayKeyStr >= HABIT_STREAK_TAPER_START_DATE_KEY) {
-      const cutoffStreak = getHabitStreakDayForKey(habit, '2026-10-10');
+      const cutoffStreak = getHabitStreakDayForKey(habit, '2026-10-10', null, getIndexedFractions);
       if (cutoffStreak > 0 && streakDay > cutoffStreak) {
         const cutoffMultiplier = Math.pow(1.01, cutoffStreak - 1);
         let growth = 1;
@@ -9823,6 +9862,18 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
       }
       return bySource.get(habit.category === 'vice' ? 'vice' : 'habit').get(String(habit.id)) || empty;
     };
+    // Many streaks walk the same calendar dates. Cache only date arithmetic
+    // for this one synchronous pass, so timezone changes and edits stay fresh.
+    function memoizeDate(compute) {
+      const values = new Map();
+      return key => {
+        if (!values.has(key)) values.set(key, compute(key));
+        return values.get(key);
+      };
+    }
+    readFractions.previousDay = memoizeDate(key => addDaysToDateKey(key, -1));
+    readFractions.nextDay = memoizeDate(key => addDaysToDateKey(key, 1));
+    readFractions.weekStart = memoizeDate(freezeWeekStart);
     // Scope the lookup to this synchronous aggregation. Match Array.find's
     // first-match and strict-ID semantics, including duplicate legacy IDs.
     let habitsById;
@@ -11820,6 +11871,7 @@ return Number(cappedScore.toFixed(1));
     serializeTaskPointsStoredState,
     writeTaskPointsStoredState,
     parseTaskPointsStorageJson: parseStartupStorageJson,
+    isOfficialStartupSeason,
     safeReplaceTaskPointsStorage,
     scheduleInteractiveRecompress,
     flushPendingInteractiveRecompresses,

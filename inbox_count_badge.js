@@ -282,7 +282,12 @@
     return true;
   }
 
-  if (global.document?.readyState === 'loading') {
+  // During deferred Home startup, wait for the coordinator's ready event.
+  // The matchup renderer can then use Home's state instead of loading the
+  // entire save again while the main scripts are still being fetched.
+  if (global.document?.readyState === 'loading' ||
+      (global.__tpMobileBootCoordinator && !global.__tpMobileBootCoordinator.isRevealed?.()
+        && !global.TaskPointsHomeLiveState)) {
     global.document.addEventListener?.('DOMContentLoaded', load, { once: true });
   } else {
     load();

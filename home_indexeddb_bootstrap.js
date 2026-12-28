@@ -15,6 +15,29 @@
   const BETWEEN_LETTERS_MS = 0;
   const FINAL_HOLD_MS = 70;
 
+  // Home already builds a blank, five glyphs and a final letter per strip.
+  // Animate those transforms on the compositor so decoding a big save cannot
+  // stall a JS timer between letters. Keep the timer renderer as a fallback.
+  if (global.CSS?.supports?.('animation-timing-function', 'steps(6, end)')
+      && global.CSS.supports('transform', 'translate3d(0,0,0)')) {
+    const timing = document.createElement('style');
+    timing.id = 'tp-matrix-compositor-timing';
+    timing.textContent = `
+      #matrixTitle .tp-matrix-char-frame:not(.tp-matrix-char-frame--final) {
+        color: #b7ffc9;
+        text-shadow: 0 0 8px rgba(60,255,120,0.34), 0 0 18px rgba(60,255,120,0.18);
+      }
+    ` + Array.from(WORD, (_, i) => `
+      #matrixTitle.tp-matrix-running .tp-matrix-char-window:nth-child(${i + 1}) .tp-matrix-char-strip {
+        animation-duration: ${SCRAMBLE_MS + GLYPH_TICK_MS}ms !important;
+        animation-delay: ${INITIAL_BLANK_MS - GLYPH_TICK_MS + i * SCRAMBLE_MS}ms !important;
+      }
+    `).join('');
+    (document.head || document.documentElement).appendChild(timing);
+    global.__tpMatrixCompositor = true;
+    return;
+  }
+
   let started = false;
   let stopped = false;
   let stage = null;

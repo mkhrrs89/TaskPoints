@@ -15,6 +15,8 @@ const coordinatorJs = coordinatorHtml.slice(coordinatorHtml.indexOf('>') + 1, co
 function setup() {
   const nodes = new Map();
   const timers = [];
+  let now = 100;
+  let titleChanged;
   let reveals = 0;
   function element(id = '') {
     const node = {
@@ -45,15 +47,66 @@ function setup() {
   };
   const context = {
     window, document, Promise, Event: class Event { constructor(type) { this.type = type; } },
-    MutationObserver: class { observe() {} disconnect() {} },
-    performance: { now() { return 100; } },
+    MutationObserver: class { constructor(fn) { titleChanged = fn; } observe() {} disconnect() {} },
+    performance: { now() { return now; } },
     console: { error() {} },
     setTimeout(fn, ms) { timers.push({ fn, ms }); return timers.length; },
     clearTimeout() {}
   };
   vm.runInNewContext(coordinatorJs, context);
-  return { window, document, nodes, timers, reveals: () => reveals };
+  return { window, document, nodes, timers, reveals: () => reveals,
+    finishTitle() { title.textContent = 'TASKPOINTS'; titleChanged(); },
+    advance(ms) { now += ms; } };
 }
+
+test('early Home preloads use the same versioned URLs as the deferred scripts', () => {
+  for (const file of ['home_rank_percentile_line.js', 'gold_season_interest.js']) {
+    const src = Array.from(home.matchAll(/<script src="([^"]+)"/g), m => m[1])
+      .find(url => url.startsWith(file + '?'));
+    assert.ok(src && source.includes('<link rel="preload" as="script" href="' + src + '">'));
+  }
+});
+
+test('composited title overlaps runtime but Home waits for the final letter and hold', async () => {
+  const h = setup();
+  const gate = h.window.__tpMobileBootCoordinator;
+  const frames = [];
+  h.window.__tpMatrixCompositor = true;
+  h.window.requestAnimationFrame = fn => frames.push(fn);
+  let starts = 0;
+  gate.installRuntimeStarter(() => { starts++; gate.requestReveal(); });
+  frames.shift()();
+  assert.equal(starts, 0);
+  frames.shift()();
+  await h.timers.find(t => t.ms === 0).fn();
+  assert.equal(starts, 1);
+  assert.equal(h.reveals(), 0);
+  h.finishTitle();
+  assert.equal(h.reveals(), 0);
+  const hold = h.timers.at(-1);
+  assert.ok(hold.ms > 0 && hold.ms < 1000);
+  h.advance(hold.ms);
+  hold.fn();
+  assert.equal(h.reveals(), 1);
+  assert.equal(starts, 1);
+});
+
+test('skip before early start never executes the runtime twice or reveals a failed load', async () => {
+  const h = setup();
+  const gate = h.window.__tpMobileBootCoordinator;
+  const frames = [];
+  h.window.__tpMatrixCompositor = true;
+  h.window.requestAnimationFrame = fn => frames.push(fn);
+  let starts = 0;
+  gate.installRuntimeStarter(() => { starts++; throw new Error('blocked'); });
+  gate.requestReveal({ skipped: true });
+  frames.shift()();
+  frames.shift()();
+  await h.timers.find(t => t.ms === 0).fn();
+  assert.equal(starts, 1);
+  assert.equal(h.reveals(), 0);
+  assert.ok(h.nodes.has('tp-boot-recovery-notice'));
+});
 
 test('after eleven seconds of stalled startup a visible, tappable Recovery link is outside the splash', () => {
   const h = setup();

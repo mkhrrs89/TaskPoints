@@ -369,7 +369,9 @@
       get fallbackStateReads() { return fallbackStateReads; }
     };
 
-    scheduleRefresh();
+    // The observer schedules the first refresh when Home inserts its rows.
+    // Avoid reading the full save just to decorate an empty list at boot.
+    if (!global.__tpMobileBootCoordinator || list.childElementCount !== 0) scheduleRefresh();
     scheduleMidnightRefresh();
 
     try {

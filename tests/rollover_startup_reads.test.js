@@ -3,14 +3,16 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 
-function boot(day, saved = true) {
+function boot(day, saved = true, official = null) {
   const reads = [];
   const writes = [];
   const window = {
     document: {},
+    __tpMobileBootCoordinator: official === null ? undefined : { isRevealed: () => false },
     localStorage: { getItem: () => saved ? 'saved' : null },
     TaskPointsBracketBuilder: {},
     TaskPointsCore: {
+      isOfficialStartupSeason: (raw, id) => official && raw === 'saved' && id === 'season_4_december_2026',
       todayKey: () => day,
       normalizeState: state => state,
       loadAppState(options) {
@@ -28,6 +30,12 @@ function boot(day, saved = true) {
   }
   return { reads, writes, october: window.TaskPointsSeasonThreeTournamentRollover };
 }
+
+test('December Home skips only a confirmed official season, keeping normal rollover on a miss', () => {
+  assert.deepEqual(boot('2026-12-24', true, true).reads, []);
+  assert.equal(boot('2026-12-24', true, false).reads.length, 1);
+  assert.deepEqual(boot('2026-12-24', false, true).writes, []);
+});
 
 test('inactive automatic tournament hooks do not load history', () => {
   for (const day of ['2026-09-30', '2026-11-01', '2026-11-30', '2027-01-01']) {

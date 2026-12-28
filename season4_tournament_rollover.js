@@ -93,7 +93,16 @@
   global.TaskPointsSeasonFourTournamentRollover = api;
   core.ensureSeasonFourTournamentRollover = ensureSeasonFourTournamentRollover;
   if (global.document) {
-    try { persistAutomaticRollover(); }
+    try {
+      // The Inbox badge has already decoded the primary on Home. Avoid a
+      // second full load and normalization for an already official season.
+      // Home still runs its ordinary guarded load and Gold reconciliation.
+      const gate = global.__tpMobileBootCoordinator;
+      const alreadyOfficial = gate && !gate.isRevealed?.() && core.isOfficialStartupSeason?.(
+        global.localStorage?.getItem(core.STORAGE_KEY || 'taskpoints_v1'), SEASON_ID
+      );
+      if (!alreadyOfficial) persistAutomaticRollover();
+    }
     catch (error) { console.error('Season 4 automatic December rollover failed', error); }
   }
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

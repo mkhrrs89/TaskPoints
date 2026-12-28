@@ -301,6 +301,13 @@ const COORDINATOR_SCRIPT = `<script id="tp-mobile-boot-runtime-coordinator">
       runtimeStarter = starter;
       resolveRuntimeStarter(starter);
       if (!shouldGate || finalAt || skipRequested) startRuntime();
+      else if (window.__tpMatrixCompositor && typeof window.requestAnimationFrame === 'function') {
+        // Give the title its first painted frame before starting heavy work.
+        // Skip and normal completion can still start the same promise sooner.
+        window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+          setTimeout(startRuntime, 0);
+        }));
+      }
     },
     requestReveal,
     isSkipRequested() { return skipRequested; },
@@ -841,7 +848,12 @@ function transformHomeBoot(response) {
     })
     .on('script#tp-early-matrix-bootstrap', {
       element(element) {
-        element.after(BOOT_RECOVERY_LINK + COORDINATOR_SCRIPT, { html: true });
+        // Fetch alongside the animation. The loader still executes each
+        // script in dependency order and only after storage preflight.
+        element.after(BOOT_RECOVERY_LINK + COORDINATOR_SCRIPT
+          + '<link rel="preload" as="script" href="home_rank_percentile_line.js?v=20261104-season4-opponent-record-1">'
+          + '<link rel="preload" as="script" href="gold_season_interest.js?v=20261111-season-interest-1">',
+          { html: true });
       }
     })
     .on('script', {
