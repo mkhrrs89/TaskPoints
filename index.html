@@ -1322,6 +1322,7 @@ Nothing visible on the page is built here. === -->
   <button type="button" id="homeTabScwm" class="home-mobile-tab" data-home-tab="scwm" role="tab" aria-selected="false" aria-controls="homePanelScwm">SCWM</button>
   <button type="button" id="homeTabHabits" class="home-mobile-tab" data-home-tab="habits" role="tab" aria-selected="false" aria-controls="homePanelHabits">Habits</button>
   <button type="button" id="homeTabVices" class="home-mobile-tab" data-home-tab="vices" role="tab" aria-selected="false" aria-controls="homePanelVices">Vices</button>
+  <button type="button" id="homeTabProjects" class="home-mobile-tab" data-home-tab="projects" role="tab" aria-selected="false" aria-controls="homePanelProjects">Projects</button>
   <button type="button" id="homeTabFlex" class="home-mobile-tab" data-home-tab="flex" role="tab" aria-selected="false" aria-controls="homePanelFlex">Flex</button>
   <button type="button" id="homeTabRecords" class="home-mobile-tab" data-home-tab="records" role="tab" aria-selected="false" aria-controls="homePanelRecords" aria-label="Records tab">Records<span id="homeTabRecordsBadge" class="home-mobile-tab-badge" aria-hidden="true" hidden></span><span id="homeTabRecordsBadgeText" class="sr-only" hidden>Current day or week is in the top 10 records.</span></button>
 </div>
@@ -1785,6 +1786,18 @@ Nothing visible on the page is built here. === -->
   </div>
   <div id="vicesEmpty" class="text-sm muted hidden">No vices yet.</div>
 </div>
+  </section>
+
+  <section id="homePanelProjects" class="home-tab-panel" data-home-panel="projects" role="tabpanel" aria-labelledby="homeTabProjects">
+    <div class="glass mb-6 sectionCard sectionCard--teal">
+      <div class="sectionHeader sectionHeader--teal">
+        <div class="sectionHeaderControls flex items-center justify-between gap-2">
+          <h2 id="projectsAnchor" class="sectionTitle sectionTitle--inline">Projects</h2>
+          <a href="projects.html" class="btn btn-primary btn-compact">Manage projects</a>
+        </div>
+      </div>
+      <div id="homeProjectsList" class="grid gap-2"></div>
+    </div>
   </section>
 
   <section id="homePanelFlex" class="home-tab-panel" data-home-panel="flex" role="tabpanel" aria-labelledby="homeTabFlex">
@@ -14930,6 +14943,7 @@ const HOME_TAB_HASH_TO_PANEL = {
   moodAnchor: 'scwm',
   habitsAnchor: 'habits',
   vicesAnchor: 'vices',
+  projectsAnchor: 'projects',
   flexAnchor: 'flex',
   tasksAnchor: 'tasks',
   tasksSection: 'tasks'
@@ -14975,11 +14989,33 @@ function startHomeLists() {
   requestAnimationFrame(() => requestAnimationFrame(scheduleNext));
 }
 
+function renderHomeProjects(){
+  const list = document.getElementById('homeProjectsList');
+  if (!list) return;
+  // Use the existing Projects page's separate store. Viewing it never writes
+  // to storage or loads the main TaskPoints save.
+  const projects = loadProjectsFromStorage().filter(p => p && typeof p === 'object');
+  if (!projects.length) {
+    list.innerHTML = '<div class="text-sm muted">No projects yet.</div>';
+    return;
+  }
+  list.innerHTML = projects.map(p => {
+    const numeric = Number(p.done);
+    const done = Number.isFinite(numeric) ? Math.max(0, Math.min(100, numeric)) : 0;
+    const title = escapeHtml(p.name || 'Untitled Project');
+    const category = p.category ? '<div class="text-xs muted break-words">' + escapeHtml(p.category) + '</div>' : '';
+    return '<div class="glass p-3"><div class="flex items-center justify-between gap-2">' +
+      '<div class="min-w-0"><div class="font-semibold break-words">' + title + '</div>' + category + '</div>' +
+      '<span class="font-semibold shrink-0">' + done + '%</span></div></div>';
+  }).join('');
+}
+
 function syncHomeTabPanelVisibility(){
   const isMobile = homeTabsAreMobile();
   document.querySelectorAll('[data-home-panel]').forEach((panel) => {
     const active = panel.classList.contains('is-active');
     panel.hidden = isMobile ? !active : false;
+    if (panel.dataset.homePanel === 'projects' && !panel.hidden) renderHomeProjects();
   });
   renderVisibleHomeLists();
 }
