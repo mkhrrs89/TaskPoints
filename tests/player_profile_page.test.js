@@ -168,6 +168,19 @@ test('YOU shares the profile UI but retains its special score and permanent P000
   assert.match(f.screen.innerHTML, /Notes \/ biography/);
 });
 
+test('both profile color pickers appear before the name field for NPC and YOU', () => {
+  const f = fixture();
+  for (const id of ['npc1', 'YOU']) {
+    f.controller.open(id);
+    const form = f.screen.innerHTML.match(/<form id="tpPlayerProfileForm"[^>]*>([\s\S]*?)<\/form>/);
+    assert.ok(form);
+    const fields = Array.from(form[1].matchAll(/<(?:input|textarea|select)\b[^>]*\bname="([^"]+)"/g), match => match[1]);
+    assert.deepEqual(fields.slice(0, 3), ['primaryColor', 'secondaryColor', 'name']);
+    assert.equal(fields.filter(name => name === 'primaryColor').length, 1);
+    assert.equal(fields.filter(name => name === 'secondaryColor').length, 1);
+  }
+});
+
 test('save NPC details edits the original record, not a copy, without touching ratings or other players', () => {
   const f = fixture();
   f.controller.open('npc1');
@@ -251,7 +264,7 @@ test('a bookmarked direct player link can open then close without browser histor
 });
 
 test('card/gallery and existing editors remain available and backed by same core data', () => {
-  assert.match(game, /script src="player_profile\.js\?v=20261106-player-journal-1"/);
+  assert.match(game, /script src="player_profile\.js\?v=20261229-colors-first-1"/);
   assert.match(game, /playerProfiles\.init\(\)/);
   assert.match(game, /function wireViewCardProfileLinks/);
   assert.match(game, /data-profile-open="YOU"/);

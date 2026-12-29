@@ -317,6 +317,9 @@
         rivalLink, '</div></div>',
         '<div class="tp-profile-columns"><section class="tp-profile-panel"><h2>Player details</h2>',
         '<form id="tpPlayerProfileForm" class="tp-profile-form">',
+        '<div class="tp-profile-colors">',
+        '<label>Primary color<input name="primaryColor" type="color" value="' + att(primary) + '"></label>',
+        '<label>Secondary color<input name="secondaryColor" type="color" value="' + att(secondary) + '"></label></div>',
         '<label>Name<input name="name" autocomplete="off" ' + (player.isYou ? '' : 'required') +
           ' value="' + att(player.isYou ? st.youName || '' : player.name || '') + '"></label>',
         pidField,
@@ -326,9 +329,6 @@
         '<label>Rival<select name="rivalId">' + deps.buildRivalOptions({
           excludePlayerId: id, selectedRivalId: player.rivalId || ''
         }) + '</select></label>',
-        '<div class="tp-profile-colors">',
-        '<label>Primary color<input name="primaryColor" type="color" value="' + att(primary) + '"></label>',
-        '<label>Secondary color<input name="secondaryColor" type="color" value="' + att(secondary) + '"></label></div>',
         activeField,
         '<div class="tp-profile-actions"><button type="submit" class="btn btn-teal">Save profile</button>',
         '<span id="tpPlayerProfileSaved" role="status" aria-live="polite"></span></div></form></section>',
