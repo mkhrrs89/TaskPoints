@@ -76,3 +76,17 @@ test('swipe-left requires intentional movement and confirmation before deleting 
   assert.deepEqual(JSON.parse(raw),[original[1],{id:'three'}]);
   assert.equal(cue.hidden,true);assert.equal(card.style.transform,'');
 });
+
+test('Home Projects + opens the existing new-project form exactly once', () => {
+  assert.match(home, /id="homeAddProjectBtn" href="projects\.html#add-project"[^>]*aria-label="Add project">\+<\/a>/);
+  const projectPage = fs.readFileSync(path.join(__dirname,'..','projects.html'),'utf8');
+  const init = projectPage.slice(projectPage.indexOf('/* Initial paint */'), projectPage.indexOf('</script>',projectPage.indexOf('/* Initial paint */')));
+  const opened=[], replacements=[];
+  const location={hash:'#add-project',pathname:'/projects.html',search:''};
+  const ctx=vm.createContext({$(){return {};},state:{ui:{sort:'updated_desc'}},renderList(){},openModal:mode=>opened.push(mode),
+    window:{location,history:{state:null,replaceState(state,title,url){replacements.push(url);location.hash='';}}}});
+  vm.runInContext(init,ctx);
+  vm.runInContext(init,ctx);
+  assert.deepEqual(opened,['add']);
+  assert.deepEqual(replacements,['/projects.html']);
+});

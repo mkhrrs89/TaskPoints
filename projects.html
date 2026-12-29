@@ -907,6 +907,12 @@ document.addEventListener("click", (e) => {
 (function init(){
   $("sortSelect").value = state.ui.sort;
   renderList();
+  if (window.location.hash === "#add-project") {
+    // Home's + button opens the same add form as the existing Projects button.
+    // Consume the intent so ordinary reloads do not reopen the form.
+    window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+    openModal("add");
+  }
 })();
 </script>
 
