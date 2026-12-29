@@ -498,6 +498,16 @@ Nothing visible on the page is built here. === -->
       max-width: 100%;
     }
 
+    .home-project-swipe { position: relative; overflow: hidden; border-radius: 12px; touch-action: pan-y pinch-zoom; }
+    .home-project-swipe-card { position: relative; margin: 0; }
+    .home-project-swipe-cue {
+      position: absolute; inset: 0 0 0 auto; width: 96px;
+      display: flex; align-items: center; justify-content: center;
+      background: #b91c1c; color: white; font-weight: 700;
+      border-radius: 12px; pointer-events: none;
+    }
+    .home-project-swipe-cue[hidden] { display: none; }
+
     .home-season-featured-status {
       color: #94a3b8;
       font-size: 1.05rem;
@@ -14989,9 +14999,85 @@ function startHomeLists() {
   requestAnimationFrame(() => requestAnimationFrame(scheduleNext));
 }
 
+function deleteHomeProject(id){
+  if (typeof id !== 'string' || !id) return false;
+  try {
+    // Read the canonical project store, never the fallback [] for deletion.
+    const raw = localStorage.getItem(PROJECTS_STORAGE_KEY);
+    if (raw === null) return false;
+    const projects = JSON.parse(raw);
+    if (!Array.isArray(projects)) throw new Error('Invalid project store');
+    const matches = projects.filter(p => p?.id === id);
+    if (matches.length !== 1) return false;
+    if (!window.confirm('Delete "' + (matches[0].name || 'this project') + '"?')) return false;
+    if (localStorage.getItem(PROJECTS_STORAGE_KEY) !== raw) {
+      window.alert('Projects changed. Please try again.');
+      renderHomeProjects();
+      return false;
+    }
+    localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify(projects.filter(p => p?.id !== id)));
+    renderHomeProjects();
+    return true;
+  } catch (error) {
+    console.error('Could not delete project', error);
+    window.alert('Could not delete the project. Please try again.');
+    return false;
+  }
+}
+
+function installHomeProjectSwipe(list){
+  if (list.dataset.projectSwipeAttached === '1') return;
+  list.dataset.projectSwipeAttached = '1';
+  let gesture = null;
+  function cancel(){
+    if (!gesture) return;
+    gesture.card.style.transform = '';
+    gesture.cue.hidden = true;
+    gesture = null;
+  }
+  list.addEventListener('pointerdown', event => {
+    cancel();
+    if (event.pointerType !== 'touch' || event.isPrimary === false) return;
+    const row = event.target.closest?.('[data-home-project-id]');
+    if (!row || !row.dataset.homeProjectId || !list.contains(row)) return;
+    const card = row.querySelector('.home-project-swipe-card');
+    const cue = row.querySelector('.home-project-swipe-cue');
+    if (!card || !cue) return;
+    gesture = { row, card, cue, id: row.dataset.homeProjectId,
+      pointerId: event.pointerId, x: event.clientX, y: event.clientY, axis: null };
+  }, { passive: true });
+  list.addEventListener('pointermove', event => {
+    const g = gesture;
+    if (!g || g.pointerId !== event.pointerId) return;
+    const dx = event.clientX - g.x, dy = event.clientY - g.y;
+    if (!g.axis && (Math.abs(dx) > 12 || Math.abs(dy) > 12)) {
+      g.axis = dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.25 ? 'left' : 'other';
+    }
+    const left = g.axis === 'left' && dx < 0;
+    g.cue.hidden = !left;
+    g.card.style.transform = left ? 'translateX(' + Math.max(-96, dx) + 'px)' : '';
+  }, { passive: true });
+  list.addEventListener('pointerup', event => {
+    const g = gesture;
+    if (!g || g.pointerId !== event.pointerId) return;
+    const dx = event.clientX - g.x, dy = event.clientY - g.y;
+    const shouldDelete = g.axis === 'left' && g.row.isConnected
+      && dx <= -76 && Math.abs(dy) <= Math.abs(dx) * 0.6;
+    cancel();
+    if (shouldDelete) deleteHomeProject(g.id);
+  }, { passive: true });
+  const cancelPointer = event => {
+    if (gesture?.pointerId === event.pointerId) cancel();
+  };
+  list.addEventListener('pointercancel', cancelPointer, { passive: true });
+  list.addEventListener('lostpointercapture', cancelPointer, { passive: true });
+  window.addEventListener('blur', cancel);
+}
+
 function renderHomeProjects(){
   const list = document.getElementById('homeProjectsList');
   if (!list) return;
+  installHomeProjectSwipe(list);
   // Use the existing Projects page's separate store. Viewing it never writes
   // to storage or loads the main TaskPoints save.
   const projects = loadProjectsFromStorage().filter(p => p && typeof p === 'object');
@@ -15004,9 +15090,12 @@ function renderHomeProjects(){
     const done = Number.isFinite(numeric) ? Math.max(0, Math.min(100, numeric)) : 0;
     const title = escapeHtml(p.name || 'Untitled Project');
     const category = p.category ? '<div class="text-xs muted break-words">' + escapeHtml(p.category) + '</div>' : '';
-    return '<div class="glass p-3"><div class="flex items-center justify-between gap-2">' +
+    const id = typeof p.id === 'string' ? escapeHtml(p.id) : '';
+    return '<div class="home-project-swipe" data-home-project-id="' + id + '">' +
+      '<div class="home-project-swipe-cue" aria-hidden="true" hidden>Delete</div>' +
+      '<div class="glass p-3 home-project-swipe-card"><div class="flex items-center justify-between gap-2">' +
       '<div class="min-w-0"><div class="font-semibold break-words">' + title + '</div>' + category + '</div>' +
-      '<span class="font-semibold shrink-0">' + done + '%</span></div></div>';
+      '<span class="font-semibold shrink-0">' + done + '%</span></div></div></div>';
   }).join('');
 }
 

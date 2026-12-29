@@ -19,18 +19,19 @@ test('Projects tab and its matching panel sit between Vices and Flex', () => {
 
 test('Projects reads the existing project store and only renders when visible', () => {
   let active = 'vices', mobile = true, reads = 0;
-  const list = { innerHTML: '' };
+  const list = { innerHTML: '', dataset: {}, addEventListener() {} };
   const panels = ['vices', 'projects', 'flex'].map(key => ({
     dataset: {homePanel:key}, classList: {contains: () => active === key}
   }));
   const ctx = vm.createContext({
     document: {getElementById: () => list, querySelectorAll: () => panels},
+    window: {addEventListener() {}},
     homeTabsAreMobile: () => mobile,
     renderVisibleHomeLists() {},
     loadProjectsFromStorage() { reads++; return [{name:'<test>', category:'Work & Home', done:42}, {name:'Done', done:150}, null]; },
     escapeHtml: s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
   });
-  vm.runInContext(extract('function renderHomeProjects(){', 'function setHomeTab('),ctx);
+  vm.runInContext(extract('function deleteHomeProject(id){', 'function setHomeTab('),ctx);
   ctx.syncHomeTabPanelVisibility();
   assert.equal(reads,0);
   active='projects';ctx.syncHomeTabPanelVisibility();
@@ -46,4 +47,32 @@ test('Projects reads the existing project store and only renders when visible', 
   mobile=false;ctx.syncHomeTabPanelVisibility();
   assert.equal(reads,2);
   assert.equal(panels[1].hidden,false);
+});
+
+test('swipe-left requires intentional movement and confirmation before deleting only the selected record', () => {
+  const original = [{id:'one',name:'One',subtasks:[{text:'Keep until confirmed'}]}, {id:'two',name:'Two',done:30}];
+  let raw = JSON.stringify(original), writes = 0, prompts = 0, answer = false, changeDuringConfirm = false;
+  const events = {}, card = {style:{}}, cue = {hidden:true};
+  const row = {dataset:{homeProjectId:'one'},isConnected:true,querySelector:s=>s.includes('cue')?cue:card};
+  const list = {dataset:{},contains:()=>true,addEventListener:(name,fn)=>events[name]=fn};
+  const ctx = vm.createContext({
+    localStorage:{getItem:key=>{assert.equal(key,'tp_projects_v1');return raw;},setItem(key,value){assert.equal(key,'tp_projects_v1');raw=value;writes++;}},
+    PROJECTS_STORAGE_KEY:'tp_projects_v1', console,
+    window:{confirm(message){assert.match(message,/One/);prompts++;if(changeDuringConfirm)raw=JSON.stringify([...original,{id:'three'}]);return answer;},alert(){},addEventListener(){}},
+    renderHomeProjects(){}
+  });
+  vm.runInContext(extract('function deleteHomeProject(id){','function renderHomeProjects(){'),ctx);
+  ctx.installHomeProjectSwipe(list);
+  const pointer=(name,x,y,extra={})=>events[name]({pointerId:1,pointerType:'touch',isPrimary:true,clientX:x,clientY:y,target:{closest:()=>row},...extra});
+  const swipe=(x,y)=>{pointer('pointerdown',200,100);pointer('pointermove',x,y);pointer('pointerup',x,y);};
+  swipe(110,220); // vertical scroll
+  swipe(245,100); // right
+  swipe(170,100); // too short
+  pointer('pointerdown',200,100);pointer('pointermove',110,100);pointer('pointercancel',110,100);
+  assert.equal(prompts,0);assert.equal(writes,0);assert.equal(cue.hidden,true);
+  swipe(100,101);assert.equal(prompts,1);assert.equal(writes,0);
+  answer=true;changeDuringConfirm=true;swipe(100,101);assert.equal(prompts,2);assert.equal(writes,0);
+  changeDuringConfirm=false;swipe(100,101);assert.equal(prompts,3);assert.equal(writes,1);
+  assert.deepEqual(JSON.parse(raw),[original[1],{id:'three'}]);
+  assert.equal(cue.hidden,true);assert.equal(card.style.transform,'');
 });
