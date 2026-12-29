@@ -87,6 +87,10 @@
         if (!target) return;
         var action = target.getAttribute(ACTION);
         if (action === 'back') close();
+        if (action === 'reset-color-pickers') {
+          resetColorPickers();
+          return;
+        }
         if (action === 'edit-ratings' && activeId !== 'YOU') {
           editingRatings = true;
           refreshRatingsSection();
@@ -120,6 +124,25 @@
         saveForm(event.target);
       });
       return screen;
+    }
+    function resetColorPickers() {
+      // The native picker (including its eyedropper) is owned by the browser.
+      // There is no reliable cancellation event. Only reset on explicit
+      // request; focus/visibility changes can also occur during sampling.
+      ['primaryColor', 'secondaryColor'].forEach(function(name) {
+        var input = screen.querySelector('#tpPlayerProfileForm input[name="' + name + '"][type="color"]');
+        if (!input) return;
+        var current = input.value;
+        input.blur();
+        var fresh = input.cloneNode(true);
+        fresh.value = current;
+        input.replaceWith(fresh);
+      });
+      var status = screen.querySelector('#tpProfileColorStatus');
+      if (status) {
+        status.hidden = false;
+        status.textContent = 'Color pickers reset. Tap a swatch to try again.';
+      }
     }
     function statsFor(id) {
       var st = deps.getState();
@@ -320,6 +343,8 @@
         '<div class="tp-profile-colors">',
         '<label>Primary color<input name="primaryColor" type="color" value="' + att(primary) + '"></label>',
         '<label>Secondary color<input name="secondaryColor" type="color" value="' + att(secondary) + '"></label></div>',
+        '<button type="button" ' + ACTION + '="reset-color-pickers" class="tp-profile-inline-edit">Reset color pickers</button>',
+        '<p id="tpProfileColorStatus" class="tp-profile-note" role="status" aria-live="polite" hidden></p>',
         '<label>Name<input name="name" autocomplete="off" ' + (player.isYou ? '' : 'required') +
           ' value="' + att(player.isYou ? st.youName || '' : player.name || '') + '"></label>',
         pidField,
@@ -458,6 +483,9 @@
     function syncRoute() {
       var id = readRoute();
       if (!id || !playerFor(id)) { hide(); return; }
+      // Mobile browsers may dispatch both history events for the same route.
+      // Keep the live form and picker nodes intact unless the player changes.
+      if (id === activeId && screen && !screen.hidden) return;
       var changed = id !== activeId;
       if (changed) editingRatings = false;
       activeId = id;

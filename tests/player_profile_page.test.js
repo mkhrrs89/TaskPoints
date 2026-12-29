@@ -127,7 +127,7 @@ function fixture(count = 2, directHash = '') {
       return { value: fields[key], checked: Boolean(fields[key]) };
     }}
   });
-  return { controller, state, calls, screen, body, win, makeForm };
+  return { controller, state, calls, screen, body, win, makeForm, listeners };
 }
 
 test('profile screen is a single hidden lazy container even for 500 players', () => {
@@ -264,7 +264,7 @@ test('a bookmarked direct player link can open then close without browser histor
 });
 
 test('card/gallery and existing editors remain available and backed by same core data', () => {
-  assert.match(game, /script src="player_profile\.js\?v=20261229-colors-first-1"/);
+  assert.match(game, /script src="player_profile\.js\?v=20261229-picker-retry-1"/);
   assert.match(game, /playerProfiles\.init\(\)/);
   assert.match(game, /function wireViewCardProfileLinks/);
   assert.match(game, /data-profile-open="YOU"/);
@@ -667,4 +667,53 @@ test('Streaky inline rating editor rejects zero now that its scale is 1–100', 
   assert.equal(f.calls.save.length, 0);
   assert.equal(f.controller.saveRatingsForm(ratingsForm({ streaky: '1' })), true);
   assert.equal(f.state.players[0].streaky, 1);
+});
+
+test('duplicate navigation events keep the displayed player form and native picker nodes intact', () => {
+  const f = fixture();
+  f.controller.open('npc1');
+  f.screen.innerHTML += '<!-- unsaved live form -->';
+  for (const event of ['hashchange', 'popstate']) {
+    for (const fn of f.listeners[event]) fn();
+    assert.match(f.screen.innerHTML, /unsaved live form/);
+  }
+  f.win.location.hash = '#player=npc2';
+  for (const fn of f.listeners.hashchange) fn();
+  assert.equal(f.controller.activeId(), 'npc2');
+  assert.doesNotMatch(f.screen.innerHTML, /unsaved live form/);
+});
+
+test('explicit picker reset replaces only native color inputs, preserving draft values without saving', () => {
+  const f = fixture();
+  f.controller.open('npc1');
+  const markup = f.screen.innerHTML;
+  assert.match(markup, /<button type="button" data-tp-profile-action="reset-color-pickers"/);
+  const replaced = {};
+  const blurred = [];
+  const prepare = (name, value) => ({
+    value,
+    blur() { blurred.push(name); },
+    cloneNode(deep) { assert.equal(deep, true); return { value: '#000000', name }; },
+    replaceWith(node) { replaced[name] = node; }
+  });
+  const controls = {
+    primaryColor: prepare('primaryColor', '#abcdef'),
+    secondaryColor: prepare('secondaryColor', '#fedcba')
+  };
+  const status = { hidden: true, textContent: '' };
+  const originalQuery = f.screen.querySelector.bind(f.screen);
+  f.screen.querySelector = selector => {
+    if (selector === '#tpProfileColorStatus') return status;
+    const name = selector.match(/input\[name="(primaryColor|secondaryColor)"\]/)?.[1];
+    return name ? controls[name] : originalQuery(selector);
+  };
+  f.screen.click({ target: { closest: () => ({ getAttribute: () => 'reset-color-pickers' }) } });
+  assert.deepEqual(blurred, ['primaryColor', 'secondaryColor']);
+  assert.equal(replaced.primaryColor.value, '#abcdef');
+  assert.equal(replaced.secondaryColor.value, '#fedcba');
+  assert.equal(f.screen.innerHTML, markup);
+  assert.equal(status.hidden, false);
+  assert.match(status.textContent, /Tap a swatch/);
+  assert.equal(f.calls.save.length, 0);
+  assert.equal(f.state.players[0].primaryColor, '#112233');
 });
