@@ -9431,6 +9431,9 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
   const HABIT_FREEZE_SPEND_START = '2026-11-02';
   // Vices inherit earned silver credits, but do not automatically rewrite pre-launch scoring.
   const VICE_FREEZE_SPEND_START = '2026-12-09';
+  // Explicit red days spend an available credit regardless of streak length
+  // from Dec 29 onward; keep previously settled dates and neutral days unchanged.
+  const VICE_EXPLICIT_FAILURE_FREEZE_START = '2026-12-29';
   function habitFreezeSpendStart(habit) {
     return habit?.category === 'vice' ? VICE_FREEZE_SPEND_START : HABIT_FREEZE_SPEND_START;
   }
@@ -9520,10 +9523,13 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
           protectedDays.push(key);
           protectedMiss = true;
         } else {
+          const explicitViceFailure = isVice && failed.has(key)
+            && key >= VICE_EXPLICIT_FAILURE_FREEZE_START;
           const freezeCanSpend = key >= habitFreezeSpendStart(habit)
             && (!habit.streakMultiplierStartDateKey
                 || key >= habit.streakMultiplierStartDateKey)
-            && eligible && streak >= 2 && availableAuto > 0 && autoSpent < autoBudget;
+            && (explicitViceFailure || (eligible && streak >= 2))
+            && availableAuto > 0 && autoSpent < autoBudget;
           if (freezeCanSpend) {
             availableAuto -= 1;
             autoSpent += 1;
