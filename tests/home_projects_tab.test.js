@@ -83,10 +83,73 @@ test('Home Projects + opens the existing new-project form exactly once', () => {
   const init = projectPage.slice(projectPage.indexOf('/* Initial paint */'), projectPage.indexOf('</script>',projectPage.indexOf('/* Initial paint */')));
   const opened=[], replacements=[];
   const location={hash:'#add-project',pathname:'/projects.html',search:''};
-  const ctx=vm.createContext({$(){return {};},state:{ui:{sort:'updated_desc'}},renderList(){},openModal:mode=>opened.push(mode),
+  const ctx=vm.createContext({$(){return {};},state:{ui:{sort:'updated_desc'}},renderList(){},openModal:(...args)=>opened.push(args),
     window:{location,history:{state:null,replaceState(state,title,url){replacements.push(url);location.hash='';}}}});
   vm.runInContext(init,ctx);
   vm.runInContext(init,ctx);
-  assert.deepEqual(opened,['add']);
+  assert.deepEqual(opened,[['add',null,true]]);
   assert.deepEqual(replacements,['/projects.html']);
+});
+
+
+test('saving a project opened from Home persists the project before returning to the Projects tab', () => {
+  const page = fs.readFileSync(path.join(__dirname,'..','projects.html'),'utf8');
+  const source = page.slice(page.indexOf('function openModal('),page.indexOf('/* -----------------------------\n   Subtasks + notes inline'));
+  const fields = new Map();
+  const state = {projects:[],ui:{editingId:null,returnToHomeProjects:false}};
+  const destinations = [];
+  let persisted = '[]', renders = 0, alerts = 0, writeFails = false, id = 0;
+  const ctx = vm.createContext({
+    state, $:name=>{if(!fields.has(name)) fields.set(name,{value:'',classList:{add(){},remove(){},toggle(){}},setAttribute(){}});return fields.get(name);},
+    setTimeout(){}, clamp:n=>Number(n), titleCaseLoose:s=>s.trim(), normCat:s=>s.trim(),
+    makeId:()=>String(++id), alert(){alerts++;}, saveProjects(){if(writeFails)throw Error('write failed');persisted=JSON.stringify(state.projects);},
+    renderList(){renders++;},
+    window:{location:{replace(url){assert.equal(persisted,JSON.stringify(state.projects));destinations.push(url);}}}
+  });
+  vm.runInContext(source,ctx);
+  ctx.openModal('add',null,true);
+  ctx.upsertFromModal();
+  assert.equal(alerts,1);
+  assert.deepEqual(destinations,[]);
+  fields.get('projName').value='Kitchen';
+  fields.get('projNotes').value='Notes';
+  fields.get('projSubtasks').value='One\nTwo';
+  ctx.upsertFromModal();
+  assert.deepEqual(destinations,['index.html#projectsAnchor']);
+  assert.equal(JSON.parse(persisted)[0].name,'Kitchen');
+  assert.equal(JSON.parse(persisted)[0].notes,'Notes');
+  assert.equal(JSON.parse(persisted)[0].subtasks.length,2);
+  assert.equal(renders,0);
+  assert.equal(state.ui.returnToHomeProjects,false);
+  ctx.openModal('add',null,true);
+  ctx.closeModal();
+  ctx.openModal('add');
+  fields.get('projName').value='Standalone';
+  ctx.upsertFromModal();
+  assert.equal(renders,1);
+  assert.equal(destinations.length,1);
+  ctx.openModal('edit',state.projects[0].id);
+  fields.get('projName').value='Edited';
+  ctx.upsertFromModal();
+  assert.equal(renders,2);
+  assert.equal(destinations.length,1);
+  ctx.openModal('add',null,true);
+  fields.get('projName').value='Not persisted';
+  writeFails=true;
+  assert.throws(()=>ctx.upsertFromModal(),/write failed/);
+  assert.equal(destinations.length,1);
+});
+
+test('Home startup selects Projects from the return anchor on mobile', () => {
+  const selected=[], scrolled=[];
+  const ctx=vm.createContext({
+    document:{querySelectorAll:()=>[{addEventListener(){}}],getElementById:id=>({scrollIntoView(){scrolled.push(id);}})},
+    window:{location:{hash:'#projectsAnchor'},addEventListener(){}},
+    setHomeTab:key=>selected.push(key),syncHomeTabPanelVisibility(){},homeTabsAreMobile:()=>true,
+    requestAnimationFrame:fn=>fn()
+  });
+  vm.runInContext(extract('const HOME_TAB_HASH_TO_PANEL = {','function homeTabsAreMobile(')+'\n'+extract('function initHomeTabs(){','window.setHomeTab ='),ctx);
+  ctx.initHomeTabs();
+  assert.deepEqual(selected,['projects']);
+  assert.deepEqual(scrolled,['projectsAnchor']);
 });

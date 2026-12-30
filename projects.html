@@ -317,7 +317,8 @@ const state = {
     search: "",
     sort: "updated_desc",
     openId: null, // which project is expanded
-    editingId: null
+    editingId: null,
+    returnToHomeProjects: false
   }
 };
 
@@ -611,7 +612,7 @@ function toggleOpen(id){
 /* -----------------------------
    Modal (Add/Edit)
 ------------------------------*/
-function openModal(mode, projectId=null){
+function openModal(mode, projectId=null, returnToHomeProjects=false){
   const modal = $("modal");
   modal.classList.add("show");
   modal.setAttribute("aria-hidden","false");
@@ -619,6 +620,7 @@ function openModal(mode, projectId=null){
 
   const isEdit = mode === "edit";
   state.ui.editingId = isEdit ? projectId : null;
+  state.ui.returnToHomeProjects = !isEdit && returnToHomeProjects === true;
 
   $("modalTitle").textContent = isEdit ? "Edit Project" : "Add Project";
   $("deleteBtn").classList.toggle("hidden", !isEdit);
@@ -640,6 +642,7 @@ function closeModal(){
   modal.classList.remove("show");
   modal.setAttribute("aria-hidden","true");
   state.ui.editingId = null;
+  state.ui.returnToHomeProjects = false;
   window.unlockScrollForModal?.();
 }
 
@@ -685,8 +688,13 @@ function upsertFromModal(){
     });
   }
 
+  const returnToHomeProjects = !state.ui.editingId && state.ui.returnToHomeProjects;
   saveProjects();
   closeModal();
+  if (returnToHomeProjects) {
+    window.location.replace("index.html#projectsAnchor");
+    return;
+  }
   renderList();
 }
 
@@ -911,7 +919,7 @@ document.addEventListener("click", (e) => {
     // Home's + button opens the same add form as the existing Projects button.
     // Consume the intent so ordinary reloads do not reopen the form.
     window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
-    openModal("add");
+    openModal("add", null, true);
   }
 })();
 </script>
