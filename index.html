@@ -24,12 +24,43 @@ Nothing visible on the page is built here. === -->
       root.classList.toggle('tp-home-sunday', new Date().getDay() === 0);
       try {
         if (sessionStorage.getItem('tpBootSeenThisSession') === '1') {
-          root.classList.add('tp-boot-seen');
+          root.classList.add('tp-boot-seen', 'tp-home-return-pending');
         } else {
           root.classList.add('tp-boot-pending');
         }
       } catch (e) {
         root.classList.add('tp-boot-pending');
+      }
+
+      // A return visit skips the animation, not the first-render protection.
+      // Reveal only after startup has finished AND saved scores have painted
+      // into the DOM. Either signal can arrive first.
+      window.__tpRevealReturningHome = () => {
+        if (window.__tpBootViewFinished && window.__tpHomeInitialRenderComplete) {
+          if (root.classList.contains('tp-home-return-pending')) {
+            root.classList.remove('tp-home-return-pending');
+            document.getElementById('tp-boot-recovery-notice')?.remove();
+          }
+        }
+      };
+
+      if (root.classList.contains('tp-home-return-pending')) {
+        setTimeout(() => {
+          if (!root.classList.contains('tp-home-return-pending')
+              || document.getElementById('tp-boot-recovery-notice')) return;
+          // Preserve access to Recovery even if the first render never runs.
+          const notice = document.createElement('div');
+          notice.id = 'tp-boot-recovery-notice';
+          notice.setAttribute('role', 'alert');
+          notice.style.cssText = 'position:fixed;z-index:2147483647;left:14px;right:14px;bottom:max(28px,env(safe-area-inset-bottom));padding:16px;border:1px solid #b86b45;border-radius:14px;background:#241817;color:#ffe3d6;font:14px/1.5 system-ui,sans-serif';
+          notice.textContent = 'Home is taking longer than expected. Do not clear or reset saved data.';
+          const link = document.createElement('a');
+          link.href = 'emergency_recovery.html';
+          link.textContent = 'Open Recovery';
+          link.style.cssText = 'display:block;color:#ffca9f;text-decoration:underline;margin-top:8px';
+          notice.appendChild(link);
+          document.body.appendChild(notice);
+        }, 11000);
       }
     })();
   </script>
@@ -55,7 +86,8 @@ Nothing visible on the page is built here. === -->
       background:#0b0d10 !important;
     }
 
-    html.tp-boot-pending body > *:not(#bootSplash):not(#tp-boot-recovery-notice) {
+    html.tp-boot-pending body > *:not(#bootSplash):not(#tp-boot-recovery-notice),
+    html.tp-home-return-pending body > *:not(#bootSplash):not(#tp-boot-recovery-notice) {
       visibility:hidden !important;
       opacity:0 !important;
       pointer-events:none !important;
@@ -213,13 +245,10 @@ Nothing visible on the page is built here. === -->
 <link rel="preload" href="assets/tailwind.css" as="style">
 <link rel="preload" href="styles.css?v=20261211-priority-freeze-polish-1" as="style">
 
-<link rel="stylesheet" href="assets/tailwind.css" media="print" onload="this.media='all'">
-<link rel="stylesheet" href="styles.css?v=20261211-priority-freeze-polish-1" media="print" onload="this.media='all'">
-
-<noscript>
-  <link rel="stylesheet" href="assets/tailwind.css">
-  <link rel="stylesheet" href="styles.css?v=20261211-priority-freeze-polish-1">
-</noscript>
+<!-- The scoreboard and navigation depend on both stylesheets for first paint.
+     Keep their preloads, but never display the unstyled HTML shell. -->
+<link rel="stylesheet" href="assets/tailwind.css">
+<link rel="stylesheet" href="styles.css?v=20261211-priority-freeze-polish-1">
   <style>
 
 
@@ -634,6 +663,7 @@ Nothing visible on the page is built here. === -->
       setTimeout(() => splash.remove(), skipped ? 80 : 260);
     }
 
+    window.__tpRevealReturningHome?.();
     window.dispatchEvent(new Event("tp:bootFinished"));
     return true;
   };
@@ -16796,6 +16826,8 @@ defer(() => {
     } finally {
       if (perfLabel) console.timeEnd(perfLabel);
     }
+    window.__tpHomeInitialRenderComplete = true;
+    window.__tpRevealReturningHome?.();
   });
 }
 
@@ -18043,6 +18075,8 @@ const dismissReminderForSession = () => {
       setTimeout(()=> splash.remove(), 260);
     }
 
+    window.__tpBootViewFinished = true;
+    window.__tpRevealReturningHome?.();
     window.dispatchEvent(new Event("tp:bootFinished"));
   }
 
