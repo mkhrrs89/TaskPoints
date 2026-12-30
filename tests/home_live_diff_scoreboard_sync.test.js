@@ -72,3 +72,38 @@ test('Graph rollover leaves the separate 5am habit freeze day in place',()=>{
   assert.match(source('cleanupLiveDiffHistory','backfillLiveDiffSlots'),/const currentDayKey = getGameDayKey\(\)/);
   assert.match(source('renderTodaysMatchup','getMatchupDateKeyForStats'),/drawLiveDiffGraph\(null\)/);
 });
+
+
+test('top-center rivalry label is compact, red, and does not add to the scoreboard grid size', () => {
+  assert.match(home, /<div class="matchup-scoreboard">\s*<div id="homeRivalryMatchLabel" class="home-rivalry-match-label" hidden>RIVALRY MATCH<\/div>/);
+  const css = home.match(/\.home-scoreboard-card \.home-rivalry-match-label \{([^}]+)\}/)[1];
+  assert.match(css,/position: absolute/);
+  assert.match(css,/left: 50%/);
+  assert.match(css,/top: 0\.12rem/);
+  assert.match(css,/color: #ff5050/);
+  assert.match(css,/white-space: nowrap/);
+  assert.match(css,/pointer-events: none/);
+  const scoreboard=source('renderTodaysMatchup','getMatchupDateKeyForStats');
+  assert.match(scoreboard,/rivalryLabel.hidden = !matchup \|\| !window.TaskPointsCore\?\.isPlayerRivalry/);
+  assert.match(scoreboard,/setHomeMatchupTypeLabel\(getHomeMatchupTypeLabel/);
+});
+
+test('rivalry marker follows either player naming the other as rival and clears for other matches or days off', () => {
+  global.window=global;
+  require('../scoring_core.js');
+  const core=global.TaskPointsCore;
+  const label={hidden:true};
+  const scoreboard=source('renderTodaysMatchup','getMatchupDateKeyForStats');
+  const start=scoreboard.indexOf('  const rivalryLabel =');
+  const end=scoreboard.indexOf('  if (!matchup) {',start);
+  const paint=new Function('state','matchup','$','window',scoreboard.slice(start,end));
+  const setLabel=(state,matchup)=>paint(state,matchup,id=>id==='homeRivalryMatchLabel'?label:null,{TaskPointsCore:core});
+  const state={players:[{id:'YOU',rivalId:'rival'},{id:'rival'},{id:'other',rivalId:'YOU'},{id:'neutral'}]};
+  const original=JSON.stringify(state);
+  setLabel(state,{playerAId:'YOU',playerBId:'rival'});assert.equal(label.hidden,false);
+  setLabel(state,{playerAId:'other',playerBId:'YOU'});assert.equal(label.hidden,false);
+  setLabel(state,{playerAId:'YOU',playerBId:'neutral'});assert.equal(label.hidden,true);
+  setLabel(state,{playerAId:'rival',playerBId:'YOU'});assert.equal(label.hidden,false);
+  setLabel(state,null);assert.equal(label.hidden,true);
+  assert.equal(JSON.stringify(state),original);
+});

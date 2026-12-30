@@ -316,6 +316,26 @@ Nothing visible on the page is built here. === -->
       justify-content: flex-start;
     }
 
+    /* Top-center rivalry marker: out of flow so the scoreboard stays the same size. */
+    .home-scoreboard-card .home-rivalry-match-label {
+      position: absolute;
+      left: 50%;
+      top: 0.12rem;
+      transform: translateX(-50%);
+      color: #ff5050;
+      font-size: clamp(0.58rem, 2.5vw, 0.72rem);
+      font-weight: 800;
+      letter-spacing: 0.055em;
+      line-height: 1.1;
+      white-space: nowrap;
+      pointer-events: none;
+      z-index: 2;
+    }
+
+    .home-scoreboard-card .home-rivalry-match-label[hidden] {
+      display: none !important;
+    }
+
     .matchupCurrentStreak {
       font-size: 28px;
       line-height: 1;
@@ -1047,6 +1067,7 @@ Nothing visible on the page is built here. === -->
       <!-- SCOREBOARD CARD (START) Shows You vs Opponent + score + diff. -->
       <div class="glass sm:col-span-2 lg:col-span-1 home-scoreboard-card">
         <div class="matchup-scoreboard">
+          <div id="homeRivalryMatchLabel" class="home-rivalry-match-label" hidden>RIVALRY MATCH</div>
           
           <!-- LEFT SIDE: YOU (tap to inspect your Gold transactions) -->
           <div
@@ -7085,6 +7106,12 @@ const updateTodayScoreIsland = (value) => {
     ? TaskPointsCore.chooseUserMatchupForDate(state, todayKeyStr, 'YOU')
     : chooseHomeUserMatchupForDate(matchups, todayKeyStr);
 
+  const rivalryLabel = $('homeRivalryMatchLabel');
+  if (rivalryLabel) {
+    rivalryLabel.hidden = !matchup || !window.TaskPointsCore?.isPlayerRivalry?.(
+      state, matchup.playerAId, matchup.playerBId
+    );
+  }
   if (!matchup) {
     setHomeMatchupTypeLabel('');
     setHomeSeriesRecordLabel('');
