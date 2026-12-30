@@ -9509,10 +9509,12 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     for (let key = scanStart; key <= asOfDayKey; key = nextDay(key)) {
       const complete = isComplete(key);
       let protectedMiss = false;
+      // An explicit failed vice day is resolved immediately; an unmarked
+      // day (habit or vice) still has until the daily cutoff.
       if (complete) {
         streak += 1;
         if (streak >= 2) eligible = true;
-      } else if (key <= lastClosed) {
+      } else if (key <= lastClosed || (isVice && failed.has(key))) {
         if (manualDays.has(key)) {
           manualProtectedDays.push(key);
           protectedDays.push(key);
@@ -9559,7 +9561,7 @@ function computeCalLogBonusPoints(calorieEntries, settings) {
     const spent = manualDays.size + autoSpent;
     return {
       balance: Math.max(0, earned - spent),
-      earned, spent, streak: isVice && failed.has(asOfDayKey) ? 0 : streak, protectedDays, manualProtectedDays
+      earned, spent, streak: isVice && failed.has(asOfDayKey) && !protectedDays.includes(asOfDayKey) ? 0 : streak, protectedDays, manualProtectedDays
     };
   }
 

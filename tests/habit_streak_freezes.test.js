@@ -227,9 +227,10 @@ test('vice freeze launch protects neutral and failed closed days without changin
   const s = state(h,h.doneKeys.map(key=>({...entry(key),source:'vice'})));
   const before = JSON.stringify(s);
   const opening = status(h,s,'2026-12-09');
-  assert.equal(opening.balance,2);
-  assert.equal(opening.spent,0);
-  assert.equal(opening.streak,0,'today explicitly failed');
+  assert.equal(opening.balance,1);
+  assert.equal(opening.spent,1);
+  assert.equal(opening.streak,8,'today explicitly failed but protected');
+  assert.deepEqual(opening.protectedDays,['2026-12-09']);
   const after = status(h,s,'2026-12-11');
   assert.deepEqual(after.protectedDays,['2026-12-09','2026-12-10']);
   assert.equal(after.streak,9);
@@ -254,4 +255,54 @@ test('vice UI retains failed red state with freeze border and supports the share
   assert.match(section,/if \(gesture\.longPressed\)/);
   assert.match(section,/clearLongPressTimer\(tap\)/);
   assert.match(section,/contextmenu/);
+});
+
+test('explicit vice failure spends immediately, is reversible, and never double spends at rollover', () => {
+  const h = habit(keys('2026-12-01','2026-12-08'), {category:'vice',failedKeys:[]});
+  const s = state(h,h.doneKeys.map(key=>({...entry(key),source:'vice'})));
+  const initial = status(h,s,'2026-12-09');
+  assert.equal(initial.balance,2);
+  assert.equal(initial.spent,0);
+  h.failedKeys.push('2026-12-09');
+  const before = JSON.stringify(s);
+  const frozen = status(h,s,'2026-12-09');
+  assert.equal(frozen.spent,1);
+  assert.equal(frozen.balance,1);
+  assert.equal(frozen.streak,8);
+  assert.deepEqual(frozen.protectedDays,['2026-12-09']);
+  assert.deepEqual(status(h,s,'2026-12-10'),frozen,'rollover must not charge again');
+  assert.equal(JSON.stringify(s),before,'freeze projection must not add completion rows');
+  h.failedKeys.length = 0;
+  assert.deepEqual(status(h,s,'2026-12-09'),initial,'unmarking today refunds the freeze');
+  h.doneKeys.push('2026-12-09');
+  s.completions.push({...entry('2026-12-09'),source:'vice'});
+  const success = status(h,s,'2026-12-09');
+  assert.equal(success.spent,0);
+  assert.equal(success.streak,9);
+  assert.deepEqual(success.protectedDays,[]);
+});
+
+test('failed vice without an available freeze or eligible streak still breaks the streak', () => {
+  const h = habit(['2026-12-07','2026-12-08'], {category:'vice',failedKeys:['2026-12-09'],daysPerCompleteWeek:7});
+  const s = state(h,[]);
+  const noCredit = status(h,s,'2026-12-09');
+  assert.equal(noCredit.streak,0);
+  assert.equal(noCredit.spent,0);
+  assert.deepEqual(noCredit.protectedDays,[]);
+  const short = {...h,doneKeys:['2026-12-01','2026-12-02','2026-12-08'],daysPerCompleteWeek:2};
+  const shortStatus = status(short,state(short,[]),'2026-12-09');
+  assert.ok(shortStatus.balance > 0);
+  assert.equal(shortStatus.streak,0);
+  assert.equal(shortStatus.spent,0);
+});
+
+test('a same-day vice freeze counts toward silver just like a habit freeze', () => {
+  const h = habit(keys('2026-12-10','2026-12-14'), {category:'vice',failedKeys:['2026-12-15']});
+  const s = state(h,[]);
+  const frozen = status(h,s,'2026-12-15');
+  assert.equal(frozen.earned,2);
+  assert.equal(frozen.spent,1);
+  assert.equal(frozen.balance,1);
+  assert.equal(frozen.streak,5);
+  assert.deepEqual(frozen.protectedDays,['2026-12-15']);
 });

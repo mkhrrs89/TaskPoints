@@ -420,6 +420,14 @@ test('canonical habit bubble visual projection clears stale classes through exec
     assert.deepEqual(primary(), [status]);
     assert.equal(bubble.classList.contains('past-failed'), status === 'failed');
   });
+  const frozenVice = { ...vice, streakMultiplierEnabled: true };
+  helper(bubble, frozenVice, '2026-07-20', 'failed', ['2026-07-20']);
+  assert.deepEqual(primary(), ['failed'], 'protected failure stays red');
+  assert.equal(bubble.classList.contains('streak-freeze-used'), true);
+  helper(bubble, frozenVice, '2026-07-19', 'failed', ['2026-07-19']);
+  assert.equal(bubble.classList.contains('past-failed'), false, 'protected failed days stay vivid red');
+  helper(bubble, frozenVice, '2026-07-20', 'off', []);
+  assert.equal(bubble.classList.contains('streak-freeze-used'), false, 'refunded freeze clears border');
   const shower = { category: 'habit', name: 'Shower', iceKeys: ['2026-07-20'] };
   helper(bubble, shower, '2026-07-20', 'on');
   assert.equal(bubble.classList.contains('icy'), true);

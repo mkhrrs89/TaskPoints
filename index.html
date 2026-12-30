@@ -11444,6 +11444,7 @@ function scheduleHabitStatsRefresh() {
 }
 
 function getHabitBubbleStatusClass(h, dayKey, visibleLookup = null) {
+  if (h?.category === 'vice' && Array.isArray(h.failedKeys) && h.failedKeys.includes(dayKey)) return 'failed';
   const isDone = Array.isArray(h?.doneKeys) && h.doneKeys.includes(dayKey);
   if (!isDone) return 'off';
 
@@ -11458,7 +11459,7 @@ function getHabitBubbleStatusClass(h, dayKey, visibleLookup = null) {
   return 'on';
 }
 
-function applyCanonicalHabitBubbleVisual(bubble, habit, dayKey, statusClass) {
+function applyCanonicalHabitBubbleVisual(bubble, habit, dayKey, statusClass, protectedDays = null) {
   // This is deliberately exhaustive: a bubble is a projection of canonical state,
   // never an incremental collection of classes from previous taps.
   bubble.classList.remove('on', 'off', 'half', 'failed', 'habit-half', 'icy', 'past-incomplete', 'past-failed', 'streak-freeze-used');
@@ -11466,10 +11467,16 @@ function applyCanonicalHabitBubbleVisual(bubble, habit, dayKey, statusClass) {
   bubble.classList.add(primary);
   const isVice = (habit.category || 'habit') === 'vice';
   const isPast = dayKey < todayKey();
+  const isFreezeProtected = isVice && primary !== 'on'
+    && habit.streakMultiplierEnabled === true
+    && (protectedDays ?? TaskPointsCore.getHabitFreezeStatus(habit, state, getCurrentTaskPointsDayKey()).protectedDays).includes(dayKey);
+  bubble.classList.toggle('streak-freeze-used', isFreezeProtected);
+  if (isFreezeProtected) bubble.setAttribute('title', 'Streak freeze used');
+  else if (bubble.getAttribute?.('title') === 'Streak freeze used') bubble.removeAttribute('title');
   bubble.classList.toggle('habit-half', primary === 'half' && !isVice && !isShowerHabit(habit));
   bubble.classList.toggle('icy', primary === 'on' && isShowerHabit(habit) && Array.isArray(habit.iceKeys) && habit.iceKeys.includes(dayKey));
-  bubble.classList.toggle('past-incomplete', isPast && primary === 'off');
-  bubble.classList.toggle('past-failed', isPast && isVice && primary === 'failed');
+  bubble.classList.toggle('past-incomplete', isPast && !isFreezeProtected && primary === 'off');
+  bubble.classList.toggle('past-failed', isPast && !isFreezeProtected && isVice && primary === 'failed');
   applyHabitBubbleStyle(bubble, habit, primary);
 }
 
