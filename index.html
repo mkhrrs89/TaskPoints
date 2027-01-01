@@ -16977,6 +16977,18 @@ try {
 updateWeekToggleButtons();
 updateFlexDayToggleButton();
 
+// Credit the existing Logging In habit using the verified habit journal
+// before deriving today's score, without re-reading or rewriting the main save.
+let homeLoginCreditDay = '';
+function creditHomeLoginHabit() {
+  const result = window.TaskPointsCore?.creditLoggingInHabit?.(state);
+  if (result?.status === 'completed' || result?.status === 'already-complete') {
+    homeLoginCreditDay = result.dayKey;
+  }
+  return result?.status === 'completed';
+}
+if (creditHomeLoginHabit()) markCompletionsDirty();
+
 // Paint the saved Home state first; then generate today's games without
 // trapping the splash behind a full simulation and protected save.
 scheduleHomeDailySimulationAfterReveal();
@@ -17015,6 +17027,7 @@ function refreshMainPageFromStorage() {
   storageCache.raw = null;
   storageCache.parsed = null;
   state = normalizeState(load());
+  creditHomeLoginHabit();
   // Replacing the state invalidates derived score/history even if the
   // revision number is unchanged or completion count happens to match.
   markCompletionsDirty();
@@ -17046,6 +17059,12 @@ function refreshMainPageIfChanged(reason = 'lifecycle') {
   );
 
   if (revisionUnchanged && gameDayUnchanged) {
+    // A hidden initial page may not have been eligible for login credit.
+    if (homeLoginCreditDay !== todayKey() && creditHomeLoginHabit()) {
+      markCompletionsDirty();
+      state = syncStateWithMatchups(state);
+      scheduleRender(renderAll);
+    }
     if (window.TP_DEBUG_PERF) {
       console.log(`[TP home refresh] skipped unchanged ${reason} revision=${currentRevision} gameDay=${currentGameDayKey}`);
     }

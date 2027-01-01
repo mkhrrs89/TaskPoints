@@ -228,6 +228,88 @@
     if (global?.TP_DEBUG_PERF) console.debug('[TP_DEBUG_PERF] journal-replay', { ms: Date.now() - started, entries: applied });
     return { state, applied, appliedDeltas, skippedDeltas, ms: Date.now() - started };
   }
+  // Login credit is an explicit foreground action, not a side effect of
+  // loadAppState (which is also used by read-only diagnostics and recovery).
+  const LOGIN_CREDIT_SESSION_KEY = 'tp_logging_in_credited_day_v1';
+  function creditLoggingInHabit(currentState) {
+    try {
+      const core = global.TaskPointsCore;
+      if (global.document?.hidden || global.document?.visibilityState === 'hidden')
+        return { status: 'hidden' };
+      const dayKey = todayKey();
+      // The session marker is only a navigation performance hint. Home always
+      // checks the actual completion in freshly loaded state.
+      if (!currentState) {
+        try {
+          if (global.sessionStorage?.getItem(LOGIN_CREDIT_SESSION_KEY) === dayKey)
+            return { status: 'already-checked', dayKey };
+        } catch (_) {}
+      }
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw || localStorage.getItem('taskpoints_emergency_recovery_hold_v1')
+        || localStorage.getItem('taskpoints_recovery_attempt_lock_v1')
+        || localStorage.getItem('taskpoints_storage_guard_incident_v1')
+        || core?.isTaskPointsStorageRecoveryRequired?.() === true)
+        return { status: 'protected' };
+
+      // Home supplies its freshly loaded, journal-replayed state; other
+      // foreground pages load only once per day per navigation session.
+      if (!currentState) {
+        currentState = core.loadAppState({
+          syncDerived: false, persistSync: false,
+          persistConfirmedHistoricalRepairs: false, scheduleHabitCompaction: false
+        }).state;
+      }
+      if (!Array.isArray(currentState?.habits) || !Array.isArray(currentState?.completions))
+        return { status: 'unavailable' };
+      const matching = currentState.habits.filter(h => h && !h.retired
+        && (h.category || 'habit') === 'habit'
+        && String(h.name || '').trim().replace(/\s+/g, ' ').toLowerCase() === 'logging in');
+      if (matching.length !== 1) return { status: matching.length ? 'ambiguous' : 'missing' };
+      const habit = matching[0];
+      if (!habit.id || !Number.isFinite(Number(habit.pointsPerDay)) || Number(habit.pointsPerDay) < 0)
+        return { status: 'invalid-habit' };
+      const habitId = habit.id;
+      const id = habitCompletionId(habitId, dayKey);
+      const remember = () => {
+        try { global.sessionStorage?.setItem(LOGIN_CREDIT_SESSION_KEY, dayKey); } catch (_) {}
+      };
+      const existing = currentState.completions.find(row => row?.source === 'habit'
+        && row.habitId === habitId && (row.dayKey === dayKey || row.id === id));
+      if (habit.doneKeys?.includes(dayKey) && existing
+        && (existing.completionFraction == null || Number(existing.completionFraction) >= 1)) {
+        remember();
+        return { status: 'already-complete', dayKey };
+      }
+
+      // Fail closed if storage changed or the pending journal is unreadable.
+      // Never replace the main save here or create a new habit.
+      if (localStorage.getItem(STORAGE_KEY) !== raw) return { status: 'changed' };
+      const timestamp = new Date().toISOString();
+      const delta = {
+        id, habitId, dayKey, source: 'habit', status: 'full',
+        completionFraction: 1, done: true, failed: false, icy: false,
+        completionPoints: Number(habit.pointsPerDay), updatedAtISO: timestamp,
+        createdAtISO: timestamp, reason: 'app-open-logging-in-habit'
+      };
+      writePendingHabitDelta(delta);
+      const verified = readPendingHabitDeltas().find(row => row.id === id
+        && row.habitId === habitId && row.dayKey === dayKey && row.source === 'habit'
+        && row.updatedAtISO === timestamp && row.done === true && row.status === 'full'
+        && row.completionFraction === 1 && row.completionPoints === delta.completionPoints);
+      if (!verified) return { status: 'unverified' };
+      applyPendingHabitDeltas(currentState, [verified]);
+      // Keep the original journal-backed, idle-only verified save pathway.
+      try { schedulePendingHabitDeltaCompaction(currentState); }
+      catch (error) { console.warn('Login habit compaction deferred; journal retained.', error); }
+      remember();
+      return { status: 'completed', dayKey };
+    } catch (error) {
+      console.warn('Logging In habit credit skipped; saved state protected.', error);
+      return { status: 'error' };
+    }
+  }
+
   function verifyPersistedHabitDeltas(persisted, candidates, appliedDeltas = candidates) {
     const allowed = new Set((appliedDeltas || []).map(delta => delta.id));
     const newestByHabit = new Map();
@@ -11769,6 +11851,7 @@ return Number(cappedScore.toFixed(1));
     readPendingHabitDeltas,
     writePendingHabitDelta,
     applyPendingHabitDeltas,
+    creditLoggingInHabit,
     verifyPersistedHabitDeltas,
     clearCompactedHabitDeltas,
     schedulePendingHabitDeltaCompaction,
@@ -12022,4 +12105,26 @@ simulateAiScoreForPlayerCore,
     migrateLegacyImages,
     migrateLegacyImagesInStorage,
   };
+  // A PWA can reopen on a non-Home page. Check only normal app surfaces,
+  // after their scripts have loaded, and on foreground/BFCache returns.
+  // Home credits its already-loaded state instead, avoiding a second parse.
+  const loginPage = String(global.location?.pathname || '').split('/').pop();
+  const loginPages = new Set([
+    'achievements.html', 'archive.html', 'audit.html', 'daily_sources.html',
+    'game.html', 'game_ratings.html', 'gamehub.html', 'gold_ledger.html',
+    'head_to_heads.html', 'inbox.html', 'log.html', 'matchups.html', 'notes.html',
+    'projects.html', 'rankings.html', 'records.html', 'schedule.html', 'season.html',
+    'season_bracket_builder.html', 'settings.html', 'skills.html', 'standings.html',
+    'streaks.html', 'today.html', 'tournament.html', 'trash.html', 'week.html'
+  ]);
+  if (global.document && loginPages.has(loginPage)) {
+    const checkLogin = () => {
+      if (global.document.readyState !== 'complete' || global.document.hidden) return;
+      global.setTimeout(() => creditLoggingInHabit(), 0);
+    };
+    if (global.document.readyState === 'complete') checkLogin();
+    else global.addEventListener?.('load', checkLogin, { once: true });
+    global.addEventListener?.('pageshow', checkLogin);
+    global.document.addEventListener?.('visibilitychange', checkLogin);
+  }
 })(window);
