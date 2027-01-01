@@ -7,15 +7,17 @@ const season = fs.readFileSync('season.js', 'utf8');
 const seeds = fs.readFileSync('season_seed_sources.js', 'utf8');
 const core = fs.readFileSync('scoring_core.js', 'utf8');
 
-for (const scope of ['season4', 'season3', 'season2', 'season1', 'lifetime']) assert(standings.includes(`data-standings-scope="${scope}"`));
-assert(standings.includes('key >= STANDINGS_SEASON_TWO_START && key < STANDINGS_SEASON_THREE_START'));
-assert(standings.includes('key >= STANDINGS_SEASON_THREE_START && key < STANDINGS_SEASON_THREE_END_EXCLUSIVE'));
-assert(standings.includes('taskpoints_standings_scope_season3_rollover_v1'));
-
-for (const scope of ['season4', 'season3', 'season2', 'season1', 'overall']) assert(rankings.includes(`data-rankings-scope="${scope}"`));
-assert(rankings.includes('key >= RANKINGS_SEASON_TWO_START && key < RANKINGS_SEASON_THREE_START'));
-assert(rankings.includes('key >= RANKINGS_SEASON_THREE_START && key < RANKINGS_SEASON_THREE_END_EXCLUSIVE'));
-assert(rankings.includes('taskpoints_rankings_scope_season3_rollover_v1'));
+global.window = global;
+require('../scoring_core.js');
+const calendar = global.TaskPointsCore;
+assert.deepStrictEqual(calendar.getSeasonScopeTabs('2026-11-01','lifetime'), ['season4','lifetime','season3','season2','season1']);
+assert.deepStrictEqual(calendar.getSeasonScopeTabs('2026-11-01','overall'), ['season4','overall','season3','season2','season1']);
+for (const scope of ['season2','season3']) {
+  const dates = scope === 'season2' ? ['2026-06-30','2026-07-01','2026-08-31','2026-09-01'] : ['2026-08-31','2026-09-01','2026-10-31','2026-11-01'];
+  assert.deepStrictEqual(dates.map(date=>calendar.seasonScopeAllowsDate(scope,date)),[false,true,true,false]);
+}
+assert(standings.includes('TaskPointsCore.resolveSeasonScope'));
+assert(rankings.includes('TaskPointsCore.resolveSeasonScope'));
 
 assert(seeds.includes("const SCOPE_SEASON_THREE = 'season3'"));
 assert(seeds.includes("const SEASON_THREE_START_DATE = '2026-09-01'"));
@@ -38,9 +40,9 @@ assert(season.includes("bufferDays: isOctoberSeasonThree ? []"));
 assert(season.includes("seedMode: isOctoberSeasonThree ? AUTO_SEED_MODE : MANUAL_SEED_MODE"));
 assert(season.includes("usesSeasonThreeRankingScope = mode === AUTO_SEED_MODE && currentSeason.seedRankingScope === 'season3'"));
 assert(season.includes("seedRankingScope: isOctoberSeasonThree ? 'season3'"));
-assert(season.includes('value="Season 3"'));
-assert(season.includes('value="2026-10-01"'));
-assert(season.includes('value="2026-10-31"'));
+assert(season.includes('calendar?.label || "Season 3"'));
+assert(season.includes('calendar?.tournamentStart || "2026-10-01"'));
+assert(season.includes('calendar?.end || "2026-10-31"'));
 assert(season.includes("this Season's configured tournament dates"));
 
 assert(core.includes('const OCTOBER_2026_SEASON_DATE_WINDOWS = ['));

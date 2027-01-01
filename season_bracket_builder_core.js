@@ -5,6 +5,7 @@
   const SEASON_TWO_PRESET_ID = 'season2_60_august_2026';
   const SEASON_THREE_PRESET_ID = 'season3_60_october_2026';
   const SEASON_FOUR_PRESET_ID = 'season4_60_december_2026';
+  const CALENDAR_PRESET_ID = 'calendar_60_seeded';
 
   function clone(value) {
     return value == null ? value : JSON.parse(JSON.stringify(value));
@@ -220,6 +221,25 @@
     };
   }
 
+  function createCalendarSeasonPreset(window) {
+    const startDate = window.tournamentStart;
+    const endDate = window.end;
+    const rounds = createSeasonFourPreset().rounds.map(round => ({ ...round }));
+    // Fit the same 60 -> 48 -> 32 bracket within the actual calendar month.
+    // Only early rounds shorten when necessary; retain best-of-7 Finals.
+    const days = daysInclusive(startDate, endDate);
+    let required = rounds.reduce((sum, round) => sum + round.bestOf, 0);
+    for (const id of ['round_of_32', 'round_of_16']) {
+      if (required <= days) break;
+      const round = rounds.find(item => item.id === id);
+      round.bestOf = 3;
+      required -= 2;
+    }
+    return { ...createSeasonFourPreset(), presetId: CALENDAR_PRESET_ID,
+      name: window.label + ' — 60 to 48 to 32', startDate, endDate,
+      pairingMethod: 'season2_60_seeded', rounds: fitRoundDates(rounds, startDate, endDate) };
+  }
+
   function normalizeConfig(config, availableSeeds = []) {
     const incoming = clone(config || {});
     const entrantCount = Math.min(
@@ -272,6 +292,7 @@
     if (finals && finals.endDate !== normalized.endDate) warnings.push(`The last possible Finals game is ${finals.endDate}, not ${normalized.endDate}.`);
     if (normalized.presetId === SEASON_TWO_PRESET_ID && normalized.entrantCount !== 60) errors.push('The Season 2 preset requires exactly 60 entrants.');
     if (normalized.presetId === SEASON_THREE_PRESET_ID && normalized.entrantCount !== 60) errors.push('The Season 3 preset requires exactly 60 entrants.');
+    if (normalized.presetId === CALENDAR_PRESET_ID && (normalized.entrantCount !== 60 || normalized.rounds.map(r => r.id).join(",") !== "play_in,opening_round,round_of_32,round_of_16,quarterfinals,semifinals,finals")) errors.push("The calendar preset requires 60 entrants and the standard seven rounds.");
     if (normalized.presetId === SEASON_FOUR_PRESET_ID && normalized.entrantCount !== 60) errors.push('The Season 4 preset requires exactly 60 entrants.');
     return { ok: errors.length === 0, config: normalized, errors, warnings };
   }
@@ -573,7 +594,7 @@
     const validation = validateConfig(config, seeds);
     if (!validation.ok) return { ok: false, config: validation.config, errors: validation.errors, warnings: validation.warnings, bracket: null, series: {} };
     const selectedSeeds = (Array.isArray(seeds) ? seeds : []).slice(0, validation.config.entrantCount).map((seed, index) => ({ ...seed, seed: index + 1 }));
-    const built = (validation.config.presetId === SEASON_TWO_PRESET_ID || validation.config.presetId === SEASON_THREE_PRESET_ID || validation.config.presetId === SEASON_FOUR_PRESET_ID)
+    const built = (validation.config.presetId === SEASON_TWO_PRESET_ID || validation.config.presetId === SEASON_THREE_PRESET_ID || validation.config.presetId === SEASON_FOUR_PRESET_ID || validation.config.presetId === CALENDAR_PRESET_ID)
       ? buildSeasonTwoTournament(selectedSeeds, validation.config, options)
       : buildGenericTournament(selectedSeeds, validation.config, options);
     return { ok: true, config: validation.config, selectedSeeds, errors: [], warnings: validation.warnings, ...built };
@@ -616,6 +637,7 @@
     SEASON_TWO_PRESET_ID,
     SEASON_THREE_PRESET_ID,
     SEASON_FOUR_PRESET_ID,
+    CALENDAR_PRESET_ID,
     addDays,
     daysInclusive,
     largestPowerOfTwoAtMost,
@@ -625,6 +647,7 @@
     createSeasonTwoPreset,
     createSeasonThreePreset,
     createSeasonFourPreset,
+    createCalendarSeasonPreset,
     normalizeConfig,
     validateConfig,
     buildConfiguredTournament,

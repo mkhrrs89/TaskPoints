@@ -4291,13 +4291,8 @@ function getHomeScoreboardSeasonThreeState() {
 // independently queryable and its Sep-Oct history is not changed or erased.
 function getHomeScoreboardCurrentSeasonRows(rows, asOfKey = getGameDayKey(new Date())) {
   const list = Array.isArray(rows) ? rows : [];
-  if (asOfKey < HOME_SCOREBOARD_SEASON_FOUR_START) {
-    return getHomeScoreboardSeasonThreeRows(list);
-  }
-  return list.filter((row) => {
-    const key = getHomeScoreboardDateKey(row);
-    return key && key >= HOME_SCOREBOARD_SEASON_FOUR_START;
-  });
+  const scope = TaskPointsCore.getSeasonCalendarForDate(asOfKey).scope;
+  return list.filter(row => TaskPointsCore.seasonScopeAllowsDate(scope, getHomeScoreboardDateKey(row)));
 }
 
 function getHomeScoreboardCurrentSeasonState(asOfKey = getGameDayKey(new Date())) {

@@ -23,6 +23,7 @@
 
   function normalizeConfig(config, availableSeeds = []) {
     const incoming = clone(config || {});
+    if (incoming.presetId === api.CALENDAR_PRESET_ID) return originalNormalize(incoming, availableSeeds);
     const entrantCount = requestedEntrantCount(incoming, availableSeeds);
     const useSeasonTwoPreset = incoming.presetId === api.SEASON_TWO_PRESET_ID && entrantCount >= 60;
     const useSeasonThreePreset = incoming.presetId === api.SEASON_THREE_PRESET_ID && entrantCount >= 60;
@@ -90,7 +91,7 @@
     const id = String(season?.id || '').toLowerCase();
     const label = String(season?.label || '').toLowerCase();
     return season?.monthKey === '2026-10'
-      || id.includes('season_3')
+      || /(?:^|_)season_3(?:_|$)/.test(id)
       || id.includes('2026-10')
       || id.includes('october_2026')
       || label.includes('october 2026');

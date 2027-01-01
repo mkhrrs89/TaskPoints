@@ -22,12 +22,15 @@
 
   function normalizeScope(value, season = null) {
     const scope = String(value || '').trim().toLowerCase();
-    if ([SCOPE_OVERALL, SCOPE_SEASON_ONE, SCOPE_SEASON_TWO, SCOPE_SEASON_THREE, SCOPE_SEASON_FOUR].includes(scope)) return scope;
+    if ([SCOPE_OVERALL, SCOPE_SEASON_ONE, SCOPE_SEASON_TWO, SCOPE_SEASON_THREE, SCOPE_SEASON_FOUR].includes(scope)
+      || (/^season[0-9]+$/.test(scope) && core.getSeasonCalendar?.(Number(scope.slice(6))))) return scope;
 
     const seasonId = String(season?.id || '').toLowerCase();
     const seasonName = String(season?.name || '').toLowerCase();
     const seasonLabel = String(season?.label || '').toLowerCase();
     const monthKey = String(season?.monthKey || '');
+    const calendar = monthKey && core.getSeasonCalendarForDate?.(monthKey + '-01');
+    if (calendar?.number >= 5) return calendar.scope;
     if (seasonId.includes('season_4') || seasonName === 'season 4' || monthKey === '2026-12' || seasonLabel.includes('december 2026')) return SCOPE_SEASON_FOUR;
     if (seasonId.includes('season_3') || seasonName === 'season 3' || monthKey === '2026-10' || seasonLabel.includes('october 2026')) return SCOPE_SEASON_THREE;
     if (seasonId.includes('season_2') || seasonName === 'season 2' || monthKey === '2026-08' || seasonLabel.includes('august 2026')) return SCOPE_SEASON_TWO;
@@ -49,6 +52,7 @@
     if (normalized === SCOPE_SEASON_TWO) return key >= SEASON_TWO_START_DATE && key < SEASON_THREE_START_DATE;
     if (normalized === SCOPE_SEASON_THREE) return key >= SEASON_THREE_START_DATE && key < SEASON_THREE_TOURNAMENT_START_DATE;
     if (normalized === SCOPE_SEASON_FOUR) return key >= '2026-11-01' && key < '2026-12-01';
+    if (core.seasonScopeAllowsDate) return core.seasonScopeAllowsDate(normalized, key, true);
     return false;
   }
 
@@ -66,15 +70,22 @@
     };
   }
 
+  function scopeLabel(scope) {
+    return SCOPE_LABELS[scope] || 'Season ' + scope.slice(6) + ' rankings (regular season)';
+  }
+
   function makeScopeSelect(attributeName, selectedScope) {
     const select = global.document.createElement('select');
     select.className = 'season-admin-input';
     select.setAttribute(attributeName, '');
     const selected = normalizeScope(selectedScope);
-    [SCOPE_SEASON_FOUR, SCOPE_SEASON_THREE, SCOPE_SEASON_TWO, SCOPE_SEASON_ONE, SCOPE_OVERALL].forEach((scope) => {
+    const historical = core.getSeasonScopeTabs?.(core.todayKey(), SCOPE_OVERALL)?.filter(scope => scope !== SCOPE_OVERALL)
+      || [SCOPE_SEASON_FOUR, SCOPE_SEASON_THREE, SCOPE_SEASON_TWO, SCOPE_SEASON_ONE];
+    if (selected !== SCOPE_OVERALL && !historical.includes(selected)) historical.unshift(selected);
+    historical.concat(SCOPE_OVERALL).forEach((scope) => {
       const option = global.document.createElement('option');
       option.value = scope;
-      option.textContent = SCOPE_LABELS[scope];
+      option.textContent = scopeLabel(scope);
       option.selected = scope === selected;
       select.appendChild(option);
     });
@@ -151,7 +162,7 @@
       headingWrap.appendChild(summary);
     }
     const summary = headingWrap?.querySelector?.('[data-season-ranking-source-summary]');
-    const summaryText = `Ranking source: ${SCOPE_LABELS[selectedScope]}.`;
+    const summaryText = `Ranking source: ${scopeLabel(selectedScope)}.`;
     if (summary && summary.textContent !== summaryText) summary.textContent = summaryText;
   }
 
@@ -160,7 +171,7 @@
     if (!panel || panel.querySelector('[data-create-season-ranking-scope]')) return;
     const firstActions = panel.querySelector('.season-rebuild-actions');
     if (!firstActions) return;
-    const select = makeScopeSelect('data-create-season-ranking-scope', SCOPE_SEASON_THREE);
+    const select = makeScopeSelect('data-create-season-ranking-scope', core.getSeasonCalendarForDate?.(core.todayKey())?.scope || SCOPE_SEASON_THREE);
     firstActions.appendChild(makeScopeLabel('Initial seed ranking source', select));
   }
 

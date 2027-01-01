@@ -35,7 +35,7 @@ test('Home scoreboard preserves the Season 3 ranking window and starts Season 4 
   assert.match(functionSource('computeYourRecord'), /getHomeScoreboardCurrentSeasonState\(\)/);
   assert.match(functionSource('getCanonicalRankingMap'), /getHomeScoreboardCurrentSeasonState\(\)/);
   assert.match(functionSource('getHomepagePpdValue'), /getCanonicalRankingMap\(\)/);
-  assert.match(functionSource('getHomeScoreboardCurrentSeasonRows'), /key >= HOME_SCOREBOARD_SEASON_FOUR_START/);
+  assert.match(functionSource('getHomeScoreboardCurrentSeasonRows'), /TaskPointsCore\.seasonScopeAllowsDate\(scope, getHomeScoreboardDateKey\(row\)\)/);
   assert.match(functionSource('getHomeScoreboardCurrentSeasonState'), /getHomeScoreboardCurrentSeasonRows\(s\.matchups, asOfKey\)/);
 });
 

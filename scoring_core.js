@@ -11218,15 +11218,69 @@ function softCurbNpcScore(rawScore) {
 }
   
 
-  // Season 4 starts November 1. Before it, the standings seasons begin on
-  // September 1, July 1 and June 1 respectively. Tournament results count;
-  // prior seasons never carry momentum into the next win/loss streak.
-  function getStreakySeasonStart(dateKeyStr) {
+  // One shared calendar: Season 1 was June 2026, then consecutive
+  // two-month seasons beginning July 2026. Use civil dates, not UTC offsets.
+  function getSeasonCalendar(number) {
+    if (!Number.isSafeInteger(number) || number < 1 || number > 48000) return null;
+    const base = 2026 * 12 + 6 + (number - 2) * 2;
+    const monthStart = offset => {
+      const month = base + offset;
+      return String(Math.floor(month / 12)).padStart(4, '0') + '-' + String(month % 12 + 1).padStart(2, '0') + '-01';
+    };
+    const start = number === 1 ? '2026-06-01' : monthStart(0);
+    const endExclusive = number === 1 ? '2026-07-01' : monthStart(2);
+    const tournamentStart = number === 1 ? start : monthStart(1);
+    const end = new Date(Number(endExclusive.slice(0,4)), Number(endExclusive.slice(5,7))-1, 0);
+    const regularEnd = new Date(Number(tournamentStart.slice(0,4)), Number(tournamentStart.slice(5,7))-1, 0);
+    return { number, scope: 'season' + number, label: 'Season ' + number, start, tournamentStart,
+      regularEnd: dateKey(regularEnd), end: dateKey(end), endExclusive };
+  }
+
+  function getSeasonCalendarForDate(dateKeyStr = todayKey()) {
     const key = String(dateKeyStr || '').slice(0, 10);
-    if (key >= '2026-11-01') return '2026-11-01';
-    if (key >= '2026-09-01') return '2026-09-01';
-    if (key >= '2026-07-01') return '2026-07-01';
-    return '2026-06-01';
+    if (!/^\d{4}-(0[1-9]|1[0-2])-\d{2}$/.test(key)) return getSeasonCalendar(1);
+    const months = (Number(key.slice(0,4)) - 2026) * 12 + Number(key.slice(5,7)) - 7;
+    return getSeasonCalendar(months < 0 ? 1 : 2 + Math.floor(months / 2)) || getSeasonCalendar(1);
+  }
+
+  function seasonScopeAllowsDate(scope, dateKeyStr, qualificationOnly = false) {
+    const key = String(dateKeyStr || '').slice(0, 10);
+    if (!key) return false;
+    if (scope === 'overall' || scope === 'lifetime') return true;
+    const match = /^season(\d+)$/.exec(scope);
+    const window = match && getSeasonCalendar(Number(match[1]));
+    if (!window) return false;
+    // Preserve legacy Season 1 history and its June championship.
+    const end = qualificationOnly && window.number >= 3 ? window.tournamentStart : window.endExclusive;
+    return (window.number === 1 || key >= window.start) && key < end;
+  }
+
+  function getSeasonScopeTabs(dateKeyStr, broadScope = 'overall') {
+    const current = getSeasonCalendarForDate(dateKeyStr);
+    const scopes = [current.scope, broadScope];
+    for (let n = current.number - 1; n >= 1; n--) scopes.push('season' + n);
+    return scopes;
+  }
+
+  function resolveSeasonScope(storage, key, dateKeyStr, broadScope) {
+    const tabs = getSeasonScopeTabs(dateKeyStr, broadScope);
+    const current = tabs[0];
+    const activeKey = key + '_active_season';
+    try {
+      const saved = storage.getItem(key);
+      const previous = storage.getItem(activeKey);
+      // Follow the previously current season; honor deliberate archive and
+      // lifetime selections, including after an app update or skipped season.
+      const priorCurrent = previous || (current === 'season4' ? 'season3' : current === 'season3' ? 'season2' : 'season4');
+      const selected = tabs.includes(saved) && !(previous !== current && saved === priorCurrent) ? saved : current;
+      storage.setItem(activeKey, current);
+      if (selected !== saved) storage.setItem(key, selected);
+      return selected;
+    } catch (_) { return current; }
+  }
+
+  function getStreakySeasonStart(dateKeyStr) {
+    return getSeasonCalendarForDate(dateKeyStr).start;
   }
 
   function computeNpcWinLossStreak(state, playerId, beforeDateKey) {
@@ -11919,6 +11973,7 @@ return Number(cappedScore.toFixed(1));
     buildNpcMorningScoringInputs,
     computeStreakyEffect,
     getStreakySeasonStart,
+    getSeasonCalendar, getSeasonCalendarForDate, seasonScopeAllowsDate, getSeasonScopeTabs, resolveSeasonScope,
 generateOpponentDripScheduleCore,
 softCurbNpcScore,
 simulateAiScoreForPlayerCore,

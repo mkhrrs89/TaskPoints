@@ -3,6 +3,9 @@ const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+global.window = global;
+require('../scoring_core.js');
+const core = global.TaskPointsCore;
 
 const standings = fs.readFileSync(path.join(__dirname, '..', 'standings.html'), 'utf8');
 const rankings = fs.readFileSync(path.join(__dirname, '..', 'rankings.html'), 'utf8');
@@ -24,6 +27,7 @@ function pageHarness(source, kind, dateKey, savedScope = null) {
   };
   const ctx = vm.createContext({
     Date: DateAt, String, Number,
+    TaskPointsCore: { ...core, todayKey: () => dateKey },
     localStorage: {
       getItem: (k) => store.get(k) || null,
       setItem: (k, v) => store.set(k, v)
@@ -72,7 +76,7 @@ test('Home scoreboard follows Season 4 without altering Season 3 or historical G
   const end = home.indexOf('function getCanonicalRankingMap()', from);
   assert.ok(from >= 0 && end > from);
   const ctx = vm.createContext({
-    Date, String, Array,
+    Date, String, Array, TaskPointsCore: core,
     getGameDayKey: () => '2026-11-02',
     state: {
       matchups: [{ dateKey: '2026-10-31' }, { dateKey: '2026-11-01' }, { dateKey: '2026-11-02' }],
@@ -88,13 +92,45 @@ test('Home scoreboard follows Season 4 without altering Season 3 or historical G
   assert.match(home, /const HOME_SCOREBOARD_SEASON_TWO_START = "2026-07-01"/);
 });
 
-test('Standings and Power Rankings show Season 4, lifetime/overall, then Seasons 3, 2 and 1', () => {
-  const displayed = (html, prefix) => Array.from(
-    html.matchAll(new RegExp('data-' + prefix + '-scope="(season[1-4]|lifetime|overall)"', 'g')),
-    match => match[1]
-  );
-  assert.deepEqual(displayed(standings, 'standings'),
-    ['season4', 'lifetime', 'season3', 'season2', 'season1']);
-  assert.deepEqual(displayed(rankings, 'rankings'),
-    ['season4', 'overall', 'season3', 'season2', 'season1']);
+test('Standings and Power Rankings generate current season, broad scope, and all earlier seasons', () => {
+  for (const [source, kind, broad] of [[standings,'standings','lifetime'],[rankings,'rankings','overall']]) {
+    for (const [date, current] of [['2026-11-01',4],['2027-01-01',5],['2027-03-01',6],['2028-03-01',12]]) {
+      const h = pageHarness(source, kind, date);
+      const scopes = vm.runInContext(kind.toUpperCase() + '_SCOPE_TABS',h.ctx);
+      assert.deepEqual(Array.from(scopes), ['season'+current,broad,...Array.from({length:current-1},(_,i)=>'season'+(current-i-1))]);
+      assert.equal(h.store.get(h.storageKey),'season'+current);
+      assert.match(source,new RegExp('function init'+kind[0].toUpperCase()+kind.slice(1)+'ScopeTabs'));
+    }
+  }
+});
+
+test('Season 5 excludes December and March; both months belong to the season', () => {
+  for (const [source,kind,broad] of [[standings,'standings','lifetime'],[rankings,'rankings','overall']]) {
+    const active=pageHarness(source,kind,'2027-01-01','season4');
+    assert.equal(active.store.get(active.storageKey),'season5');
+    const allows=active.ctx[kind+'ScopeAllowsDate'];
+    assert.equal(allows('2026-12-31'),false);
+    assert.equal(allows('2027-01-01'),true);
+    assert.equal(allows('2027-02-28'),true);
+    assert.equal(allows('2027-03-01'),false);
+    const history=pageHarness(source,kind,'2027-01-01','season3');
+    assert.equal(history.store.get(history.storageKey),'season3');
+    assert.equal(pageHarness(source,kind,'2027-01-01',broad).store.get(active.storageKey),broad);
+    const old=pageHarness(source,kind,'2027-01-01','season4');
+    old.ctx.localStorage.setItem(old.storageKey,'season4');
+    assert.equal(core.resolveSeasonScope(old.ctx.localStorage,old.storageKey,'2027-01-02',broad),'season4');
+  }
+});
+
+test('Home Season 5 scopes month boundaries but retains the wallet and ledger objects',()=>{
+  const from=home.indexOf('const HOME_SCOREBOARD_SEASON_TWO_START');
+  const end=home.indexOf('function getCanonicalRankingMap()',from);
+  const ledger=[{playerId:'YOU',amount:98.1}];
+  const state={goldLedger:ledger,matchups:['2026-12-31','2027-01-01','2027-02-28','2027-03-01'].map(dateKey=>({dateKey}))};
+  const ctx=vm.createContext({TaskPointsCore:core,state,getGameDayKey:()=> '2027-01-01'});
+  vm.runInContext(home.slice(from,end),ctx);
+  const scoped=ctx.getHomeScoreboardCurrentSeasonState();
+  assert.deepEqual(Array.from(scoped.matchups,x=>x.dateKey),['2027-01-01','2027-02-28']);
+  assert.equal(scoped.goldLedger,ledger);
+  assert.deepEqual(Array.from(ctx.getHomeScoreboardCurrentSeasonState('2027-03-01').matchups,x=>x.dateKey),['2027-03-01']);
 });

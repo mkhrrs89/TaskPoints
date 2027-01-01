@@ -332,7 +332,7 @@ function getRoundDefs(season = null) {
     const id = String(season?.id || '').toLowerCase();
     return season?.monthKey === SEASON_THREE_MONTH_KEY
       || id === SEASON_THREE_ID
-      || id.includes('season_3')
+      || /(?:^|_)season_3(?:_|$)/.test(id)
       || id.includes('october_2026');
   }
 
@@ -1511,7 +1511,7 @@ function getRoundForToday(season, dateKey = getEffectiveDateKey()) {
     return `<div class="season-placement-list">${placements.map((player, index) => `<article class="season-placement-row"><strong>${index + 1}. ${player.seed ? `#${escapeHtml(player.seed)} ` : ''}${escapeHtml(player.playerName || player.playerId)}</strong><span>${escapeHtml(player.finish || '—')}</span><span>${escapeHtml(player.wins ?? 0)}–${escapeHtml(player.losses ?? 0)} • Avg ${escapeHtml(formatStat(player.averageScore))}</span></article>`).join('') || '<p class="muted text-sm">No placement list archived.</p>'}</div>`;
   }
 
-  function renderCreateSeasonShell(state) {
+  function renderCreateSeasonShell(state, calendar = null) {
     const pool = getPlayerPool(state || {});
     const count = pool.length;
     return `
@@ -1519,18 +1519,18 @@ function getRoundForToday(season, dateKey = getEffectiveDateKey()) {
         <div class="season-card-header">
           <div>
             <h3 class="season-section-title">Create New Season</h3>
-            <p class="muted text-sm">Future seasons are manual only and use the established playoff format.</p>
+            <p class="muted text-sm">Championships start automatically on the season calendar. Use this manual setup only for custom tournaments or recovery.</p>
           </div>
           <button type="button" class="btn btn-success btn-toolbar" data-season-action="show-create-season">Create New Season</button>
         </div>
         <div data-create-season-panel hidden>
           <div class="season-rebuild-actions mt-3">
-<label class="muted text-xs">Season name <input class="season-admin-input" type="text" data-create-season-name value="Season 3"></label>
-<label class="muted text-xs">Start date <input class="season-admin-input" type="date" data-create-season-start value="2026-10-01"></label>
-<label class="muted text-xs">End date <input class="season-admin-input" type="date" data-create-season-end value="2026-10-31"></label>
+<label class="muted text-xs">Season name <input class="season-admin-input" type="text" data-create-season-name value="${escapeHtml(calendar?.label || "Season 3")}"></label>
+<label class="muted text-xs">Start date <input class="season-admin-input" type="date" data-create-season-start value="${escapeHtml(calendar?.tournamentStart || "2026-10-01")}"></label>
+<label class="muted text-xs">End date <input class="season-admin-input" type="date" data-create-season-end value="${escapeHtml(calendar?.end || "2026-10-31")}"></label>
           </div>
-          <p class="muted text-sm mt-3">All active players are selected for the Season 3 ranking pool by default (${escapeHtml(count)} active players). The top ${SEASON_THREE_ENTRANT_COUNT} by Sept. 1–30 Season 3 rankings qualify; seeds 61+ miss the tournament. You can still manually uncheck a player to exclude them from this Season.</p>
-          ${count < SEASON_THREE_ENTRANT_COUNT ? `<p class="season-manual-banner">Season 3 needs at least ${SEASON_THREE_ENTRANT_COUNT} active ranked players before the official bracket can be created.</p>` : ''}
+          <p class="muted text-sm mt-3">All active players are selected by default (${escapeHtml(count)} active players). The top ${SEASON_THREE_ENTRANT_COUNT} regular-season players qualify for the standard championship; seeds 61+ miss the tournament. You can still manually uncheck a player to exclude them from this Season.</p>
+          ${count < SEASON_THREE_ENTRANT_COUNT ? `<p class="season-manual-banner">The standard championship needs at least ${SEASON_THREE_ENTRANT_COUNT} active ranked players before the official bracket can be created.</p>` : ''}
           <div class="season-history-list mt-3 season-player-pool-review">
             ${pool.map((player) => `<label class="season-history-item"><span>${escapeHtml(player.name || player.id || player.playerId)}</span><input type="checkbox" data-create-season-player value="${escapeHtml(player.id || player.playerId)}" checked></label>`).join('') || '<p class="muted text-sm">No active players available.</p>'}
           </div>
@@ -1550,7 +1550,7 @@ function getRoundForToday(season, dateKey = getEffectiveDateKey()) {
         <h2 class="season-title">Trophy Case</h2>
         <p class="muted text-sm">Archived Season Championship results collect here as trophy cards.</p>
       </section>
-      ${options.showCreateSeason === false ? '' : renderCreateSeasonShell(state)}
+      ${options.showCreateSeason === false ? '' : renderCreateSeasonShell(state, options.calendar)}
       <section class="season-trophy-grid">
         ${seasons.map((season) => `
           <details class="glass season-card season-trophy-card">
@@ -1640,18 +1640,35 @@ function getRoundForToday(season, dateKey = getEffectiveDateKey()) {
     const normalized = normalizeSeasonViewState(state || {});
     const currentSeason = normalized.currentSeason;
     const winners = pastSeasonWinnersForDisplay(normalized);
-    const tournamentRunning = isTournamentRunningNow(currentSeason, getEffectiveDateKey(options));
+    const effectiveDate = getEffectiveDateKey(options);
+    const calendar = core.getSeasonCalendarForDate?.(effectiveDate);
+    const futureCalendar = calendar?.number >= 5;
+    const currentTournament = futureCalendar && currentSeason?.monthKey === calendar.tournamentStart.slice(0, 7);
+    const tournamentRunning = isTournamentRunningNow(currentSeason, effectiveDate);
     const showTrophyCase = !tournamentRunning && winners.length > 0;
-    const title = showTrophyCase ? 'Trophy Case' : getSeasonTabTitle(normalized);
+    const title = futureCalendar ? calendar.label : (showTrophyCase ? 'Trophy Case' : getSeasonTabTitle(normalized));
     const currentView = currentSeason ? renderCurrentSeason(currentSeason, normalized) : '';
+    const calendarView = futureCalendar ? `
+      <section class="glass season-hero-card">
+        <p class="season-eyebrow">${escapeHtml(calendar.label)}</p>
+        <h2 class="season-title">${effectiveDate < calendar.tournamentStart ? 'Regular Season' : 'Championship Tournament'}</h2>
+        <p class="muted text-sm">Regular season: ${escapeHtml(formatSeasonDate(calendar.start))} – ${escapeHtml(formatSeasonDate(calendar.regularEnd))}</p>
+        <p class="muted text-sm">Tournament: ${escapeHtml(formatSeasonDate(calendar.tournamentStart))} – ${escapeHtml(formatSeasonDate(calendar.end))}</p>
+        ${effectiveDate < calendar.tournamentStart ? '<p class="muted text-sm mt-2">The top 60 regular-season players qualify for the championship.</p>' : (!currentTournament && !(normalized.seasonHistory || []).some(item => item.monthKey === calendar.tournamentStart.slice(0,7)) ? '<p class="muted text-sm mt-2">Tournament not locked. Check the prior championship and saved data before starting.</p>' : '')}
+        <div class="season-rebuild-actions mt-4">
+          <a class="btn btn-teal btn-toolbar" href="standings.html">Standings</a>
+          <a class="btn btn-teal btn-toolbar" href="rankings.html">Power Rankings</a>
+        </div>
+      </section>` : '';
     const body = tournamentRunning
       ? currentView
       : (showTrophyCase
-        ? renderTrophyCase(winners, normalized, { showCreateSeason: !currentSeason }) + currentView
-        : (currentView || renderSeasonSetupShell()));
+        ? renderTrophyCase(winners, normalized, { showCreateSeason: !currentSeason, calendar: futureCalendar ? calendar : null }) + currentView
+        : (currentView || (futureCalendar ? "" : renderSeasonSetupShell())));
 
     return `
       <div class="season-page-stack" data-season-title="${escapeHtml(title)}">
+        ${calendarView}
         ${body}
       </div>
     `;
@@ -1981,7 +1998,7 @@ function saveAndRenderSeason(nextState, savePath = 'season-preview-action', save
         const startDate = root.querySelector('[data-create-season-start]')?.value || '';
         const isOctoberSeasonThree = startDate.slice(0, 7) === SEASON_THREE_MONTH_KEY;
         if (isOctoberSeasonThree && count < SEASON_THREE_ENTRANT_COUNT) {
-          alert(`Season 3 needs at least ${SEASON_THREE_ENTRANT_COUNT} active ranked players so the top ${SEASON_THREE_ENTRANT_COUNT} can qualify.`);
+          alert(`The standard championship needs at least ${SEASON_THREE_ENTRANT_COUNT} active ranked players so the top ${SEASON_THREE_ENTRANT_COUNT} can qualify.`);
           return;
         }
         if (!isOctoberSeasonThree && count !== 34) {
