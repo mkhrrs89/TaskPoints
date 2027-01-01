@@ -153,3 +153,21 @@ test('Home startup selects Projects from the return anchor on mobile', () => {
   assert.deepEqual(selected,['projects']);
   assert.deepEqual(scrolled,['projectsAnchor']);
 });
+
+test('Project editor uses shared controls and a safe scrollable, opaque modal', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'projects.html'), 'utf8');
+  const modal = source.slice(source.indexOf('<!-- Project editor (Add / Edit) -->'), source.indexOf('<script>', source.indexOf('<!-- Project editor (Add / Edit) -->')));
+  assert.match(modal, /aria-labelledby="modalTitle"/);
+  for (const id of ['projName', 'projCategory', 'projProgress', 'projNotes', 'projSubtasks']) {
+    assert.match(modal, new RegExp('for="' + id + '"'));
+    assert.match(modal, new RegExp('id="' + id + '" class="input"'));
+  }
+  assert.match(modal, /id="projProgress"[^>]+min="0" max="100" value="0"/);
+  assert.match(modal, /id="projCategory"[^>]+list="categoryList"/);
+  assert.match(modal, /id="saveBtn" class="btn btn-primary"/);
+  assert.match(modal, /id="deleteBtn" class="btn btn-deny hidden"/);
+  assert.match(source, /#modal\s*\{[^}]+z-index: calc\(var\(--tp-z-toolbar-popup-layer, 10001\) \+ 1\)/);
+  assert.match(source, /#modal\s*\{[^}]+padding: calc\(var\(--tp-safe-top, 0px\) \+ 12px\)/);
+  assert.match(source, /#modal \.modalPanel\s*\{[^}]+max-height: 100%;[^}]+overflow-y: auto;[^}]+background: var\(--panel\)/);
+  assert.match(source, /#modal \.projectEditorActions\s*\{[^}]+flex-wrap: wrap;/);
+});

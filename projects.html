@@ -17,25 +17,81 @@
   <style>
   /* Keep Projects page styling minimal so it inherits the main site vibe */
 
-  /* Modal */
-  .modalWrap{
+  /* Project editor uses the same dark panels and teal actions as Home forms. */
+  #modal {
     position: fixed;
     inset: 0;
     display: none;
     align-items: center;
     justify-content: center;
-    background: rgba(0,0,0,0.55);
-    z-index: 80;
-    padding: 20px;
+    background: rgba(0,0,0,0.60);
+    z-index: calc(var(--tp-z-toolbar-popup-layer, 10001) + 1);
+    padding: calc(var(--tp-safe-top, 0px) + 12px)
+      max(12px, env(safe-area-inset-right, 0px))
+      calc(var(--tp-safe-bottom, 0px) + 12px)
+      max(12px, env(safe-area-inset-left, 0px));
   }
-  .modalWrap.show{ display:flex; }
-  .modalPanel{
-    width: min(720px, 96vw);
-    background: rgba(16,16,24,0.92);
+  #modal.show { display: flex; }
+  #modal .modalPanel {
+    width: 100%;
+    max-width: 480px;
+    min-height: 0;
+    max-height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: 20px;
-    padding: 18px;
-    box-shadow: 0 20px 60px rgba(0,0,0,0.45);
+    border-radius: 18px;
+    padding: 16px;
+    box-shadow: 0 12px 32px rgba(0,0,0,0.35);
+  }
+  #modal .projectEditorHeader {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  #modalTitle { font-size: 1.125rem; line-height: 1.25; font-weight: 700; }
+  #modal .projectEditorHint { font-size: 0.75rem; line-height: 1.4; margin-top: 4px; }
+  #modal .projectEditorFields {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  #modal .projectEditorField {
+    display: grid;
+    gap: 5px;
+    align-content: start;
+    min-width: 0;
+    font-size: 0.875rem;
+    font-weight: 500;
+  }
+  #modal .projectEditorField .input {
+    min-width: 0;
+    min-height: 42px;
+    font-weight: 400;
+    line-height: 1.4;
+    padding: 10px 12px;
+    border-radius: 12px;
+  }
+  #modal .input:focus {
+    outline: 2px solid #4f8b90;
+    outline-offset: 1px;
+  }
+  #modal textarea { resize: vertical; }
+  #modal .projectEditorActions {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 16px;
+  }
+  #modal .btn { min-height: 40px; padding: 8px 14px; font-size: 0.875rem; font-weight: 600; }
+  #modal .projectEditorActions .btn { min-width: 84px; }
+  @media (min-width: 360px) {
+    #modal .projectEditorFields { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+    #modal .projectEditorFull { grid-column: 1 / -1; }
   }
 
   /* Subtask checkbox sizing */
@@ -78,9 +134,6 @@
   }
 
   body.projects-compact .today-breakdown-bar{ height: 10px; }
-
-  body.projects-compact .modalWrap{ padding: 12px; }
-  body.projects-compact .modalPanel{ padding: 14px; border-radius: 18px; }
 
   /* Mobile stats: one horizontal row */
   body.projects-compact .summaryRow{
@@ -220,49 +273,49 @@ body.projects-compact .quickSetInput{
     </div>
   </div>
 
-  <!-- Modal -->
-  <div id="modal" class="modalWrap" role="dialog" aria-modal="true" aria-hidden="true">
+  <!-- Project editor (Add / Edit) -->
+  <div id="modal" class="modalWrap" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="modalTitle">
     <div class="modalPanel">
-      <div class="flex items-start justify-between gap-3">
+      <div class="projectEditorHeader">
         <div>
-          <div id="modalTitle" class="text-xl font-extrabold">Add Project</div>
-          <div class="muted">Progress is saved locally (separate from points for now).</div>
+          <h2 id="modalTitle">Add Project</h2>
+          <div class="muted projectEditorHint">Progress is saved locally (separate from points for now).</div>
         </div>
-        <button id="closeModalBtn" class="btn btn-ghost">✕</button>
+        <button type="button" id="closeModalBtn" class="btn btn-ghost">Close</button>
       </div>
 
-      <div class="grid sm:grid-cols-2 gap-3 mt-4">
-        <div class="sm:col-span-2">
-          <label class="muted">Project name</label>
-          <input id="projName" class="input w-full" placeholder="e.g., Finish Christmas shopping" />
-        </div>
+      <div class="projectEditorFields">
+        <label class="projectEditorField projectEditorFull" for="projName">
+          Project name
+          <input id="projName" class="input" placeholder="Project name" />
+        </label>
 
-        <div>
-          <label class="muted">Category</label>
-          <input id="projCategory" class="input w-full" list="categoryList" placeholder="e.g., Home, Art, Life Admin" />
+        <label class="projectEditorField" for="projCategory">
+          Category
+          <input id="projCategory" class="input" list="categoryList" placeholder="Category" />
           <datalist id="categoryList"></datalist>
-        </div>
+        </label>
 
-        <div>
-          <label class="muted">Starting progress (0–100)</label>
-          <input id="projProgress" class="input w-full" type="number" min="0" max="100" value="0" />
-        </div>
+        <label class="projectEditorField" for="projProgress">
+          Progress (0–100)
+          <input id="projProgress" class="input" type="number" min="0" max="100" value="0" />
+        </label>
 
-        <div class="sm:col-span-2">
-          <label class="muted">Notes</label>
-          <textarea id="projNotes" class="input w-full" rows="3" placeholder="Optional… brain dump, plan, links to stuff, etc."></textarea>
-        </div>
+        <label class="projectEditorField projectEditorFull" for="projNotes">
+          Notes
+          <textarea id="projNotes" class="input" rows="3" placeholder="Notes (optional)"></textarea>
+        </label>
 
-        <div class="sm:col-span-2">
-          <label class="muted">Subtasks (one per line)</label>
-          <textarea id="projSubtasks" class="input w-full" rows="4" placeholder="Call florist&#10;Order frame&#10;Clean closet top shelf"></textarea>
-        </div>
+        <label class="projectEditorField projectEditorFull" for="projSubtasks">
+          Subtasks (one per line)
+          <textarea id="projSubtasks" class="input" rows="4" placeholder="Add subtasks (optional)"></textarea>
+        </label>
       </div>
 
-      <div class="flex flex-col sm:flex-row gap-2 sm:justify-end mt-4">
-        <button id="deleteBtn" class="btn btn-danger hidden">Delete</button>
-        <button id="cancelBtn" class="btn btn-ghost">Cancel</button>
-        <button id="saveBtn" class="btn btn-warn">Save</button>
+      <div class="projectEditorActions">
+        <button type="button" id="deleteBtn" class="btn btn-deny hidden">Delete</button>
+        <button type="button" id="cancelBtn" class="btn btn-ghost">Cancel</button>
+        <button type="button" id="saveBtn" class="btn btn-primary">Save</button>
       </div>
     </div>
   </div>
